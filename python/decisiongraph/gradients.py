@@ -405,18 +405,36 @@ def _realized_dependencies(
 ) -> tuple[frozenset[str], dict[str, str]]:
     active = set(seeds)
     blockers: dict[str, str] = {}
+    rules = _RULES
     for node in nodes:
-        sources = tuple(source for _, source in _operands(node, values))
-        selector = _RULES[node.operation].selector
-        if selector is not None and node.dependencies[0] in active:
-            active.add(node.name)
-            blockers[node.name] = node.name
-        elif not active.isdisjoint(sources):
-            active.add(node.name)
-            for source in sources:
-                if source in blockers:
-                    blockers[node.name] = blockers[source]
+        rule = rules[node.operation]
+        dependencies = node.dependencies
+        selector = rule.selector
+        if selector is not None:
+            selected = dependencies[
+                selector(values[dependencies[0]])
+            ]
+            if dependencies[0] in active:
+                active.add(node.name)
+                blockers[node.name] = node.name
+            elif selected in active:
+                active.add(node.name)
+                blocker = blockers.get(selected)
+                if blocker is not None:
+                    blockers[node.name] = blocker
+            continue
+        found = False
+        blocker = None
+        for source in dependencies:
+            if source in active:
+                found = True
+                blocker = blockers.get(source)
+                if blocker is not None:
                     break
+        if found:
+            active.add(node.name)
+            if blocker is not None:
+                blockers[node.name] = blocker
     return frozenset(active), blockers
 
 
