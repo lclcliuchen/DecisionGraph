@@ -48,10 +48,13 @@ class Case:
 
     @classmethod
     def from_dict(cls, value: object) -> Case:
-        if (
-            not isinstance(value, dict)
-            or not _CASE_FIELDS <= value.keys()
-            or not value.keys() <= _CASE_KEYS
+        if not isinstance(value, dict) or not (
+            "id" in value
+            and "inputs" in value
+            and (
+                len(value) == 2
+                or (len(value) == 3 and "expected" in value)
+            )
         ):
             value = fields(
                 value,
@@ -105,7 +108,12 @@ class Trace:
         step_type = Step
         finite = math.isfinite
         for step in row["steps"]:
-            if not isinstance(step, dict) or step.keys() != _STEP_FIELDS:
+            if (
+                not isinstance(step, dict)
+                or len(step) != 2
+                or "node" not in step
+                or "value" not in step
+            ):
                 step = fields(step, "step", required=_STEP_FIELDS)
             raw_name = step["node"]
             if type(raw_name) is str and is_name(raw_name):
