@@ -65,10 +65,26 @@ def scalar(value: object, where: str) -> Value:
 
 
 def number(value: object, where: str) -> float:
-    parsed = scalar(value, where)
-    if not isinstance(parsed, float):
+    kind = type(value)
+    if kind is float:
+        if math.isfinite(value):
+            return value
+    elif kind is int:
+        try:
+            converted = float(value)
+        except OverflowError:
+            pass
+        else:
+            if math.isfinite(converted):
+                return converted
+    elif kind is bool or kind is str:
         raise FormatError(f"{where} must be a number")
-    return parsed
+    else:
+        parsed = scalar(value, where)
+        if not isinstance(parsed, float):
+            raise FormatError(f"{where} must be a number")
+        return parsed
+    raise FormatError(f"{where} must be a finite number, boolean, or string")
 
 
 def integer(value: object, where: str, minimum: int, maximum: int) -> int:

@@ -12,6 +12,26 @@ from .values import FormatError, identifier, integer, number
 
 _TRACE_SCHEMA = "decisiongraph.policy-trace.v2"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_STEP_FIELDS = frozenset({
+    "state",
+    "action",
+    "draw",
+    "probability",
+    "outcome",
+    "outcome_draw",
+    "outcome_probability",
+    "reward",
+    "next_state",
+})
+_TRACE_FIELDS = frozenset({
+    "schema",
+    "id",
+    "graph_sha256",
+    "environment_sha256",
+    "seed",
+    "steps",
+    "discounted_return",
+})
 MAX_POLICY_HORIZON = 1024
 MAX_POLICY_OUTCOMES = 32
 MAX_POLICY_SEED = 2**64 - 1
@@ -40,17 +60,7 @@ class PolicyStep:
         row = fields(
             raw,
             "policy step",
-            required={
-                "state",
-                "action",
-                "draw",
-                "probability",
-                "outcome",
-                "outcome_draw",
-                "outcome_probability",
-                "reward",
-                "next_state",
-            },
+            required=_STEP_FIELDS,
         )
         draw = number(row["draw"], "policy step.draw")
         probability = number(row["probability"], "policy step.probability")
@@ -122,15 +132,7 @@ class PolicyEpisode:
         row = fields(
             raw,
             "policy trace",
-            required={
-                "schema",
-                "id",
-                "graph_sha256",
-                "environment_sha256",
-                "seed",
-                "steps",
-                "discounted_return",
-            },
+            required=_TRACE_FIELDS,
         )
         if row["schema"] != _TRACE_SCHEMA:
             raise FormatError(f"policy trace schema must be {_TRACE_SCHEMA!r}")
