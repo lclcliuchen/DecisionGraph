@@ -151,8 +151,31 @@ def _pullback(
                     )
                 adjoints[target] = value
             continue
-        node_values = None
         result = values[node.name]
+        if len(dependencies) == 1:
+            target = dependencies[0]
+            if target not in active:
+                continue
+            if pullback is None:
+                raise EvaluationError(
+                    f"operation {node.operation!r} cannot pass a numeric gradient"
+                )
+            try:
+                contribution = pullback(
+                    (values[target],), result, 0, upstream
+                )
+            except (ArithmeticError, FormatError) as error:
+                raise EvaluationError(
+                    f"gradient at node {node.name!r} failed: {error}"
+                ) from error
+            value = adjoints[target] + contribution
+            if not isfinite(value):
+                raise EvaluationError(f"non-finite gradient at node {target!r}")
+            adjoints[target] = value
+            continue
+        if not dependencies:
+            continue
+        node_values = None
         for index, target in enumerate(dependencies):
             if target not in active:
                 continue
@@ -304,27 +327,44 @@ def directional_derivatives(
         else:
             pullback = rule.pullback
             result = values[node.name]
-            node_values = None
             tangent = 0.0
-            for index, source in enumerate(dependencies):
+            if len(dependencies) == 1:
+                source = dependencies[0]
                 scale = directions.get(source, 0.0)
-                if not scale:
-                    continue
-                if pullback is None:
-                    raise EvaluationError(
-                        f"operation {node.operation!r} cannot pass a numeric gradient"
-                    )
-                if node_values is None:
-                    node_values = tuple(values[name] for name in dependencies)
-                try:
-                    contribution = pullback(
-                        node_values, result, index, scale
-                    )
-                except (ArithmeticError, FormatError) as error:
-                    raise EvaluationError(
-                        f"gradient at node {node.name!r} failed: {error}"
-                    ) from error
-                tangent += contribution
+                if scale:
+                    if pullback is None:
+                        raise EvaluationError(
+                            f"operation {node.operation!r} cannot pass a numeric gradient"
+                        )
+                    try:
+                        tangent = pullback(
+                            (values[source],), result, 0, scale
+                        )
+                    except (ArithmeticError, FormatError) as error:
+                        raise EvaluationError(
+                            f"gradient at node {node.name!r} failed: {error}"
+                        ) from error
+            else:
+                node_values = None
+                for index, source in enumerate(dependencies):
+                    scale = directions.get(source, 0.0)
+                    if not scale:
+                        continue
+                    if pullback is None:
+                        raise EvaluationError(
+                            f"operation {node.operation!r} cannot pass a numeric gradient"
+                        )
+                    if node_values is None:
+                        node_values = tuple(values[name] for name in dependencies)
+                    try:
+                        contribution = pullback(
+                            node_values, result, index, scale
+                        )
+                    except (ArithmeticError, FormatError) as error:
+                        raise EvaluationError(
+                            f"gradient at node {node.name!r} failed: {error}"
+                        ) from error
+                    tangent += contribution
         if not isfinite(tangent):
             raise EvaluationError(f"non-finite direction at node {node.name!r}")
         directions[node.name] = tangent
