@@ -243,6 +243,8 @@ def _infer_node_kinds(
 ) -> tuple[dict[str, Kind], dict[str, Kind]]:
     inputs: dict[str, Kind] = {}
     kinds: dict[str, Kind] = {}
+    inferred: dict[tuple[str, tuple[Kind, ...]], Kind] = {}
+    rules = _RULES
     for node in ordered:
         if node.input_name is not None:
             assert node.input_kind is not None
@@ -252,19 +254,25 @@ def _infer_node_kinds(
         elif node.literal is not None:
             kinds[node.name] = kind_of(node.literal)
         else:
-            kinds[node.name] = _RULES[node.operation].result_kind(
-                tuple(kinds[dep] for dep in node.dependencies),
-                f"node {node.name!r}",
-            )
+            arguments = tuple(kinds[dep] for dep in node.dependencies)
+            key = (node.operation, arguments)
+            result = inferred.get(key)
+            if result is None:
+                result = rules[node.operation].result_kind(
+                    arguments, f"node {node.name!r}"
+                )
+                inferred[key] = result
+            kinds[node.name] = result
     return inputs, kinds
 
 
 def _share_numeric_operations(ordered: tuple[_Node, ...]) -> tuple[_Node, ...]:
     expressions: dict[tuple[str, tuple[str, ...]], str] = {}
     aliases: dict[str, str] = {}
+    rules = _RULES
     compiled = []
     for node in ordered:
-        if node.dependencies and _RULES[node.operation].returns is Kind.NUMBER:
+        if node.dependencies and rules[node.operation].returns is Kind.NUMBER:
             key = (
                 node.operation,
                 tuple(aliases.get(name, name) for name in node.dependencies),
