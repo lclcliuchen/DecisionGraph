@@ -14,9 +14,22 @@ from typing import Any, NamedTuple
 
 from . import scalar_operations as numeric
 from .formats import decode, encode, fields
-from .values import FormatError, Kind, Value, identifier, kind_of, scalar, scalar_fields
+from .values import (
+    FormatError,
+    Kind,
+    Value,
+    _is_name,
+    identifier,
+    kind_of,
+    scalar,
+    scalar_fields,
+)
 
 GRAPH_SCHEMA = "decisiongraph.graph.v2"
+_GRAPH_FIELDS = frozenset({"schema", "nodes", "outputs"})
+_INPUT_NODE_FIELDS = frozenset({"id", "op", "name", "type"})
+_LITERAL_NODE_FIELDS = frozenset({"id", "op", "value"})
+_OPERATION_NODE_FIELDS = frozenset({"id", "op", "args"})
 
 
 class EvaluationError(ValueError):
@@ -130,34 +143,56 @@ class _Node:
 def _parse_node(raw: object) -> _Node:
     if not isinstance(raw, dict):
         raise FormatError("graph node must be an object")
-    name = identifier(raw.get("id"), "node.id")
-    where = f"node {name!r}"
-    operation = identifier(raw.get("op"), f"{where}.op")
+    name = raw.get("id")
+    if type(name) is not str or not _is_name(name):
+        name = identifier(name, "node.id")
+    operation = raw.get("op")
+    if type(operation) is not str or not _is_name(operation):
+        operation = identifier(operation, f"node {name!r}.op")
     if operation == "input":
-        node = fields(raw, where, required={"id", "op", "name", "type"})
+        if raw.keys() != _INPUT_NODE_FIELDS:
+            node = fields(raw, f"node {name!r}", required=_INPUT_NODE_FIELDS)
+        else:
+            node = raw
         try:
             kind = Kind(node["type"])
         except ValueError as error:
             raise FormatError(
-                f"{where} has an unknown input type {node['type']!r}"
+                f"node {name!r} has an unknown input type {node['type']!r}"
             ) from error
         return _Node(
             name,
             operation,
-            input_name=identifier(node["name"], f"{where}.name"),
+            input_name=identifier(node["name"], f"node {name!r}.name"),
             input_kind=kind,
         )
     if operation == "literal":
-        node = fields(raw, where, required={"id", "op", "value"})
-        return _Node(name, operation, literal=scalar(node["value"], f"{where}.value"))
+        if raw.keys() != _LITERAL_NODE_FIELDS:
+            node = fields(raw, f"node {name!r}", required=_LITERAL_NODE_FIELDS)
+        else:
+            node = raw
+        return _Node(
+            name,
+            operation,
+            literal=scalar(node["value"], f"node {name!r}.value"),
+        )
     if operation not in _RULES:
-        raise FormatError(f"{where} uses unknown operation {operation!r}")
-    node = fields(raw, where, required={"id", "op", "args"})
-    if not isinstance(node["args"], list):
-        raise FormatError(f"{where}.args must be an array of node names")
-    return _Node(
-        name, operation, tuple(identifier(arg, f"{where}.args") for arg in node["args"])
-    )
+        raise FormatError(f"node {name!r} uses unknown operation {operation!r}")
+    if raw.keys() != _OPERATION_NODE_FIELDS:
+        node = fields(raw, f"node {name!r}", required=_OPERATION_NODE_FIELDS)
+    else:
+        node = raw
+    args = node["args"]
+    if not isinstance(args, list):
+        raise FormatError(f"node {name!r}.args must be an array of node names")
+    dependencies = []
+    append = dependencies.append
+    for arg in args:
+        if type(arg) is str and _is_name(arg):
+            append(arg)
+        else:
+            append(identifier(arg, f"node {name!r}.args"))
+    return _Node(name, operation, tuple(dependencies))
 
 
 def _topological_order(nodes: Mapping[str, _Node]) -> tuple[_Node, ...]:
@@ -295,7 +330,9 @@ class DecisionGraph:
 
     @classmethod
     def from_dict(cls, value: object) -> DecisionGraph:
-        spec = fields(value, "graph", required={"schema", "nodes", "outputs"})
+        if not isinstance(value, dict) or value.keys() != _GRAPH_FIELDS:
+            value = fields(value, "graph", required=_GRAPH_FIELDS)
+        spec = value
         if spec["schema"] != GRAPH_SCHEMA:
             raise FormatError(f"graph schema must be {GRAPH_SCHEMA!r}")
         if not isinstance(spec["nodes"], list) or not spec["nodes"]:
