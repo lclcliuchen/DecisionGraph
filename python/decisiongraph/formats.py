@@ -31,8 +31,26 @@ def _unique_object(items: Iterable[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
+_ENCODER = json.JSONEncoder(
+    allow_nan=False, sort_keys=True, separators=(",", ":")
+)
+_DECODER = json.JSONDecoder(
+    object_pairs_hook=_unique_object,
+    parse_constant=_reject_constant,
+    parse_float=_finite_float,
+)
+_PLAIN_DECODER = json.JSONDecoder(
+    object_pairs_hook=_unique_object,
+    parse_constant=_reject_constant,
+)
+
+
 def _decode_json(payload: bytes, *, parse_float: Callable[[str], float]) -> Any:
     try:
+        if parse_float is _finite_float:
+            return _DECODER.decode(payload.decode("utf-8"))
+        if parse_float is float:
+            return _PLAIN_DECODER.decode(payload.decode("utf-8"))
         return json.loads(
             payload.decode("utf-8"),
             object_pairs_hook=_unique_object,
@@ -50,7 +68,7 @@ def decode(payload: bytes) -> Any:
 
 
 def encode(value: Any) -> str:
-    return json.dumps(value, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    return _ENCODER.encode(value)
 
 
 def document_hash(document: object) -> str:
