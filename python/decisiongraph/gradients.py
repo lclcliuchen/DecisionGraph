@@ -350,34 +350,38 @@ def directional_derivatives(
     cache = graph._direction_cache
     nodes = cache.get(cache_key)
     if nodes is None:
-        _, nodes = _active_subgraph(
+        _, active_nodes = _active_subgraph(
             graph, set(directions), selected.values(), seed_description="direction"
         )
+        nodes = _compile_pullback_nodes(active_nodes)
         if len(cache) >= 16:
             cache.pop(next(iter(cache)), None)
         cache[cache_key] = nodes
     values = {step.node: step.value for step in graph.evaluate(inputs).steps}
     isfinite = math.isfinite
-    for node in nodes:
-        rule = _RULES[node.operation]
-        dependencies = node.dependencies
-        selector = rule.selector
+    for (
+        name,
+        operation,
+        dependencies,
+        selector,
+        pullback,
+        scalar_pullback,
+        arity,
+    ) in nodes:
         if selector is not None:
             source = dependencies[selector(values[dependencies[0]])]
             tangent = directions.get(source, 0.0)
         else:
-            pullback = rule.pullback
-            result = values[node.name]
+            result = values[name]
             tangent = 0.0
-            if len(dependencies) == 1:
+            if arity == 1:
                 source = dependencies[0]
                 scale = directions.get(source, 0.0)
                 if scale:
                     if pullback is None:
                         raise EvaluationError(
-                            f"operation {node.operation!r} cannot pass a numeric gradient"
+                            f"operation {operation!r} cannot pass a numeric gradient"
                         )
-                    scalar_pullback = getattr(pullback, "scalar", None)
                     try:
                         if scalar_pullback is not None:
                             tangent = scalar_pullback(
@@ -389,7 +393,7 @@ def directional_derivatives(
                             )
                     except (ArithmeticError, FormatError) as error:
                         raise EvaluationError(
-                            f"gradient at node {node.name!r} failed: {error}"
+                            f"gradient at node {name!r} failed: {error}"
                         ) from error
             else:
                 node_values = None
@@ -399,22 +403,22 @@ def directional_derivatives(
                         continue
                     if pullback is None:
                         raise EvaluationError(
-                            f"operation {node.operation!r} cannot pass a numeric gradient"
+                            f"operation {operation!r} cannot pass a numeric gradient"
                         )
                     if node_values is None:
-                        node_values = tuple(values[name] for name in dependencies)
+                        node_values = tuple(values[item] for item in dependencies)
                     try:
                         contribution = pullback(
                             node_values, result, index, scale
                         )
                     except (ArithmeticError, FormatError) as error:
                         raise EvaluationError(
-                            f"gradient at node {node.name!r} failed: {error}"
+                            f"gradient at node {name!r} failed: {error}"
                         ) from error
                     tangent += contribution
         if not isfinite(tangent):
-            raise EvaluationError(f"non-finite direction at node {node.name!r}")
-        directions[node.name] = tangent
+            raise EvaluationError(f"non-finite direction at node {name!r}")
+        directions[name] = tangent
     return {alias: directions.get(target, 0.0) for alias, target in selected.items()}
 
 
