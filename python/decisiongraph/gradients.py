@@ -454,6 +454,9 @@ class ReverseGradient:
     _seeds: frozenset[str]
     _pullback_nodes: tuple
     _dependency_nodes: tuple
+    _relevant_active: frozenset[str]
+    _branch_nodes: tuple
+    _branchless: bool
 
     def __init__(
         self,
@@ -493,8 +496,23 @@ class ReverseGradient:
         object.__setattr__(
             self, "_pullback_nodes", _compile_pullback_nodes(reversed_nodes)
         )
+        dependency_nodes = _compile_dependency_nodes(nodes)
+        object.__setattr__(self, "_dependency_nodes", dependency_nodes)
+        object.__setattr__(self, "_relevant_active", frozenset(relevant))
         object.__setattr__(
-            self, "_dependency_nodes", _compile_dependency_nodes(nodes)
+            self,
+            "_branch_nodes",
+            tuple(
+                (node.name, node.dependencies, selector)
+                for node in graph._nodes
+                if node.dependencies
+                and (selector := _RULES[node.operation].selector) is not None
+            ),
+        )
+        object.__setattr__(
+            self,
+            "_branchless",
+            all(selector is None for _, _, selector, _ in dependency_nodes),
         )
 
     @property
@@ -511,9 +529,13 @@ class ReverseGradient:
         """Bind one trace for subsequent weighted pullbacks or a Jacobian."""
         evaluation = self.graph.evaluate(inputs)
         values = {step.node: step.value for step in evaluation.steps}
-        active, blockers = _run_realized_dependencies(
-            self._dependency_nodes, values, self._seeds
-        )
+        if self._branchless:
+            active = self._relevant_active
+            blockers = {}
+        else:
+            active, blockers = _run_realized_dependencies(
+                self._dependency_nodes, values, self._seeds
+            )
         return EvaluatedGradient(
             self,
             MappingProxyType(values),
@@ -524,10 +546,8 @@ class ReverseGradient:
                 for name in self.outputs
             }),
             MappingProxyType({
-                node.name: node.dependencies[selector(values[node.dependencies[0]])]
-                for node in self.graph._nodes
-                if node.dependencies
-                and (selector := _RULES[node.operation].selector) is not None
+                name: dependencies[selector(values[dependencies[0]])]
+                for name, dependencies, selector in self._branch_nodes
             }),
         )
 
