@@ -433,6 +433,19 @@ def _realized_dependencies(
                 if blocker is not None:
                     blockers[node.name] = blocker
             continue
+        if len(dependencies) == 2:
+            first, second = dependencies
+            first_active = first in active
+            second_active = second in active
+            if not (first_active or second_active):
+                continue
+            active.add(node.name)
+            blocker = blockers.get(first) if first_active else None
+            if blocker is None and second_active:
+                blocker = blockers.get(second)
+            if blocker is not None:
+                blockers[node.name] = blocker
+            continue
         found = False
         blocker = None
         for source in dependencies:
