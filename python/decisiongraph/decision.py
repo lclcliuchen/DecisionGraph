@@ -277,31 +277,45 @@ def _with_literals(
 def _compile_program(nodes, outputs):
     positions = {node.name: index for index, node in enumerate(nodes)}
     program = []
+    bindings = {}
     for node in nodes:
         if node.input_name is not None:
-            program.append((0, node.name, node.input_name, None))
+            program.append((0, node.name, None, node.input_name, None))
         elif node.literal is not None:
-            program.append((1, node.name, node.literal, None))
+            program.append((1, node.name, None, node.literal, None))
         elif node.reused_from is not None:
-            program.append((2, node.name, positions[node.reused_from], None))
+            program.append((2, node.name, None, positions[node.reused_from], None))
         else:
             dependencies = tuple(positions[name] for name in node.dependencies)
+            rule = _RULES[node.operation]
+            bindings[node.operation] = rule
             if len(dependencies) == 1:
                 program.append(
-                    (3, node.name, node.operation, dependencies[0])
+                    (3, node.name, node.operation, rule.apply, dependencies[0])
                 )
             elif len(dependencies) == 2:
                 program.append(
-                    (4, node.name, node.operation, dependencies)
+                    (4, node.name, node.operation, rule.apply, dependencies)
                 )
             else:
                 program.append(
-                    (5, node.name, node.operation, operator.itemgetter(*dependencies))
+                    (
+                        5,
+                        node.name,
+                        node.operation,
+                        rule.apply,
+                        operator.itemgetter(*dependencies),
+                    )
                 )
     output_indices = tuple(
         (alias, positions[target]) for alias, target in outputs.items()
     )
-    return tuple(program), tuple(node.name for node in nodes), output_indices
+    return (
+        tuple(program),
+        tuple(node.name for node in nodes),
+        output_indices,
+        tuple(bindings.items()),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,6 +330,7 @@ class DecisionGraph:
     _program: tuple = field(init=False, repr=False, compare=False)
     _node_names: tuple = field(init=False, repr=False, compare=False)
     _output_indices: tuple = field(init=False, repr=False, compare=False)
+    _rule_bindings: tuple = field(init=False, repr=False, compare=False)
     _input_items: tuple = field(init=False, repr=False, compare=False)
     _input_keys: frozenset = field(init=False, repr=False, compare=False)
     _direction_cache: dict = field(
@@ -323,10 +338,13 @@ class DecisionGraph:
     )
 
     def __post_init__(self):
-        program, names, outputs = _compile_program(self._nodes, self._outputs)
+        program, names, outputs, bindings = _compile_program(
+            self._nodes, self._outputs
+        )
         object.__setattr__(self, "_program", program)
         object.__setattr__(self, "_node_names", names)
         object.__setattr__(self, "_output_indices", outputs)
+        object.__setattr__(self, "_rule_bindings", bindings)
         items = tuple(self.input_kinds.items())
         object.__setattr__(self, "_input_items", items)
         object.__setattr__(self, "_input_keys", frozenset(self.input_kinds))
@@ -434,32 +452,49 @@ class DecisionGraph:
         values: list[Value] = []
         append = values.append
         rules = _RULES
+        bindings = self._rule_bindings
+        if len(bindings) == 1:
+            operation, rule = bindings[0]
+            changed = rules.get(operation) is not rule
+        elif bindings:
+            changed = any(
+                rules.get(operation) is not rule for operation, rule in bindings
+            )
+        else:
+            changed = False
+        if changed:
+            program = tuple(
+                (kind, name, operation, rules[operation].apply, second)
+                if kind >= 3
+                else (kind, name, operation, first, second)
+                for kind, name, operation, first, second in self._program
+            )
+        else:
+            program = self._program
         isfinite = math.isfinite
         scalar_value = scalar
-        for kind, name, first, second in self._program:
-            if kind == 0:
-                result = supplied[first]
-            elif kind == 1:
-                result = first
-            elif kind == 2:
-                result = values[first]
-            else:
+        for kind, name, operation, first, second in program:
+            if kind >= 3:
                 try:
-                    if kind == 3:
-                        result = rules[first].apply(values[second])
-                    elif kind == 4:
+                    if kind == 4:
                         left, right = second
-                        result = rules[first].apply(
-                            values[left], values[right]
-                        )
+                        result = first(values[left], values[right])
+                    elif kind == 3:
+                        result = first(values[second])
                     else:
-                        result = rules[first].apply(*second(values))
+                        result = first(*second(values))
                     if type(result) is float and not isfinite(result):
                         result = scalar_value(result, f"node {name!r} result")
                 except (ArithmeticError, FormatError) as error:
                     raise EvaluationError(
                         f"node {name!r} failed: {error}"
                     ) from error
+            elif kind == 0:
+                result = supplied[first]
+            elif kind == 1:
+                result = first
+            else:
+                result = values[first]
             append(result)
 
         return Evaluation(
