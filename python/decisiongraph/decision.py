@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import operator
+import os
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -30,6 +31,22 @@ _GRAPH_FIELDS = frozenset({"schema", "nodes", "outputs"})
 _INPUT_NODE_FIELDS = frozenset({"id", "op", "name", "type"})
 _LITERAL_NODE_FIELDS = frozenset({"id", "op", "value"})
 _OPERATION_NODE_FIELDS = frozenset({"id", "op", "args"})
+_LOAD_CACHE = {}
+_LOAD_CACHE_LIMIT = 8
+
+
+def _file_revision(path):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
 
 
 class EvaluationError(ValueError):
@@ -394,10 +411,22 @@ class DecisionGraph:
     @classmethod
     def load(cls, path: str | Path) -> DecisionGraph:
         path = Path(path)
+        cache_key = None
+        revision = _file_revision(path)
+        if revision is not None:
+            cache_key = (os.path.abspath(path), revision)
+            cached = _LOAD_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
         try:
-            return cls.from_dict(decode(path.read_bytes()))
+            graph = cls.from_dict(decode(path.read_bytes()))
         except FormatError as error:
             raise FormatError(f"{path}: {error}") from error
+        if cache_key is not None and _file_revision(path) == revision:
+            if len(_LOAD_CACHE) >= _LOAD_CACHE_LIMIT:
+                _LOAD_CACHE.pop(next(iter(_LOAD_CACHE)), None)
+            _LOAD_CACHE[cache_key] = graph
+        return graph
 
     def _validated_inputs(self, inputs: Mapping[str, object]) -> Mapping[str, Value]:
         if (
