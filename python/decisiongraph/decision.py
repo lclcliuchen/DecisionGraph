@@ -7,7 +7,7 @@ import math
 import operator
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
@@ -145,15 +145,14 @@ _RULES = {
 }
 
 
-@dataclass(frozen=True, slots=True)
-class _Node:
+class _Node(NamedTuple):
     name: str
     operation: str
     dependencies: tuple[str, ...] = ()
     literal: Value | None = None
     input_name: str | None = None
     input_kind: Kind | None = None
-    reused_from: str | None = field(default=None, compare=False, repr=False)
+    reused_from: str | None = None
 
 
 def _parse_node(raw: object) -> _Node:
@@ -302,7 +301,7 @@ def _share_numeric_operations(ordered: tuple[_Node, ...]) -> tuple[_Node, ...]:
             representative = setdefault(key, node.name)
             if representative != node.name:
                 aliases[node.name] = representative
-                node = replace(node, reused_from=representative)
+                node = node._replace(reused_from=representative)
         append(node)
     return tuple(compiled)
 
