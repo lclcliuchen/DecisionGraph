@@ -127,7 +127,17 @@ def _pullback(
                     f"operation {node.operation!r} cannot pass a numeric gradient"
                 )
             if node_values is None:
-                node_values = tuple(values[name] for name in dependencies)
+                if len(dependencies) == 2:
+                    node_values = (
+                        values[dependencies[0]],
+                        values[dependencies[1]],
+                    )
+                elif len(dependencies) == 1:
+                    node_values = (values[dependencies[0]],)
+                else:
+                    node_values = tuple(
+                        values[name] for name in dependencies
+                    )
             try:
                 contribution = pullback(
                     node_values, result, index, upstream
