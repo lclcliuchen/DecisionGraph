@@ -93,9 +93,10 @@ def _pullback(
     injections: Iterable[tuple[str, float]],
 ) -> dict[str, float]:
     adjoints: dict[str, float] = defaultdict(float)
+    isfinite = math.isfinite
     for target, weight in injections:
         value = adjoints[target] + weight
-        if not math.isfinite(value):
+        if not isfinite(value):
             raise EvaluationError(f"non-finite gradient at node {target!r}")
         adjoints[target] = value
     for node in nodes:
@@ -110,13 +111,46 @@ def _pullback(
             target = dependencies[index]
             if target in active:
                 value = adjoints[target] + upstream
-                if not math.isfinite(value):
+                if not isfinite(value):
                     raise EvaluationError(
                         f"non-finite gradient at node {target!r}"
                     )
                 adjoints[target] = value
             continue
         pullback = rule.pullback
+        if len(dependencies) == 2:
+            first, second = dependencies
+            first_active = first in active
+            second_active = second in active
+            if not (first_active or second_active):
+                continue
+            if pullback is None:
+                raise EvaluationError(
+                    f"operation {node.operation!r} cannot pass a numeric gradient"
+                )
+            node_values = (values[first], values[second])
+            result = values[node.name]
+            for index, target, enabled in (
+                (0, first, first_active),
+                (1, second, second_active),
+            ):
+                if not enabled:
+                    continue
+                try:
+                    contribution = pullback(
+                        node_values, result, index, upstream
+                    )
+                except (ArithmeticError, FormatError) as error:
+                    raise EvaluationError(
+                        f"gradient at node {node.name!r} failed: {error}"
+                    ) from error
+                value = adjoints[target] + contribution
+                if not isfinite(value):
+                    raise EvaluationError(
+                        f"non-finite gradient at node {target!r}"
+                    )
+                adjoints[target] = value
+            continue
         node_values = None
         result = values[node.name]
         for index, target in enumerate(dependencies):
@@ -127,12 +161,7 @@ def _pullback(
                     f"operation {node.operation!r} cannot pass a numeric gradient"
                 )
             if node_values is None:
-                if len(dependencies) == 2:
-                    node_values = (
-                        values[dependencies[0]],
-                        values[dependencies[1]],
-                    )
-                elif len(dependencies) == 1:
+                if len(dependencies) == 1:
                     node_values = (values[dependencies[0]],)
                 else:
                     node_values = tuple(
@@ -147,7 +176,7 @@ def _pullback(
                     f"gradient at node {node.name!r} failed: {error}"
                 ) from error
             value = adjoints[target] + contribution
-            if not math.isfinite(value):
+            if not isfinite(value):
                 raise EvaluationError(f"non-finite gradient at node {target!r}")
             adjoints[target] = value
     return adjoints
@@ -264,6 +293,7 @@ def directional_derivatives(
         graph, set(directions), selected.values(), seed_description="direction"
     )
     values = {step.node: step.value for step in graph.evaluate(inputs).steps}
+    isfinite = math.isfinite
     for node in nodes:
         rule = _RULES[node.operation]
         dependencies = node.dependencies
@@ -295,7 +325,7 @@ def directional_derivatives(
                         f"gradient at node {node.name!r} failed: {error}"
                     ) from error
                 tangent += contribution
-        if not math.isfinite(tangent):
+        if not isfinite(tangent):
             raise EvaluationError(f"non-finite direction at node {node.name!r}")
         directions[node.name] = tangent
     return {alias: directions.get(target, 0.0) for alias, target in selected.items()}
