@@ -66,7 +66,12 @@ def _decode_json(payload: bytes, *, parse_float: Callable[[str], float]) -> Any:
 
 
 def decode(payload: bytes) -> Any:
-    return _decode_json(payload, parse_float=_finite_float)
+    try:
+        return _DECODER.decode(payload.decode("utf-8"))
+    except FormatError:
+        raise
+    except (ValueError, RecursionError) as error:
+        raise FormatError(f"invalid JSON: {error}") from error
 
 
 def encode(value: Any) -> str:

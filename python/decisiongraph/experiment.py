@@ -40,13 +40,15 @@ def _matches_expected(
 
 def _same_replay_value(left: Value, right: Value) -> bool:
     left_kind = type(left)
-    if left_kind is float and type(right) is float:
-        return left == right and (
-            left != 0.0
-            or math.copysign(1.0, left) == math.copysign(1.0, right)
-        )
-    if (left_kind is bool or left_kind is str) and type(right) is left_kind:
-        return left == right
+    right_kind = type(right)
+    if left_kind is right_kind:
+        if left_kind is float:
+            return left == right and (
+                left != 0.0
+                or math.copysign(1.0, left) == math.copysign(1.0, right)
+            )
+        if left_kind is bool or left_kind is str:
+            return left == right
     if isinstance(left, float) and isinstance(right, float):
         return left.hex() == right.hex()
     return _same(left, right)
@@ -62,14 +64,38 @@ def verify_trace(graph: DecisionGraph, trace: Trace) -> None:
     if recorded.outputs.keys() != current.outputs.keys():
         raise ReplayMismatch(f"case {trace.case.id!r} has different output names")
     for name, value in current.outputs.items():
-        if not _same_replay_value(recorded.outputs[name], value):
+        saved = recorded.outputs[name]
+        if type(saved) is type(value):
+            if type(value) is float:
+                same = saved == value and (
+                    value != 0.0
+                    or math.copysign(1.0, saved) == math.copysign(1.0, value)
+                )
+            else:
+                same = saved == value
+        else:
+            same = _same_replay_value(saved, value)
+        if not same:
             raise ReplayMismatch(f"case {trace.case.id!r} output {name!r} differs")
     if len(recorded.steps) != len(current.steps):
         raise ReplayMismatch(f"case {trace.case.id!r} has a different number of steps")
     for saved, computed in zip(recorded.steps, current.steps, strict=True):
-        if saved.node != computed.node or not _same_replay_value(
-            saved.value, computed.value
-        ):
+        if saved.node != computed.node:
+            raise ReplayMismatch(
+                f"case {trace.case.id!r} step {computed.node!r} differs"
+            )
+        left, right = saved.value, computed.value
+        if type(left) is type(right):
+            if type(left) is float:
+                same = left == right and (
+                    right != 0.0
+                    or math.copysign(1.0, left) == math.copysign(1.0, right)
+                )
+            else:
+                same = left == right
+        else:
+            same = _same_replay_value(left, right)
+        if not same:
             raise ReplayMismatch(
                 f"case {trace.case.id!r} step {computed.node!r} differs"
             )
