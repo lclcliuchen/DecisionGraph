@@ -52,6 +52,7 @@ def _unary(pullback: Callable[[float, float, float], float]) -> Pullback:
     ) -> float:
         return pullback(_float(values[0]), _float(result), scale)
 
+    setattr(scaled, "scalar", pullback)
     return scaled
 
 

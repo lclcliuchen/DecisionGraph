@@ -160,10 +160,16 @@ def _pullback(
                 raise EvaluationError(
                     f"operation {node.operation!r} cannot pass a numeric gradient"
                 )
+            scalar_pullback = getattr(pullback, "scalar", None)
             try:
-                contribution = pullback(
-                    (values[target],), result, 0, upstream
-                )
+                if scalar_pullback is not None:
+                    contribution = scalar_pullback(
+                        values[target], result, upstream
+                    )
+                else:
+                    contribution = pullback(
+                        (values[target],), result, 0, upstream
+                    )
             except (ArithmeticError, FormatError) as error:
                 raise EvaluationError(
                     f"gradient at node {node.name!r} failed: {error}"
@@ -336,10 +342,16 @@ def directional_derivatives(
                         raise EvaluationError(
                             f"operation {node.operation!r} cannot pass a numeric gradient"
                         )
+                    scalar_pullback = getattr(pullback, "scalar", None)
                     try:
-                        tangent = pullback(
-                            (values[source],), result, 0, scale
-                        )
+                        if scalar_pullback is not None:
+                            tangent = scalar_pullback(
+                                values[source], result, scale
+                            )
+                        else:
+                            tangent = pullback(
+                                (values[source],), result, 0, scale
+                            )
                     except (ArithmeticError, FormatError) as error:
                         raise EvaluationError(
                             f"gradient at node {node.name!r} failed: {error}"
@@ -502,6 +514,15 @@ def _realized_dependencies(
                 blocker = blockers.get(selected)
                 if blocker is not None:
                     blockers[node.name] = blocker
+            continue
+        if len(dependencies) == 1:
+            source = dependencies[0]
+            if source not in active:
+                continue
+            active.add(node.name)
+            blocker = blockers.get(source)
+            if blocker is not None:
+                blockers[node.name] = blocker
             continue
         if len(dependencies) == 2:
             first, second = dependencies
