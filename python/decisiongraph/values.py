@@ -99,7 +99,26 @@ def kind_of(value: Value) -> Kind:
 def scalar_fields(values: object, where: str) -> Mapping[str, Value]:
     if not isinstance(values, Mapping):
         raise FormatError(f"{where} must be an object")
-    return MappingProxyType({
-        identifier(key, where): scalar(value, f"{where}.{key}")
-        for key, value in values.items()
-    })
+    result = {}
+    finite = math.isfinite
+    for key, value in values.items():
+        name = identifier(key, where)
+        kind = type(value)
+        if kind is float:
+            if finite(value):
+                result[name] = value
+                continue
+        elif kind is bool or kind is str:
+            result[name] = value
+            continue
+        elif kind is int:
+            try:
+                number = float(value)
+            except OverflowError:
+                pass
+            else:
+                if finite(number):
+                    result[name] = number
+                    continue
+        result[name] = scalar(value, f"{where}.{key}")
+    return MappingProxyType(result)

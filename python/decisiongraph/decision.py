@@ -342,11 +342,31 @@ class DecisionGraph:
             raise FormatError(f"{path}: {error}") from error
 
     def _validated_inputs(self, inputs: Mapping[str, object]) -> Mapping[str, Value]:
-        if (type(inputs) is dict or isinstance(inputs, Mapping)) and (
-            inputs.keys() == self._input_keys
-        ):
+        if (
+            type(inputs) is dict
+            or type(inputs) is MappingProxyType
+            or isinstance(inputs, Mapping)
+        ) and inputs.keys() == self._input_keys:
             supplied: dict[str, Value] = {}
+            finite = math.isfinite
             for key, value in inputs.items():
+                kind = type(value)
+                if kind is float:
+                    if finite(value):
+                        supplied[key] = value
+                        continue
+                elif kind is bool or kind is str:
+                    supplied[key] = value
+                    continue
+                elif kind is int:
+                    try:
+                        number = float(value)
+                    except OverflowError:
+                        pass
+                    else:
+                        if finite(number):
+                            supplied[key] = number
+                            continue
                 supplied[key] = scalar(value, f"inputs.{key}")
             for name, expected_kind in self._input_items:
                 actual = kind_of(supplied[name])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -88,6 +89,7 @@ class Trace:
             raise FormatError("steps must be a nonempty array")
         names: set[str] = set()
         steps: list[Step] = []
+        finite = math.isfinite
         for step in row["steps"]:
             if not isinstance(step, dict) or step.keys() != _STEP_FIELDS:
                 step = fields(step, "step", required=_STEP_FIELDS)
@@ -95,7 +97,23 @@ class Trace:
             if name in names:
                 raise FormatError(f"duplicate trace node {name!r}")
             names.add(name)
-            steps.append(Step(name, scalar(step["value"], f"step.{name}")))
+            value = step["value"]
+            kind = type(value)
+            if kind is float:
+                if not finite(value):
+                    value = scalar(value, f"step.{name}")
+            elif kind is int:
+                try:
+                    number = float(value)
+                except OverflowError:
+                    value = scalar(value, f"step.{name}")
+                else:
+                    value = (
+                        number if finite(number) else scalar(value, f"step.{name}")
+                    )
+            elif kind is not bool and kind is not str:
+                value = scalar(value, f"step.{name}")
+            steps.append(Step(name, value))
         outputs = scalar_fields(row["outputs"], "outputs")
         if not outputs:
             raise FormatError("outputs must be a nonempty object")
@@ -120,9 +138,11 @@ def validate_expectations(case: Case, outputs: Mapping[str, Value]) -> None:
     for name, expected in case.expected.items():
         if name not in outputs:
             raise FormatError(f"expected output {name!r} is not present")
-        if kind_of(outputs[name]) != kind_of(expected):
+        actual = outputs[name]
+        kind = kind_of(actual)
+        if kind != kind_of(expected):
             raise FormatError(
-                f"expected output {name!r} must have type {kind_of(outputs[name])}"
+                f"expected output {name!r} must have type {kind}"
             )
 
 
