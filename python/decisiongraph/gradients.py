@@ -91,14 +91,16 @@ def _compile_pullback_nodes(nodes: Iterable[_Node]) -> tuple:
     for node in nodes:
         rule = _RULES[node.operation]
         pullback = rule.pullback
+        dependencies = node.dependencies
         compiled.append(
             (
                 node.name,
                 node.operation,
-                node.dependencies,
+                dependencies,
                 rule.selector,
                 pullback,
                 getattr(pullback, "scalar", None),
+                len(dependencies),
             )
         )
     return tuple(compiled)
@@ -117,7 +119,15 @@ def _run_pullback(
         if not isfinite(value):
             raise EvaluationError(f"non-finite gradient at node {target!r}")
         adjoints[target] = value
-    for name, operation, dependencies, selector, pullback, scalar in nodes:
+    for (
+        name,
+        operation,
+        dependencies,
+        selector,
+        pullback,
+        scalar,
+        arity,
+    ) in nodes:
         upstream = adjoints[name]
         if not upstream:
             continue
@@ -132,7 +142,7 @@ def _run_pullback(
                     )
                 adjoints[target] = value
             continue
-        if len(dependencies) == 2:
+        if arity == 2:
             first, second = dependencies
             first_active = first in active
             second_active = second in active
@@ -166,7 +176,7 @@ def _run_pullback(
                 adjoints[target] = value
             continue
         result = values[name]
-        if len(dependencies) == 1:
+        if arity == 1:
             target = dependencies[0]
             if target not in active:
                 continue
@@ -519,7 +529,12 @@ class ReverseGradient:
 
 def _compile_dependency_nodes(nodes: Iterable[_Node]) -> tuple:
     return tuple(
-        (node.name, node.dependencies, _RULES[node.operation].selector)
+        (
+            node.name,
+            node.dependencies,
+            _RULES[node.operation].selector,
+            len(node.dependencies),
+        )
         for node in nodes
     )
 
@@ -531,7 +546,7 @@ def _run_realized_dependencies(
 ) -> tuple[frozenset[str], dict[str, str]]:
     active = set(seeds)
     blockers: dict[str, str] = {}
-    for name, dependencies, selector in nodes:
+    for name, dependencies, selector, arity in nodes:
         if selector is not None:
             selected = dependencies[selector(values[dependencies[0]])]
             if dependencies[0] in active:
@@ -543,7 +558,7 @@ def _run_realized_dependencies(
                 if blocker is not None:
                     blockers[name] = blocker
             continue
-        if len(dependencies) == 1:
+        if arity == 1:
             source = dependencies[0]
             if source not in active:
                 continue
@@ -552,7 +567,7 @@ def _run_realized_dependencies(
             if blocker is not None:
                 blockers[name] = blocker
             continue
-        if len(dependencies) == 2:
+        if arity == 2:
             first, second = dependencies
             first_active = first in active
             second_active = second in active
