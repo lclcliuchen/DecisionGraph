@@ -41,7 +41,10 @@ def _matches_expected(
 def _same_replay_value(left: Value, right: Value) -> bool:
     left_kind = type(left)
     if left_kind is float and type(right) is float:
-        return left.hex() == right.hex()
+        return left == right and (
+            left != 0.0
+            or math.copysign(1.0, left) == math.copysign(1.0, right)
+        )
     if (left_kind is bool or left_kind is str) and type(right) is left_kind:
         return left == right
     if isinstance(left, float) and isinstance(right, float):

@@ -13,7 +13,15 @@ from typing import Protocol, TypeVar
 
 from .decision import Evaluation, Step
 from .formats import decode, encode, fields
-from .values import FormatError, Value, identifier, kind_of, scalar, scalar_fields
+from .values import (
+    FormatError,
+    Value,
+    _is_name,
+    identifier,
+    kind_of,
+    scalar,
+    scalar_fields,
+)
 
 TRACE_SCHEMA = "decisiongraph.trace.v2"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -89,31 +97,43 @@ class Trace:
             raise FormatError("steps must be a nonempty array")
         names: set[str] = set()
         steps: list[Step] = []
+        append = steps.append
+        add = names.add
+        is_name = _is_name
+        validate_name = identifier
+        convert = scalar
+        step_type = Step
         finite = math.isfinite
         for step in row["steps"]:
             if not isinstance(step, dict) or step.keys() != _STEP_FIELDS:
                 step = fields(step, "step", required=_STEP_FIELDS)
-            name = identifier(step["node"], "step.node")
+            raw_name = step["node"]
+            if type(raw_name) is str and is_name(raw_name):
+                name = raw_name
+            else:
+                name = validate_name(raw_name, "step.node")
             if name in names:
                 raise FormatError(f"duplicate trace node {name!r}")
-            names.add(name)
+            add(name)
             value = step["value"]
             kind = type(value)
             if kind is float:
                 if not finite(value):
-                    value = scalar(value, f"step.{name}")
+                    value = convert(value, f"step.{name}")
             elif kind is int:
                 try:
                     number = float(value)
                 except OverflowError:
-                    value = scalar(value, f"step.{name}")
+                    value = convert(value, f"step.{name}")
                 else:
                     value = (
-                        number if finite(number) else scalar(value, f"step.{name}")
+                        number
+                        if finite(number)
+                        else convert(value, f"step.{name}")
                     )
             elif kind is not bool and kind is not str:
-                value = scalar(value, f"step.{name}")
-            steps.append(Step(name, value))
+                value = convert(value, f"step.{name}")
+            append(step_type(name, value))
         outputs = scalar_fields(row["outputs"], "outputs")
         if not outputs:
             raise FormatError("outputs must be a nonempty object")
@@ -139,11 +159,12 @@ def validate_expectations(case: Case, outputs: Mapping[str, Value]) -> None:
         if name not in outputs:
             raise FormatError(f"expected output {name!r} is not present")
         actual = outputs[name]
-        kind = kind_of(actual)
-        if kind != kind_of(expected):
-            raise FormatError(
-                f"expected output {name!r} must have type {kind}"
-            )
+        if type(actual) is not type(expected):
+            kind = kind_of(actual)
+            if kind != kind_of(expected):
+                raise FormatError(
+                    f"expected output {name!r} must have type {kind}"
+                )
 
 
 class _RecordIdentity(Protocol):

@@ -113,12 +113,18 @@ def kind_of(value: Value) -> Kind:
 
 
 def scalar_fields(values: object, where: str) -> Mapping[str, Value]:
-    if not isinstance(values, Mapping):
+    if type(values) is not dict and not isinstance(values, Mapping):
         raise FormatError(f"{where} must be an object")
     result = {}
     finite = math.isfinite
+    is_name = _is_name
+    validate_name = identifier
+    convert = scalar
     for key, value in values.items():
-        name = identifier(key, where)
+        if type(key) is str and is_name(key):
+            name = key
+        else:
+            name = validate_name(key, where)
         kind = type(value)
         if kind is float:
             if finite(value):
@@ -136,5 +142,5 @@ def scalar_fields(values: object, where: str) -> Mapping[str, Value]:
                 if finite(number):
                     result[name] = number
                     continue
-        result[name] = scalar(value, f"{where}.{key}")
+        result[name] = convert(value, f"{where}.{key}")
     return MappingProxyType(result)

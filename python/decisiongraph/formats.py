@@ -22,12 +22,14 @@ def _finite_float(literal: str) -> float:
     return value
 
 
-def _unique_object(items: Iterable[tuple[str, Any]]) -> dict[str, Any]:
-    obj: dict[str, Any] = {}
-    for key, value in items:
-        if key in obj:
-            raise FormatError(f"duplicate JSON field {key!r}")
-        obj[key] = value
+def _unique_object(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = dict(items)
+    if len(obj) != len(items):
+        seen: set[str] = set()
+        for key, _ in items:
+            if key in seen:
+                raise FormatError(f"duplicate JSON field {key!r}")
+            seen.add(key)
     return obj
 
 
