@@ -86,8 +86,26 @@ def _contribution(
         ) from error
 
 
-def _pullback(
-    nodes: tuple[_Node, ...],
+def _compile_pullback_nodes(nodes: Iterable[_Node]) -> tuple:
+    compiled = []
+    for node in nodes:
+        rule = _RULES[node.operation]
+        pullback = rule.pullback
+        compiled.append(
+            (
+                node.name,
+                node.operation,
+                node.dependencies,
+                rule.selector,
+                pullback,
+                getattr(pullback, "scalar", None),
+            )
+        )
+    return tuple(compiled)
+
+
+def _run_pullback(
+    nodes: tuple,
     active: set[str] | frozenset[str],
     values: Mapping[str, Value],
     injections: Iterable[tuple[str, float]],
@@ -99,13 +117,10 @@ def _pullback(
         if not isfinite(value):
             raise EvaluationError(f"non-finite gradient at node {target!r}")
         adjoints[target] = value
-    for node in nodes:
-        upstream = adjoints[node.name]
+    for name, operation, dependencies, selector, pullback, scalar in nodes:
+        upstream = adjoints[name]
         if not upstream:
             continue
-        rule = _RULES[node.operation]
-        dependencies = node.dependencies
-        selector = rule.selector
         if selector is not None:
             index = selector(values[dependencies[0]])
             target = dependencies[index]
@@ -117,7 +132,6 @@ def _pullback(
                     )
                 adjoints[target] = value
             continue
-        pullback = rule.pullback
         if len(dependencies) == 2:
             first, second = dependencies
             first_active = first in active
@@ -126,10 +140,10 @@ def _pullback(
                 continue
             if pullback is None:
                 raise EvaluationError(
-                    f"operation {node.operation!r} cannot pass a numeric gradient"
+                    f"operation {operation!r} cannot pass a numeric gradient"
                 )
             node_values = (values[first], values[second])
-            result = values[node.name]
+            result = values[name]
             for index, target, enabled in (
                 (0, first, first_active),
                 (1, second, second_active),
@@ -142,7 +156,7 @@ def _pullback(
                     )
                 except (ArithmeticError, FormatError) as error:
                     raise EvaluationError(
-                        f"gradient at node {node.name!r} failed: {error}"
+                        f"gradient at node {name!r} failed: {error}"
                     ) from error
                 value = adjoints[target] + contribution
                 if not isfinite(value):
@@ -151,28 +165,25 @@ def _pullback(
                     )
                 adjoints[target] = value
             continue
-        result = values[node.name]
+        result = values[name]
         if len(dependencies) == 1:
             target = dependencies[0]
             if target not in active:
                 continue
             if pullback is None:
                 raise EvaluationError(
-                    f"operation {node.operation!r} cannot pass a numeric gradient"
+                    f"operation {operation!r} cannot pass a numeric gradient"
                 )
-            scalar_pullback = getattr(pullback, "scalar", None)
             try:
-                if scalar_pullback is not None:
-                    contribution = scalar_pullback(
-                        values[target], result, upstream
-                    )
+                if scalar is not None:
+                    contribution = scalar(values[target], result, upstream)
                 else:
                     contribution = pullback(
                         (values[target],), result, 0, upstream
                     )
             except (ArithmeticError, FormatError) as error:
                 raise EvaluationError(
-                    f"gradient at node {node.name!r} failed: {error}"
+                    f"gradient at node {name!r} failed: {error}"
                 ) from error
             value = adjoints[target] + contribution
             if not isfinite(value):
@@ -187,28 +198,34 @@ def _pullback(
                 continue
             if pullback is None:
                 raise EvaluationError(
-                    f"operation {node.operation!r} cannot pass a numeric gradient"
+                    f"operation {operation!r} cannot pass a numeric gradient"
                 )
             if node_values is None:
-                if len(dependencies) == 1:
-                    node_values = (values[dependencies[0]],)
-                else:
-                    node_values = tuple(
-                        values[name] for name in dependencies
-                    )
+                node_values = tuple(values[name] for name in dependencies)
             try:
                 contribution = pullback(
                     node_values, result, index, upstream
                 )
             except (ArithmeticError, FormatError) as error:
                 raise EvaluationError(
-                    f"gradient at node {node.name!r} failed: {error}"
+                    f"gradient at node {name!r} failed: {error}"
                 ) from error
             value = adjoints[target] + contribution
             if not isfinite(value):
                 raise EvaluationError(f"non-finite gradient at node {target!r}")
             adjoints[target] = value
     return adjoints
+
+
+def _pullback(
+    nodes: tuple[_Node, ...],
+    active: set[str] | frozenset[str],
+    values: Mapping[str, Value],
+    injections: Iterable[tuple[str, float]],
+) -> dict[str, float]:
+    return _run_pullback(
+        _compile_pullback_nodes(nodes), active, values, injections
+    )
 
 
 class LiteralGradient:
@@ -230,6 +247,7 @@ class LiteralGradient:
         )
         self._active = active
         self._nodes = tuple(reversed(nodes))
+        self._pullback_nodes = _compile_pullback_nodes(self._nodes)
         self._outputs = tuple(
             (alias, target)
             for alias, target in sorted(graph._outputs.items())
@@ -239,8 +257,8 @@ class LiteralGradient:
     def apply(
         self, evaluation: Evaluation, outputs: Mapping[str, float]
     ) -> dict[str, float]:
-        adjoints = _pullback(
-            self._nodes,
+        adjoints = _run_pullback(
+            self._pullback_nodes,
             self._active,
             {step.node: step.value for step in evaluation.steps},
             ((target, outputs[alias]) for alias, target in self._outputs),
@@ -413,6 +431,8 @@ class ReverseGradient:
     outputs: Mapping[str, str]
     _nodes: tuple[_Node, ...]
     _seeds: frozenset[str]
+    _pullback_nodes: tuple
+    _dependency_nodes: tuple
 
     def __init__(
         self,
@@ -446,8 +466,15 @@ class ReverseGradient:
         object.__setattr__(self, "inputs", MappingProxyType(selected))
         object.__setattr__(self, "literals", parameters)
         object.__setattr__(self, "outputs", MappingProxyType(targets))
-        object.__setattr__(self, "_nodes", tuple(reversed(nodes)))
+        reversed_nodes = tuple(reversed(nodes))
+        object.__setattr__(self, "_nodes", reversed_nodes)
         object.__setattr__(self, "_seeds", seeds.intersection(relevant))
+        object.__setattr__(
+            self, "_pullback_nodes", _compile_pullback_nodes(reversed_nodes)
+        )
+        object.__setattr__(
+            self, "_dependency_nodes", _compile_dependency_nodes(nodes)
+        )
 
     @property
     def fingerprint(self) -> str:
@@ -463,8 +490,8 @@ class ReverseGradient:
         """Bind one trace for subsequent weighted pullbacks or a Jacobian."""
         evaluation = self.graph.evaluate(inputs)
         values = {step.node: step.value for step in evaluation.steps}
-        active, blockers = _realized_dependencies(
-            reversed(self._nodes), values, self._seeds
+        active, blockers = _run_realized_dependencies(
+            self._dependency_nodes, values, self._seeds
         )
         return EvaluatedGradient(
             self,
@@ -490,39 +517,40 @@ class ReverseGradient:
         return self.evaluate(inputs).pullback(cotangents)
 
 
-def _realized_dependencies(
-    nodes: Iterable[_Node],
+def _compile_dependency_nodes(nodes: Iterable[_Node]) -> tuple:
+    return tuple(
+        (node.name, node.dependencies, _RULES[node.operation].selector)
+        for node in nodes
+    )
+
+
+def _run_realized_dependencies(
+    nodes: tuple,
     values: Mapping[str, Value],
     seeds: frozenset[str],
 ) -> tuple[frozenset[str], dict[str, str]]:
     active = set(seeds)
     blockers: dict[str, str] = {}
-    rules = _RULES
-    for node in nodes:
-        rule = rules[node.operation]
-        dependencies = node.dependencies
-        selector = rule.selector
+    for name, dependencies, selector in nodes:
         if selector is not None:
-            selected = dependencies[
-                selector(values[dependencies[0]])
-            ]
+            selected = dependencies[selector(values[dependencies[0]])]
             if dependencies[0] in active:
-                active.add(node.name)
-                blockers[node.name] = node.name
+                active.add(name)
+                blockers[name] = name
             elif selected in active:
-                active.add(node.name)
+                active.add(name)
                 blocker = blockers.get(selected)
                 if blocker is not None:
-                    blockers[node.name] = blocker
+                    blockers[name] = blocker
             continue
         if len(dependencies) == 1:
             source = dependencies[0]
             if source not in active:
                 continue
-            active.add(node.name)
+            active.add(name)
             blocker = blockers.get(source)
             if blocker is not None:
-                blockers[node.name] = blocker
+                blockers[name] = blocker
             continue
         if len(dependencies) == 2:
             first, second = dependencies
@@ -530,12 +558,12 @@ def _realized_dependencies(
             second_active = second in active
             if not (first_active or second_active):
                 continue
-            active.add(node.name)
+            active.add(name)
             blocker = blockers.get(first) if first_active else None
             if blocker is None and second_active:
                 blocker = blockers.get(second)
             if blocker is not None:
-                blockers[node.name] = blocker
+                blockers[name] = blocker
             continue
         found = False
         blocker = None
@@ -546,10 +574,20 @@ def _realized_dependencies(
                 if blocker is not None:
                     break
         if found:
-            active.add(node.name)
+            active.add(name)
             if blocker is not None:
-                blockers[node.name] = blocker
+                blockers[name] = blocker
     return frozenset(active), blockers
+
+
+def _realized_dependencies(
+    nodes: Iterable[_Node],
+    values: Mapping[str, Value],
+    seeds: frozenset[str],
+) -> tuple[frozenset[str], dict[str, str]]:
+    return _run_realized_dependencies(
+        _compile_dependency_nodes(nodes), values, seeds
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -584,7 +622,12 @@ class EvaluatedGradient:
                 )
             if target in self._active:
                 injections.append((target, weight))
-        adjoints = _pullback(self._plan._nodes, self._active, self._values, injections)
+        adjoints = _run_pullback(
+            self._plan._pullback_nodes,
+            self._active,
+            self._values,
+            injections,
+        )
         return GraphAdjoints(
             MappingProxyType({
                 alias: adjoints.get(node, 0.0)
