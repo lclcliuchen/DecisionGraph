@@ -346,9 +346,16 @@ def directional_derivatives(
         {} if input_directions is None else input_directions,
         {} if literal_directions is None else literal_directions,
     )
-    _, nodes = _active_subgraph(
-        graph, set(directions), selected.values(), seed_description="direction"
-    )
+    cache_key = (frozenset(directions), frozenset(selected.values()))
+    cache = graph._direction_cache
+    nodes = cache.get(cache_key)
+    if nodes is None:
+        _, nodes = _active_subgraph(
+            graph, set(directions), selected.values(), seed_description="direction"
+        )
+        if len(cache) >= 16:
+            cache.pop(next(iter(cache)), None)
+        cache[cache_key] = nodes
     values = {step.node: step.value for step in graph.evaluate(inputs).steps}
     isfinite = math.isfinite
     for node in nodes:

@@ -318,6 +318,9 @@ class DecisionGraph:
     _output_indices: tuple = field(init=False, repr=False, compare=False)
     _input_items: tuple = field(init=False, repr=False, compare=False)
     _input_keys: frozenset = field(init=False, repr=False, compare=False)
+    _direction_cache: dict = field(
+        init=False, default_factory=dict, repr=False, compare=False
+    )
 
     def __post_init__(self):
         program, names, outputs = _compile_program(self._nodes, self._outputs)
