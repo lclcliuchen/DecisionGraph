@@ -6,7 +6,6 @@ import hashlib
 import math
 import operator
 import os
-from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -223,11 +222,14 @@ def _topological_order(nodes: Mapping[str, _Node]) -> tuple[_Node, ...]:
                 )
             edges[dependency].append(node.name)
 
-    ready = deque(name for name, count in remaining.items() if count == 0)
+    ready = [name for name, count in remaining.items() if count == 0]
+    position = 0
     ordered: list[_Node] = []
-    while ready:
-        name = ready.popleft()
-        ordered.append(nodes[name])
+    append = ordered.append
+    while position < len(ready):
+        name = ready[position]
+        position += 1
+        append(nodes[name])
         for child in edges[name]:
             remaining[child] -= 1
             if remaining[child] == 0:
@@ -254,7 +256,13 @@ def _infer_node_kinds(
         elif node.literal is not None:
             kinds[node.name] = kind_of(node.literal)
         else:
-            arguments = tuple(kinds[dep] for dep in node.dependencies)
+            dependencies = node.dependencies
+            if len(dependencies) == 1:
+                arguments = (kinds[dependencies[0]],)
+            elif len(dependencies) == 2:
+                arguments = (kinds[dependencies[0]], kinds[dependencies[1]])
+            else:
+                arguments = tuple(kinds[dep] for dep in dependencies)
             key = (node.operation, arguments)
             result = inferred.get(key)
             if result is None:
@@ -270,18 +278,32 @@ def _share_numeric_operations(ordered: tuple[_Node, ...]) -> tuple[_Node, ...]:
     expressions: dict[tuple[str, tuple[str, ...]], str] = {}
     aliases: dict[str, str] = {}
     rules = _RULES
+    aliases_get = aliases.get
+    setdefault = expressions.setdefault
     compiled = []
+    append = compiled.append
     for node in ordered:
-        if node.dependencies and rules[node.operation].returns is Kind.NUMBER:
-            key = (
-                node.operation,
-                tuple(aliases.get(name, name) for name in node.dependencies),
-            )
-            representative = expressions.setdefault(key, node.name)
+        dependencies = node.dependencies
+        if dependencies and rules[node.operation].returns is Kind.NUMBER:
+            if len(dependencies) == 1:
+                first = dependencies[0]
+                key = (node.operation, (aliases_get(first, first),))
+            elif len(dependencies) == 2:
+                first, second = dependencies
+                key = (
+                    node.operation,
+                    (aliases_get(first, first), aliases_get(second, second)),
+                )
+            else:
+                key = (
+                    node.operation,
+                    tuple(aliases_get(name, name) for name in dependencies),
+                )
+            representative = setdefault(key, node.name)
             if representative != node.name:
                 aliases[node.name] = representative
                 node = replace(node, reused_from=representative)
-        compiled.append(node)
+        append(node)
     return tuple(compiled)
 
 
@@ -303,33 +325,44 @@ def _compile_program(nodes, outputs):
     positions = {node.name: index for index, node in enumerate(nodes)}
     program = []
     bindings = {}
+    append = program.append
+    rules = _RULES
     for node in nodes:
         if node.input_name is not None:
-            program.append((0, node.name, None, node.input_name, None))
+            append((0, node.name, None, node.input_name, None))
         elif node.literal is not None:
-            program.append((1, node.name, None, node.literal, None))
+            append((1, node.name, None, node.literal, None))
         elif node.reused_from is not None:
-            program.append((2, node.name, None, positions[node.reused_from], None))
+            append((2, node.name, None, positions[node.reused_from], None))
         else:
-            dependencies = tuple(positions[name] for name in node.dependencies)
-            rule = _RULES[node.operation]
-            bindings[node.operation] = rule
+            dependencies = node.dependencies
             if len(dependencies) == 1:
-                program.append(
-                    (3, node.name, node.operation, rule.apply, dependencies[0])
-                )
+                positions_tuple = (positions[dependencies[0]],)
             elif len(dependencies) == 2:
-                program.append(
-                    (4, node.name, node.operation, rule.apply, dependencies)
+                positions_tuple = (
+                    positions[dependencies[0]],
+                    positions[dependencies[1]],
                 )
             else:
-                program.append(
+                positions_tuple = tuple(positions[name] for name in dependencies)
+            rule = rules[node.operation]
+            bindings[node.operation] = rule
+            if len(positions_tuple) == 1:
+                append(
+                    (3, node.name, node.operation, rule.apply, positions_tuple[0])
+                )
+            elif len(positions_tuple) == 2:
+                append(
+                    (4, node.name, node.operation, rule.apply, positions_tuple)
+                )
+            else:
+                append(
                     (
                         5,
                         node.name,
                         node.operation,
                         rule.apply,
-                        operator.itemgetter(*dependencies),
+                        operator.itemgetter(*positions_tuple),
                     )
                 )
     output_indices = tuple(
