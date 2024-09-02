@@ -1,0 +1,3 @@
+{"id":"inside-budget","inputs":{"estimated_cost":5,"budget_limit":8,"reviewed":true},"expected":{"decision":"accept","remaining":3}}
+{"id":"over-budget","inputs":{"estimated_cost":10,"budget_limit":8,"reviewed":true},"expected":{"decision":"hold","remaining":-2}}
+{"id":"not-reviewed","inputs":{"estimated_cost":2,"budget_limit":8,"reviewed":false},"expected":{"decision":"hold"}}

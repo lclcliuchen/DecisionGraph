@@ -1,0 +1,16 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {"id": "cost", "op": "input", "type": "number", "name": "estimated_cost"},
+    {"id": "limit", "op": "input", "type": "number", "name": "budget_limit"},
+    {"id": "reviewed", "op": "input", "type": "boolean", "name": "reviewed"},
+    {"id": "remaining", "op": "subtract", "args": ["limit", "cost"]},
+    {"id": "zero", "op": "literal", "value": 0},
+    {"id": "fits", "op": "at_least", "args": ["remaining", "zero"]},
+    {"id": "eligible", "op": "both", "args": ["fits", "reviewed"]},
+    {"id": "pass_label", "op": "literal", "value": "accept"},
+    {"id": "hold_label", "op": "literal", "value": "hold"},
+    {"id": "decision", "op": "select", "args": ["eligible", "pass_label", "hold_label"]}
+  ],
+  "outputs": {"decision": "decision", "remaining": "remaining"}
+}
