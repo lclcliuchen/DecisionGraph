@@ -1,0 +1,3 @@
+{"id":"below-reserve","inputs":{"estimated_cost":7,"budget_limit":8,"reviewed":true},"expected":{"decision":"hold","remaining":1}}
+{"id":"exact-reserve","inputs":{"estimated_cost":6,"budget_limit":8,"reviewed":true},"expected":{"decision":"accept","remaining":2}}
+{"id":"unreviewed","inputs":{"estimated_cost":5,"budget_limit":8,"reviewed":false},"expected":{"decision":"hold"}}

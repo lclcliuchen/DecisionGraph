@@ -2,6 +2,9 @@ name: Local decision tests
 
 on: [push, pull_request, workflow_dispatch]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -13,6 +16,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.0.0
         with:
           python-version: ${{ matrix.python-version }}
+      - run: uvx ruff@0.16.9 check --isolated --config 'src = ["python"]' --select E4,E7,E9,F,I,EXE
       - run: uv run --no-project --python ${{ matrix.python-version }} python -m unittest discover -s tests -v
         env:
           PYTHONPATH: python

@@ -5,7 +5,15 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from ldp import Case, DecisionGraph, FormatError, Trace, run_case, score_traces, verify_trace
+from ldp import (
+    Case,
+    DecisionGraph,
+    FormatError,
+    Trace,
+    run_case,
+    score_traces,
+    verify_trace,
+)
 from ldp.cli import main
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"

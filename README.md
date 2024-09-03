@@ -14,7 +14,7 @@ ldp replay examples/admission.graph.json admission.trace.jsonl
 ldp score admission.trace.jsonl
 ```
 
-All four commands print one JSON result for further processing. To run directly from the checkout, use `PYTHONPATH=python python -m ldp` in place of `ldp`. The admission example writes three cases, verifies three traces, and matches all five labeled outputs.
+Each command prints one JSON result for further processing. To run directly from the checkout, use `PYTHONPATH=python python -m ldp` in place of `ldp`. The admission example writes three cases, verifies three traces, and matches all five labeled outputs.
 
 - `inspect GRAPH` reports the graph fingerprint and its input and output types.
 - `run GRAPH CASES TRACE` evaluates a JSONL file of cases. The destination is replaced only after all records are valid and written.
@@ -44,6 +44,56 @@ The operations above reference their arguments using an `args` array of node IDs
 
 Each line of a trace uses `ldp.trace.v2` and stores the graph's SHA-256 identifier, the case, typed outputs, and node values. The fingerprint is calculated from a sorted-key JSON encoding of the graph declaration. Declaration order within arrays contributes to the identity. The formats reject duplicate JSON keys and repeated case IDs within one file.
 
+## Tune graph literals
+
+Evaluate alternative settings for a graph without changing its inputs, outputs,
+or operation types.
+
+```sh
+ldp tune examples/admission.graph.json examples/admission.reserve.cases.jsonl examples/admission.sweep.json > sweep.json
+```
+
+A sweep uses the `ldp.sweep.v2` schema and maps literal node IDs to arrays of
+distinct, same-type values. The example selects a budget reserve of 2, moving
+from two to three fully matched cases. The `ldp.sweep-report.v2` report
+includes the baseline, every alternative's score or evaluation error, and the chosen graph
+declaration in `graph`. The declaration can be saved as JSON and passed to
+`ldp run` on a separate set of cases.
+
+Search is limited to 256 combinations and requires at least one labeled
+case. Alternatives rank by fully matched cases and then by matched outputs,
+using exact equality. Ties keep the baseline or the first equal best
+alternative. Literal IDs are traversed alphabetically, and each value array
+keeps its declared order. The baseline must evaluate successfully on all
+cases. Alternatives that fail evaluation are included in the report and
+excluded from selection.
+
+## Run local episodes
+
+A rollout carries selected outputs into the next graph evaluation. A plan
+uses the `ldp.rollout.v2` schema and maps graph input names to same-type graph
+outputs in `state`. An optional `terminal` field names a boolean output. A
+true terminal output ends the episode after recording that step.
+
+```sh
+ldp rollout examples/battery.graph.json examples/battery.rollout.json examples/battery.episodes.jsonl battery.trace.jsonl
+ldp replay-rollouts examples/battery.graph.json examples/battery.rollout.json battery.trace.jsonl
+ldp score-rollouts battery.trace.jsonl
+```
+
+Each input line contains an episode ID, an `initial` value for each state
+input, and up to 1,024 ordered `observations`. Each observation supplies
+all remaining graph inputs and may label expected outputs. The battery
+example runs two episodes, records four steps, and matches six labeled
+outputs. One episode stops early when the battery is depleted. The other
+uses all of its observations.
+
+Each `ldp.rollout-trace.v2` record stores the plan fingerprint, original
+episode, termination flag, and ordinary step traces. Replay reruns the
+episode and compares the ordered evidence. Scoring counts only visited
+steps. It reports how many episodes terminated and grades their executed
+steps using the recorded labels. Use replay before scoring a saved trace.
+
 ## Python API
 
 ```python
@@ -59,6 +109,15 @@ trace = run_case(graph, case)
 verify_trace(graph, trace)
 assert score_traces([trace]).case_accuracy == 1.0
 ```
+
+Use `tune_literals(graph_declaration, cases, sweep_declaration)` for parameter
+search from Python. It returns a `SweepResult` with the baseline and selected
+scores, a runnable graph declaration, and the alternative trials.
+
+To run episodes from Python, compile the plan with
+`RolloutPlan.from_dict(graph, plan_declaration)`, parse inputs with
+`Episode.from_dict`, and call `run_episode(graph, plan, episode)`.
+`verify_episode` and `score_episodes` operate on its resulting trace.
 
 ## Version boundary
 

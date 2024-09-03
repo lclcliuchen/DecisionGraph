@@ -1,0 +1,11 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {"id": "stored", "op": "input", "name": "stored", "type": "number"},
+    {"id": "demand", "op": "input", "name": "demand", "type": "number"},
+    {"id": "zero", "op": "literal", "value": 0},
+    {"id": "remaining", "op": "subtract", "args": ["stored", "demand"]},
+    {"id": "empty", "op": "at_least", "args": ["zero", "remaining"]}
+  ],
+  "outputs": {"remaining": "remaining", "empty": "empty"}
+}

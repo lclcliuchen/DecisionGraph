@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 from .decision import DecisionGraph
 from .experiment import run_case, score_traces, verify_trace
-from .formats import encode
+from .formats import decode, encode
 from .records import Case, Trace, read_records, write_traces
+from .rollout import (
+    Episode,
+    EpisodeTrace,
+    RolloutPlan,
+    run_episode,
+    score_episodes,
+    verify_episode,
+)
+from .tuning import tune_literals
 from .values import FormatError
 
 
@@ -30,6 +39,21 @@ def _parser() -> argparse.ArgumentParser:
     score.add_argument("trace", type=Path)
     score.add_argument("--abs-tol", type=float, default=0.0)
     score.add_argument("--rel-tol", type=float, default=0.0)
+    tune = commands.add_parser("tune", help="compare typed literal settings on local cases")
+    tune.add_argument("graph", type=Path)
+    tune.add_argument("cases", type=Path)
+    tune.add_argument("sweep", type=Path)
+    rollout = commands.add_parser("rollout", help="evaluate local episodes with carried state")
+    rollout.add_argument("graph", type=Path)
+    rollout.add_argument("plan", type=Path)
+    rollout.add_argument("episodes", type=Path)
+    rollout.add_argument("trace", type=Path)
+    replay_rollouts = commands.add_parser("replay-rollouts", help="verify saved episode traces")
+    replay_rollouts.add_argument("graph", type=Path)
+    replay_rollouts.add_argument("plan", type=Path)
+    replay_rollouts.add_argument("trace", type=Path)
+    score_rollouts = commands.add_parser("score-rollouts", help="score visited episode steps")
+    score_rollouts.add_argument("trace", type=Path)
     return parser
 
 
@@ -49,13 +73,59 @@ def _protect_inputs(output: Path, *inputs: Path) -> None:
             raise FormatError(f"trace output would overwrite input {source}")
 
 
+def _read_json(path: Path) -> object:
+    try:
+        return decode(path.read_bytes())
+    except FormatError as error:
+        raise FormatError(f"{path}: {error}") from error
+
+
+def _run_episodes(graph: DecisionGraph, plan: RolloutPlan, path: Path) -> Iterator[EpisodeTrace]:
+    for line, episode in read_records(path, Episode.from_dict, id_label="episode"):
+        try:
+            yield run_episode(graph, plan, episode)
+        except ValueError as error:
+            raise FormatError(f"{path}:{line}: episode {episode.id!r}: {error}") from error
+
+
+def _rollout(command: argparse.Namespace) -> dict[str, object]:
+    graph = DecisionGraph.load(command.graph)
+    plan = RolloutPlan.from_dict(graph, _read_json(command.plan))
+    if command.command == "rollout":
+        _protect_inputs(command.trace, command.graph, command.plan, command.episodes)
+        traces = _run_episodes(graph, plan, command.episodes)
+        return {"written": write_traces(command.trace, traces)}
+    verified = 0
+    for line, trace in read_records(command.trace, EpisodeTrace.from_dict, id_label="episode"):
+        try:
+            verify_episode(graph, plan, trace)
+        except ValueError as error:
+            raise FormatError(f"{command.trace}:{line}: episode {trace.id!r}: {error}") from error
+        verified += 1
+    return {"verified": verified}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     command = _parser().parse_args(argv)
+    response: Mapping[str, object]
     try:
         if command.command == "score":
             traces = (trace for _, trace in read_records(command.trace, Trace.from_dict))
             report = score_traces(traces, abs_tol=command.abs_tol, rel_tol=command.rel_tol)
             response = report.to_dict()
+        elif command.command == "tune":
+            cases = (case for _, case in read_records(command.cases, Case.from_dict))
+            response = tune_literals(
+                _read_json(command.graph), cases, _read_json(command.sweep)
+            ).to_dict()
+        elif command.command in {"rollout", "replay-rollouts"}:
+            response = _rollout(command)
+        elif command.command == "score-rollouts":
+            episode_traces = (
+                item
+                for _, item in read_records(command.trace, EpisodeTrace.from_dict, id_label="episode")
+            )
+            response = score_episodes(episode_traces).to_dict()
         else:
             graph = DecisionGraph.load(command.graph)
             if command.command == "inspect":

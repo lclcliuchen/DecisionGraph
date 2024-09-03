@@ -1,0 +1,2 @@
+{"id":"depleted","initial":{"stored":4},"observations":[{"inputs":{"demand":1},"expected":{"remaining":3,"empty":false}},{"inputs":{"demand":3},"expected":{"remaining":0,"empty":true}},{"inputs":{"demand":1}}]}
+{"id":"reserve","initial":{"stored":5},"observations":[{"inputs":{"demand":1},"expected":{"remaining":4}},{"inputs":{"demand":2},"expected":{"remaining":2}}]}

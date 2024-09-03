@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import TypeVar
+from typing import Protocol, TypeVar
 
 from .decision import Evaluation, Step
 from .formats import decode, encode, fields
@@ -18,7 +18,7 @@ TRACE_SCHEMA = "ldp.trace.v2"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
-def _case_id(value: object) -> str:
+def record_id(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise FormatError("id must be a nonempty string")
     return value
@@ -34,7 +34,7 @@ class Case:
     def from_dict(cls, value: object) -> Case:
         row = fields(value, "case", required={"id", "inputs"}, optional={"expected"})
         return cls(
-            _case_id(row["id"]),
+            record_id(row["id"]),
             scalar_fields(row["inputs"], "inputs"),
             scalar_fields(row.get("expected", {}), "expected"),
         )
@@ -45,6 +45,10 @@ class Trace:
     graph_fingerprint: str
     case: Case
     evaluation: Evaluation
+
+    @property
+    def id(self) -> str:
+        return self.case.id
 
     @classmethod
     def from_dict(cls, value: object) -> Trace:
@@ -98,27 +102,36 @@ def validate_expectations(case: Case, outputs: Mapping[str, Value]) -> None:
             raise FormatError(f"expected output {name!r} must have type {kind_of(outputs[name])}")
 
 
-_Record = TypeVar("_Record", Case, Trace)
+class _RecordIdentity(Protocol):
+    @property
+    def id(self) -> str: ...
+
+
+class _TraceDocument(Protocol):
+    def to_dict(self) -> dict[str, object]: ...
+
+
+_Record = TypeVar("_Record", bound=_RecordIdentity)
 
 
 def read_records(
-    path: str | Path, parser: Callable[[object], _Record]
+    path: str | Path, parser: Callable[[object], _Record], *, id_label: str = "case"
 ) -> Iterator[tuple[int, _Record]]:
     identities: set[str] = set()
     with Path(path).open("rb") as handle:
         for line_number, line in enumerate(handle, 1):
             try:
                 row = parser(decode(line))
-                identity = row.id if isinstance(row, Case) else row.case.id
+                identity = row.id
                 if identity in identities:
-                    raise FormatError(f"duplicate case ID {identity!r}")
+                    raise FormatError(f"duplicate {id_label} ID {identity!r}")
                 identities.add(identity)
                 yield line_number, row
             except FormatError as error:
                 raise FormatError(f"{path}:{line_number}: {error}") from error
 
 
-def write_traces(path: str | Path, records: Iterable[Trace]) -> int:
+def write_traces(path: str | Path, records: Iterable[_TraceDocument]) -> int:
     destination = Path(path)
     temporary: Path | None = None
     count = 0
