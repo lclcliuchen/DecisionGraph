@@ -12,12 +12,13 @@ from .rollout import (
     score_episodes,
     verify_episode,
 )
-from .tuning import SweepResult, Trial, tune_literals
+from .tuning import HoldoutResult, SweepResult, Trial, tune_literals
 from .values import FormatError, Kind, Value
 
 __all__ = [
     "Case", "DecisionGraph", "Episode", "EpisodeTrace", "Evaluation", "EvaluationError",
-    "FormatError", "Kind", "ReplayMismatch", "RolloutPlan", "RolloutScore", "Score", "Step",
+    "FormatError", "HoldoutResult", "Kind", "ReplayMismatch", "RolloutPlan", "RolloutScore",
+    "Score", "Step",
     "SweepResult", "Trace", "Trial", "Value", "run_case", "run_episode", "score_episodes",
     "score_traces", "tune_literals", "verify_episode", "verify_trace",
 ]

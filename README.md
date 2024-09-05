@@ -68,6 +68,25 @@ keeps its declared order. The baseline must evaluate successfully on all
 cases. Alternatives that fail evaluation are included in the report and
 excluded from selection.
 
+### Evaluate on holdout cases
+
+```sh
+ldp tune examples/admission.graph.json examples/admission.reserve.cases.jsonl \
+  examples/admission.sweep.json --holdout examples/admission.holdout.cases.jsonl
+```
+
+The positional case file supplies the development cases that determine the
+winner. Once the winner is fixed, the report scores the baseline and the
+selected graph on the holdout file. Their results appear separately under
+`holdout`. Both files require labels and distinct case IDs across the split.
+The holdout scores do not change the selected graph or rank other trials.
+
+In this example, the chosen graph moves from 2/3 to 3/3 fully matched
+development cases and from 3/3 to 2/3 on holdout. The additional report
+contains SHA-256 fingerprints of both case sets. Each fingerprint covers
+the input order and the normalized JSON for each case, serialized with
+sorted keys and a trailing newline per record.
+
 ## Run local episodes
 
 A rollout carries selected outputs into the next graph evaluation. A plan
@@ -113,6 +132,7 @@ assert score_traces([trace]).case_accuracy == 1.0
 Use `tune_literals(graph_declaration, cases, sweep_declaration)` for parameter
 search from Python. It returns a `SweepResult` with the baseline and selected
 scores, a runnable graph declaration, and the alternative trials.
+Pass `holdout=cases` with a separate iterable for fixed-graph evaluation.
 
 To run episodes from Python, compile the plan with
 `RolloutPlan.from_dict(graph, plan_declaration)`, parse inputs with

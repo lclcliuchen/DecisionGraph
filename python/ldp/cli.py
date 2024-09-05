@@ -43,6 +43,7 @@ def _parser() -> argparse.ArgumentParser:
     tune.add_argument("graph", type=Path)
     tune.add_argument("cases", type=Path)
     tune.add_argument("sweep", type=Path)
+    tune.add_argument("--holdout", type=Path, help="score the selected graph on separate JSONL cases")
     rollout = commands.add_parser("rollout", help="evaluate local episodes with carried state")
     rollout.add_argument("graph", type=Path)
     rollout.add_argument("plan", type=Path)
@@ -115,8 +116,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             response = report.to_dict()
         elif command.command == "tune":
             cases = (case for _, case in read_records(command.cases, Case.from_dict))
+            holdout = (
+                (case for _, case in read_records(command.holdout, Case.from_dict))
+                if command.holdout is not None else None
+            )
             response = tune_literals(
-                _read_json(command.graph), cases, _read_json(command.sweep)
+                _read_json(command.graph), cases, _read_json(command.sweep), holdout=holdout
             ).to_dict()
         elif command.command in {"rollout", "replay-rollouts"}:
             response = _rollout(command)

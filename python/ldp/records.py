@@ -39,6 +39,9 @@ class Case:
             scalar_fields(row.get("expected", {}), "expected"),
         )
 
+    def to_dict(self) -> dict[str, object]:
+        return {"id": self.id, "inputs": dict(self.inputs), "expected": dict(self.expected)}
+
 
 @dataclass(frozen=True, slots=True)
 class Trace:
@@ -83,10 +86,7 @@ class Trace:
         return {
             "schema": TRACE_SCHEMA,
             "graph_sha256": self.graph_fingerprint,
-            "case": {
-                "id": self.case.id, "inputs": dict(self.case.inputs),
-                "expected": dict(self.case.expected),
-            },
+            "case": self.case.to_dict(),
             "outputs": dict(self.evaluation.outputs),
             "steps": [
                 {"node": step.node, "value": step.value} for step in self.evaluation.steps
