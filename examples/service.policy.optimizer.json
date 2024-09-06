@@ -1,0 +1,6 @@
+{
+  "schema": "ldp.policy-optimizer.v2",
+  "parameters": ["gain", "bias"],
+  "iterations": 60,
+  "learning_rate": 1.0
+}

@@ -1,6 +1,6 @@
 # Language Decision Processes v2
 
-LDP evaluates a decision graph against local cases, records each computed value, and checks whether the decisions can be reproduced from the same graph. The v2 runtime uses Python 3.11 or newer and the standard library.
+LDP evaluates decision graphs against local cases and environments. It records decisions for replay and can optimize numeric parameters of stochastic policies. The v2 runtime uses Python 3.11 or newer and the standard library.
 
 ## Run an experiment
 
@@ -113,6 +113,69 @@ episode and compares the ordered evidence. Scoring counts only visited
 steps. It reports how many episodes terminated and grades their executed
 steps using the recorded labels. Use replay before scoring a saved trace.
 
+## Train a stochastic policy
+
+Each output of a policy graph is the numeric logit for an action. A local
+environment provides typed graph inputs for each state and declares the rewards
+and next states for every action. Softmax turns the logits for a state into
+action probabilities.
+
+```sh
+ldp policy-evaluate examples/service.policy.graph.json \
+  examples/service.policy.environment.json --parameter gain --parameter bias
+ldp policy-optimize examples/service.policy.graph.json \
+  examples/service.policy.environment.json examples/service.policy.optimizer.json > service.fit.json
+python -c 'import json, sys; json.dump(json.load(sys.stdin)["graph"], sys.stdout)' \
+  < service.fit.json > service.trained.json
+ldp policy-sample service.trained.json examples/service.policy.environment.json \
+  service.trace.jsonl --seed 42 --count 10
+ldp replay-policy service.trained.json examples/service.policy.environment.json service.trace.jsonl
+```
+
+The service example starts with an expected discounted reward of -0.3.
+Sixty accepted updates raise it to about 1.382 on the declared environment.
+The exported graph can run in `policy-evaluate`, `policy-sample`, or the
+ordinary `run` command with suitable cases.
+
+### Environment and objective
+
+The `ldp.policy-environment.v2` document declares an initial state, a horizon
+from 1 to 1,024, a discount from 0 to 1, and a map of states. Include the same
+action names at every state and declare one graph output per action. A direct
+action has a finite `reward` and a `next` state. Set `next` to null for a
+terminal transition. Supply an `outcomes` array of up to 32 entries to give
+an action several possible transitions. Each entry adds a positive integer
+`weight` of at most 2³¹ − 1. Weights are normalized to probabilities. The
+horizon times the total number of declared outcomes can be at most 1,000,000.
+
+`policy-evaluate` reports state action probabilities, the exact expected
+discounted reward in binary64 arithmetic, and optional gradients. At each
+remaining horizon, the value table sums the immediate reward and discounted
+future value over actions and outcomes. The backward calculation weights
+each state's logit derivatives by its discounted visitation probability,
+then differentiates the scalar graph back to the named numeric literals.
+Parameters can feed arithmetic or a selected branch. Branch conditions
+used to determine policy logits must be independent of those parameters.
+
+An `ldp.policy-optimizer.v2` document names the trainable literals and gives a
+positive learning rate, 1 to 1,000 iterations, and an optional nonnegative
+`gradient_tolerance` (default `1e-12`). Gradient ascent halves the step size
+up to 15 times when an update is invalid or fails to improve the objective.
+The report contains both fingerprints, the baseline, every accepted update,
+the stopping reason, and the selected graph. An iteration limit or a
+stationary point can end the search before a global optimum.
+
+### Sample and replay
+
+`policy-sample` writes 1 to 4,096 episodes atomically, using consecutive
+unsigned 64-bit seeds starting at `--seed`. It samples actions in alphabetical
+order and outcomes in declaration order. Each `ldp.policy-trace.v2` JSONL record
+stores the graph and environment fingerprints, seed, sampled actions and
+outcomes, their draws and probabilities, the transitions, and the discounted
+return. `replay-policy` recomputes the trajectory and checks each recorded
+value. A sampled return describes one path. Optimization uses the value
+table over the entire model of the environment.
+
 ## Python API
 
 ```python
@@ -138,6 +201,13 @@ To run episodes from Python, compile the plan with
 `RolloutPlan.from_dict(graph, plan_declaration)`, parse inputs with
 `Episode.from_dict`, and call `run_episode(graph, plan, episode)`.
 `verify_episode` and `score_episodes` operate on its resulting trace.
+
+For a stochastic policy, parse the environment with
+`PolicyEnvironment.from_dict(environment)` and construct
+`CategoricalPolicy(graph, environment)`. Call `policy.objective(["gain"])`
+for a return and gradient, or `policy.sample("example", seed=42)` followed by
+`policy.verify(trace)` for replay. `optimize_policy(graph_declaration,
+environment, settings)` returns the structured training report.
 
 ## Version boundary
 

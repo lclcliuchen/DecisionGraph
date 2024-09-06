@@ -1,0 +1,12 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {"id": "load", "op": "input", "name": "load", "type": "number"},
+    {"id": "gain", "op": "literal", "value": 0},
+    {"id": "bias", "op": "literal", "value": 0},
+    {"id": "base", "op": "literal", "value": 0},
+    {"id": "weighted", "op": "multiply", "args": ["gain", "load"]},
+    {"id": "score", "op": "add", "args": ["weighted", "bias"]}
+  ],
+  "outputs": {"allocate": "score", "defer": "base"}
+}

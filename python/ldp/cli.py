@@ -10,6 +10,9 @@ from pathlib import Path
 from .decision import DecisionGraph
 from .experiment import run_case, score_traces, verify_trace
 from .formats import decode, encode
+from .policy import CategoricalPolicy, PolicyEnvironment
+from .policy_optimizer import optimize_policy
+from .policy_records import MAX_POLICY_SEED, PolicyEpisode
 from .records import Case, Trace, read_records, write_traces
 from .rollout import (
     Episode,
@@ -20,7 +23,9 @@ from .rollout import (
     verify_episode,
 )
 from .tuning import tune_literals
-from .values import FormatError
+from .values import FormatError, integer
+
+_MAX_SAMPLED_EPISODES = 4096
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -55,6 +60,19 @@ def _parser() -> argparse.ArgumentParser:
     replay_rollouts.add_argument("trace", type=Path)
     score_rollouts = commands.add_parser("score-rollouts", help="score visited episode steps")
     score_rollouts.add_argument("trace", type=Path)
+    policy_evaluate = commands.add_parser("policy-evaluate", help="calculate expected policy return")
+    policy_optimize = commands.add_parser("policy-optimize", help="fit numeric policy parameters")
+    policy_sample = commands.add_parser("policy-sample", help="record seeded policy episodes")
+    replay_policy = commands.add_parser("replay-policy", help="verify seeded policy episodes")
+    for policy in (policy_evaluate, policy_optimize, policy_sample, replay_policy):
+        policy.add_argument("graph", type=Path)
+        policy.add_argument("environment", type=Path)
+    policy_evaluate.add_argument("--parameter", action="append", default=[], help="literal ID to differentiate")
+    policy_optimize.add_argument("settings", type=Path)
+    policy_sample.add_argument("trace", type=Path)
+    policy_sample.add_argument("--count", type=int, default=1)
+    policy_sample.add_argument("--seed", type=int, default=0)
+    replay_policy.add_argument("trace", type=Path)
     return parser
 
 
@@ -106,6 +124,38 @@ def _rollout(command: argparse.Namespace) -> dict[str, object]:
     return {"verified": verified}
 
 
+def _policy(command: argparse.Namespace) -> dict[str, object]:
+    graph = _read_json(command.graph)
+    environment = PolicyEnvironment.from_dict(_read_json(command.environment))
+    if command.command == "policy-optimize":
+        return optimize_policy(graph, environment, _read_json(command.settings)).to_dict()
+    policy = CategoricalPolicy(DecisionGraph.from_dict(graph), environment)
+    if command.command == "policy-evaluate":
+        return {
+            "schema": "ldp.policy-objective.v2",
+            "graph_sha256": policy.graph.fingerprint,
+            "environment_sha256": environment.fingerprint,
+            "probabilities": {state: dict(values) for state, values in policy.probabilities.items()},
+            **policy.objective(command.parameter).to_dict(),
+        }
+    if command.command == "policy-sample":
+        _protect_inputs(command.trace, command.graph, command.environment)
+        count = integer(command.count, "episode count", 1, _MAX_SAMPLED_EPISODES)
+        seed = integer(command.seed, "first policy seed", 0, MAX_POLICY_SEED - count + 1)
+        traces = (policy.sample(f"episode-{index + 1}", seed=seed + index) for index in range(count))
+        return {"written": write_traces(command.trace, traces)}
+    verified = 0
+    for line, trace in read_records(command.trace, PolicyEpisode.from_dict, id_label="episode"):
+        try:
+            policy.verify(trace)
+        except ValueError as error:
+            raise FormatError(f"{command.trace}:{line}: {error}") from error
+        verified += 1
+    if not verified:
+        raise FormatError(f"{command.trace}: policy trace has no episodes")
+    return {"verified": verified}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     command = _parser().parse_args(argv)
     response: Mapping[str, object]
@@ -125,6 +175,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             ).to_dict()
         elif command.command in {"rollout", "replay-rollouts"}:
             response = _rollout(command)
+        elif command.command in {"policy-evaluate", "policy-optimize", "policy-sample", "replay-policy"}:
+            response = _policy(command)
         elif command.command == "score-rollouts":
             episode_traces = (
                 item

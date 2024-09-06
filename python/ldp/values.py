@@ -43,6 +43,19 @@ def scalar(value: object, where: str) -> Value:
     raise FormatError(f"{where} must be a finite number, boolean, or string")
 
 
+def number(value: object, where: str) -> float:
+    parsed = scalar(value, where)
+    if not isinstance(parsed, float):
+        raise FormatError(f"{where} must be a number")
+    return parsed
+
+
+def integer(value: object, where: str, minimum: int, maximum: int) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= maximum:
+        raise FormatError(f"{where} must be an integer between {minimum} and {maximum}")
+    return value
+
+
 def kind_of(value: Value) -> Kind:
     if isinstance(value, bool):
         return Kind.BOOLEAN

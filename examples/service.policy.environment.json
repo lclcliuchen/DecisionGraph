@@ -1,0 +1,29 @@
+{
+  "schema": "ldp.policy-environment.v2",
+  "initial": "request",
+  "horizon": 2,
+  "discount": 0.8,
+  "states": {
+    "request": {
+      "inputs": {"load": 1},
+      "actions": {
+        "allocate": {"reward": -1, "next": "served"},
+        "defer": {"reward": 0, "next": "waiting"}
+      }
+    },
+    "served": {
+      "inputs": {"load": -1},
+      "actions": {
+        "allocate": {"reward": -2, "next": null},
+        "defer": {"reward": 3, "next": null}
+      }
+    },
+    "waiting": {
+      "inputs": {"load": 2},
+      "actions": {
+        "allocate": {"reward": 1, "next": null},
+        "defer": {"reward": -1, "next": null}
+      }
+    }
+  }
+}
