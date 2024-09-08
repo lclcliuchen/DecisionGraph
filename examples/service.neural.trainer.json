@@ -1,0 +1,13 @@
+{
+  "schema": "ldp.neural-trainer.v2",
+  "actor": {
+    "schema": "ldp.neural-actor.v2",
+    "features": [{"name": "load", "type": "number", "scale": 2}],
+    "actions": ["allocate", "defer"],
+    "hidden": [8, 8]
+  },
+  "seed": 21,
+  "learning_rate": 0.04,
+  "batch_size": 2,
+  "gradient_clip": 1
+}

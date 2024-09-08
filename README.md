@@ -1,6 +1,6 @@
 # Language Decision Processes v2
 
-LDP evaluates decision graphs against local cases and environments. It records decisions for replay and can optimize numeric parameters of stochastic policies. The v2 runtime uses Python 3.11 or newer and the standard library.
+LDP evaluates decision graphs against local cases and environments. It records decisions for replay and can optimize parameters of stochastic policies. The core runtime uses Python 3.11 or newer and the standard library. The optional PyTorch backend trains neural policies on finite environments.
 
 ## Run an experiment
 
@@ -176,6 +176,70 @@ return. `replay-policy` recomputes the trajectory and checks each recorded
 value. A sampled return describes one path. Optimization uses the value
 table over the entire model of the environment.
 
+## Train a neural policy
+
+Install the optional PyTorch backend to replace the scalar policy graph with
+a dense actor. It evaluates a batch of environment states in CPU float64.
+The hidden layers use tanh and the final layer supplies one logit per action.
+
+```sh
+python -m pip install '.[neural]'
+ldp neural-train examples/service.neural.trainer.json actor.json \
+  examples/service.policy.environment.json examples/service.neural.uncertain.json \
+  --steps 80 --checkpoint-every 20
+ldp neural-evaluate actor.json examples/service.neural.uncertain.json
+ldp neural-sample actor.json examples/service.neural.uncertain.json neural.trace.jsonl \
+  --seed 21 --count 10
+ldp replay-neural actor.json examples/service.neural.uncertain.json neural.trace.jsonl
+```
+
+On the two service environments, the example's mean expected return rises
+from about -0.52125 to 1.16989 in 80 updates with seed 21. The two final returns
+are about 1.39988 and 0.93991. These are exact finite-model expectations for the
+declared environments in binary64 arithmetic.
+
+### Features and training
+
+The `ldp.neural-trainer.v2` settings include an `ldp.neural-actor.v2` declaration.
+Its ordered `features` array names state inputs and their types. Number
+features compute `(value - center) / scale` with default center 0 and scale 1.
+Boolean features encode false or true as 0 or 1. Label features use an ordered
+`values` array for one-hot encoding. Each state must supply the named inputs.
+The actor's ordered `actions` array must have all the environment's action
+names. Use `hidden` for one to four hidden widths between 1 and 256. The actor
+supports up to 256 encoded feature values and 65,536 trainable parameters.
+
+The trainer takes a seed, positive learning rate, and environment batch size.
+An update maximizes the average of the batched returns, using autograd through
+the finite-horizon value calculation and Adam with gradient-norm clipping.
+The optional `gradient_clip` defaults to 1. A nonnegative `entropy_weight`
+adds a bonus for action entropy at each visited state and defaults to zero.
+`neural-evaluate` always reports expected environment rewards, allowing the
+same frozen actor to be evaluated on another set of environments. The packed
+calculation permits up to 256 environments, two million transition-time
+cells, and four million encoded inputs per batch.
+
+### Resume and check results
+
+Train with `--resume actor.json` and the same settings and environment files to
+continue from the saved update count. The files may be listed in a different
+order. A different set of fingerprints or settings is rejected. The epoch
+minibatches are derived from the seed and the saved count, including when the
+checkpoint falls between batches in one epoch. Each training invocation can
+run 1 to 10,000 updates. The cumulative limit is 1,000,000 updates.
+
+The `ldp.neural-checkpoint.v2` JSON file records the dimensions and binary64
+values of each parameter and Adam moment, the training environment identities,
+and a SHA-256 checksum of the contents. Files are replaced atomically after
+successful updates and evaluation. Use `--checkpoint-every` to save during
+training, or omit it to save after all requested steps. For bit-for-bit
+training comparison, keep the PyTorch build, CPU architecture, and thread
+configuration fixed. [PyTorch reproducibility notes](https://docs.pytorch.org/docs/2.15/notes/randomness.html)
+
+`neural-sample` and `replay-neural` use the same seeded policy JSONL format as
+scalar policies. The trace's `graph_sha256` identifies the actor architecture
+and weights. Resume state and optimizer settings are kept in the checkpoint.
+
 ## Python API
 
 ```python
@@ -209,9 +273,17 @@ for a return and gradient, or `policy.sample("example", seed=42)` followed by
 `policy.verify(trace)` for replay. `optimize_policy(graph_declaration,
 environment, settings)` returns the structured training report.
 
+With PyTorch installed, import `TrainerSpec`, `PolicyTrainer`, and
+`NeuralCheckpoint` from `ldp.neural`. Construct a trainer with
+`PolicyTrainer(TrainerSpec.from_dict(settings), environments)`. Use
+`trainer.fit(steps)` to update it, `trainer.evaluate()` to score it, and
+`trainer.checkpoint().save(path)` to persist it. Pass a loaded checkpoint
+as the trainer's `checkpoint` argument to continue training, or use
+`checkpoint.actor()` and `evaluate_actor(actor, environments)` for evaluation.
+
 ## Version boundary
 
-The pre-v2 Git archive preserves the original LDP and LMI packages and the replay-buffer work. LDP v2 replaces their Python APIs, command-line contract, and record formats. Provider integrations, tool-enabled agents and rollout servers, neural training, and v1 trajectory conversion are outside the v2 implementation.
+The pre-v2 Git archive preserves the original LDP and LMI packages and the replay-buffer work. LDP v2 replaces their Python APIs, command-line contract, and record formats. The neural backend optimizes dense actors for declarative finite environments. Provider integrations, tool-enabled agents, rollout servers, language model training, and v1 trajectory conversion are outside the v2 implementation.
 
 ```sh
 PYTHONPATH=python python -m unittest discover -s tests -v

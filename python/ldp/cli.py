@@ -6,6 +6,7 @@ import argparse
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import Protocol
 
 from .decision import DecisionGraph
 from .experiment import run_case, score_traces, verify_trace
@@ -73,6 +74,24 @@ def _parser() -> argparse.ArgumentParser:
     policy_sample.add_argument("--count", type=int, default=1)
     policy_sample.add_argument("--seed", type=int, default=0)
     replay_policy.add_argument("trace", type=Path)
+    neural_train = commands.add_parser("neural-train", help="train an optional PyTorch policy")
+    neural_train.add_argument("settings", type=Path)
+    neural_train.add_argument("checkpoint", type=Path)
+    neural_train.add_argument("environments", nargs="+", type=Path)
+    neural_train.add_argument("--steps", type=int, required=True)
+    neural_train.add_argument("--resume", type=Path)
+    neural_train.add_argument("--checkpoint-every", type=int, help="save after this many updates")
+    neural_evaluate = commands.add_parser("neural-evaluate", help="score a frozen neural checkpoint")
+    neural_evaluate.add_argument("checkpoint", type=Path)
+    neural_evaluate.add_argument("environments", nargs="+", type=Path)
+    neural_sample = commands.add_parser("neural-sample", help="record seeded neural policy episodes")
+    replay_neural = commands.add_parser("replay-neural", help="verify neural policy episodes")
+    for actor in (neural_sample, replay_neural):
+        actor.add_argument("checkpoint", type=Path)
+        actor.add_argument("environment", type=Path)
+        actor.add_argument("trace", type=Path)
+    neural_sample.add_argument("--count", type=int, default=1)
+    neural_sample.add_argument("--seed", type=int, default=0)
     return parser
 
 
@@ -138,8 +157,19 @@ def _policy(command: argparse.Namespace) -> dict[str, object]:
             "probabilities": {state: dict(values) for state, values in policy.probabilities.items()},
             **policy.objective(command.parameter).to_dict(),
         }
-    if command.command == "policy-sample":
-        _protect_inputs(command.trace, command.graph, command.environment)
+    return _policy_records(command, policy, (command.graph, command.environment))
+
+
+class _TrajectoryPolicy(Protocol):
+    def sample(self, episode_id: str, *, seed: int) -> PolicyEpisode: ...
+    def verify(self, trace: PolicyEpisode) -> None: ...
+
+
+def _policy_records(
+    command: argparse.Namespace, policy: _TrajectoryPolicy, inputs: tuple[Path, ...],
+) -> dict[str, object]:
+    if command.command in {"policy-sample", "neural-sample"}:
+        _protect_inputs(command.trace, *inputs)
         count = integer(command.count, "episode count", 1, _MAX_SAMPLED_EPISODES)
         seed = integer(command.seed, "first policy seed", 0, MAX_POLICY_SEED - count + 1)
         traces = (policy.sample(f"episode-{index + 1}", seed=seed + index) for index in range(count))
@@ -154,6 +184,62 @@ def _policy(command: argparse.Namespace) -> dict[str, object]:
     if not verified:
         raise FormatError(f"{command.trace}: policy trace has no episodes")
     return {"verified": verified}
+
+
+def _neural(command: argparse.Namespace) -> dict[str, object]:
+    try:
+        from .neural import NeuralCheckpoint, PolicyTrainer, TrainerSpec, evaluate_actor
+        from .neural.checkpoint import MAX_CHECKPOINT_STEPS
+        from .neural.training import MAX_TRAIN_CALL_STEPS
+    except ModuleNotFoundError as error:
+        if error.name != "torch":
+            raise
+        raise FormatError("neural policies require PyTorch. Install ldp[neural].") from error
+
+    if command.command == "neural-train":
+        _protect_inputs(command.checkpoint, command.settings, *command.environments)
+        spec = TrainerSpec.from_dict(_read_json(command.settings))
+        original = NeuralCheckpoint.load(command.resume) if command.resume is not None else None
+        start = original.completed_steps if original is not None else 0
+        maximum = min(MAX_TRAIN_CALL_STEPS, MAX_CHECKPOINT_STEPS - start)
+        steps = integer(command.steps, "training steps", 1, maximum)
+        every = (
+            integer(command.checkpoint_every, "checkpoint interval", 1, MAX_TRAIN_CALL_STEPS)
+            if command.checkpoint_every is not None else steps
+        )
+        trainer = PolicyTrainer(spec, _environments(command.environments), checkpoint=original)
+        baseline = trainer.evaluate()
+        final = baseline
+        remaining = steps
+        while remaining:
+            count = min(every, remaining)
+            trainer.fit(count)
+            final = trainer.evaluate()
+            trainer.checkpoint().save(command.checkpoint)
+            remaining -= count
+        return {
+            "schema": "ldp.neural-training-report.v2",
+            "completed_steps": trainer.completed_steps,
+            "updates": steps,
+            "baseline": baseline.to_dict(),
+            "final": final.to_dict(),
+        }
+    saved = NeuralCheckpoint.load(command.checkpoint)
+    actor = saved.actor()
+    if command.command == "neural-evaluate":
+        return evaluate_actor(actor, _environments(command.environments)).to_dict()
+    environment = PolicyEnvironment.from_dict(_read_json(command.environment))
+    return _policy_records(command, actor.bind(environment), (command.checkpoint, command.environment))
+
+
+def _environments(paths: Sequence[Path]) -> list[PolicyEnvironment]:
+    environments = []
+    for path in paths:
+        try:
+            environments.append(PolicyEnvironment.from_dict(_read_json(path)))
+        except FormatError as error:
+            raise FormatError(f"invalid environment {path}: {error}") from error
+    return environments
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -177,6 +263,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             response = _rollout(command)
         elif command.command in {"policy-evaluate", "policy-optimize", "policy-sample", "replay-policy"}:
             response = _policy(command)
+        elif command.command in {"neural-train", "neural-evaluate", "neural-sample", "replay-neural"}:
+            response = _neural(command)
         elif command.command == "score-rollouts":
             episode_traces = (
                 item

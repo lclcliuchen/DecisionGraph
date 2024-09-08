@@ -183,6 +183,7 @@ class CategoricalPolicy:
     environment: PolicyEnvironment
     probabilities: Mapping[str, Mapping[str, float]] = field(init=False)
     _evaluations: Mapping[str, Evaluation] = field(init=False, repr=False)
+    _distribution: PolicyDistribution = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.graph.output_kinds.keys() != set(self.environment.actions):
@@ -200,6 +201,9 @@ class CategoricalPolicy:
             state: _probabilities(evaluated, self.environment.actions)
             for state, evaluated in evaluations.items()
         }))
+        object.__setattr__(self, "_distribution", PolicyDistribution(
+            self.graph.fingerprint, self.environment, self.probabilities,
+        ))
 
     def _outcome_value(self, edge: Transition, futures: Mapping[str, float]) -> float:
         if edge.next_state is None:
@@ -273,6 +277,21 @@ class CategoricalPolicy:
         return PolicyObjective(expected, MappingProxyType(combined))
 
     def sample(self, episode_id: str, *, seed: int) -> PolicyEpisode:
+        return self._distribution.sample(episode_id, seed=seed)
+
+    def verify(self, trace: PolicyEpisode) -> None:
+        self._distribution.verify(trace)
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyDistribution:
+    """Frozen action probabilities with the common policy replay contract."""
+
+    fingerprint: str
+    environment: PolicyEnvironment
+    probabilities: Mapping[str, Mapping[str, float]]
+
+    def sample(self, episode_id: str, *, seed: int) -> PolicyEpisode:
         """Sample one reproducible trajectory without altering the policy."""
         episode_id = record_id(episode_id)
         seed = integer(seed, "policy seed", 0, MAX_POLICY_SEED)
@@ -303,14 +322,14 @@ class CategoricalPolicy:
             name = edge.next_state
             discount *= environment.discount
         return PolicyEpisode(
-            episode_id, self.graph.fingerprint, environment.fingerprint, seed, tuple(steps),
+            episode_id, self.fingerprint, environment.fingerprint, seed, tuple(steps),
             _finite_sum(rewards, "sampled discounted return"),
         )
 
     def verify(self, trace: PolicyEpisode) -> None:
         """Replay the seed and check every action, transition, and reward."""
         where = f"policy episode {trace.id!r}"
-        if trace.graph_fingerprint != self.graph.fingerprint:
+        if trace.graph_fingerprint != self.fingerprint:
             raise ReplayMismatch(f"{where} has a different graph fingerprint")
         if trace.environment_fingerprint != self.environment.fingerprint:
             raise ReplayMismatch(f"{where} has a different environment fingerprint")
