@@ -43,7 +43,9 @@ class _Rule:
         if len(actual) != len(self.parameters):
             raise FormatError(f"{where} expects {len(self.parameters)} arguments")
         variable = None
-        for index, (expected, received) in enumerate(zip(self.parameters, actual), 1):
+        for index, (expected, received) in enumerate(
+            zip(self.parameters, actual, strict=True), 1
+        ):
             if expected is None:
                 if variable is None:
                     variable = received
@@ -70,7 +72,9 @@ _RULES = {
     "both": _Rule(_BOOLEANS, Kind.BOOLEAN, operator.and_),
     "either": _Rule(_BOOLEANS, Kind.BOOLEAN, operator.or_),
     "negate": _Rule((Kind.BOOLEAN,), Kind.BOOLEAN, operator.not_),
-    "select": _Rule((Kind.BOOLEAN, None, None), None, lambda test, yes, no: yes if test else no),
+    "select": _Rule(
+        (Kind.BOOLEAN, None, None), None, lambda test, yes, no: yes if test else no
+    ),
 }
 
 
@@ -95,9 +99,14 @@ def _parse_node(raw: object) -> _Node:
         try:
             kind = Kind(node["type"])
         except ValueError as error:
-            raise FormatError(f"{where} has an unknown input type {node['type']!r}") from error
+            raise FormatError(
+                f"{where} has an unknown input type {node['type']!r}"
+            ) from error
         return _Node(
-            name, operation, input_name=identifier(node["name"], f"{where}.name"), input_kind=kind
+            name,
+            operation,
+            input_name=identifier(node["name"], f"{where}.name"),
+            input_kind=kind,
         )
     if operation == "literal":
         node = fields(raw, where, required={"id", "op", "value"})
@@ -107,7 +116,9 @@ def _parse_node(raw: object) -> _Node:
     node = fields(raw, where, required={"id", "op", "args"})
     if not isinstance(node["args"], list):
         raise FormatError(f"{where}.args must be an array of node names")
-    return _Node(name, operation, tuple(identifier(arg, f"{where}.args") for arg in node["args"]))
+    return _Node(
+        name, operation, tuple(identifier(arg, f"{where}.args") for arg in node["args"])
+    )
 
 
 def _topological_order(nodes: Mapping[str, _Node]) -> tuple[_Node, ...]:
@@ -116,7 +127,9 @@ def _topological_order(nodes: Mapping[str, _Node]) -> tuple[_Node, ...]:
     for node in nodes.values():
         for dependency in node.dependencies:
             if dependency not in nodes:
-                raise FormatError(f"node {node.name!r} references unknown node {dependency!r}")
+                raise FormatError(
+                    f"node {node.name!r} references unknown node {dependency!r}"
+                )
             edges[dependency].append(node.name)
 
     ready = deque(name for name, count in remaining.items() if count == 0)
@@ -174,7 +187,8 @@ class DecisionGraph:
                 kinds[node.name] = kind_of(node.literal)
             else:
                 kinds[node.name] = _RULES[node.operation].result_kind(
-                    tuple(kinds[dep] for dep in node.dependencies), f"node {node.name!r}"
+                    tuple(kinds[dep] for dep in node.dependencies),
+                    f"node {node.name!r}",
                 )
 
         outputs: dict[str, str] = {}
@@ -182,13 +196,17 @@ class DecisionGraph:
             alias = identifier(alias, "graph.outputs key")
             target = identifier(target, f"graph.outputs.{alias}")
             if target not in nodes:
-                raise FormatError(f"output {alias!r} references unknown node {target!r}")
+                raise FormatError(
+                    f"output {alias!r} references unknown node {target!r}"
+                )
             outputs[alias] = target
         fingerprint = hashlib.sha256(encode(spec).encode("ascii")).hexdigest()
         return cls(
             fingerprint,
             MappingProxyType(inputs),
-            MappingProxyType({alias: kinds[node_id] for alias, node_id in outputs.items()}),
+            MappingProxyType({
+                alias: kinds[node_id] for alias, node_id in outputs.items()
+            }),
             ordered,
             MappingProxyType(outputs),
         )
@@ -210,7 +228,9 @@ class DecisionGraph:
         for name, expected in self.input_kinds.items():
             actual = kind_of(supplied[name])
             if actual != expected:
-                raise EvaluationError(f"input {name!r} expects {expected}, got {actual}")
+                raise EvaluationError(
+                    f"input {name!r} expects {expected}, got {actual}"
+                )
 
         values: dict[str, Value] = {}
         for node in self._nodes:
@@ -221,14 +241,20 @@ class DecisionGraph:
             else:
                 try:
                     result = scalar(
-                        _RULES[node.operation].apply(*(values[key] for key in node.dependencies)),
+                        _RULES[node.operation].apply(
+                            *(values[key] for key in node.dependencies)
+                        ),
                         f"node {node.name!r} result",
                     )
                 except (ArithmeticError, FormatError) as error:
-                    raise EvaluationError(f"node {node.name!r} failed: {error}") from error
+                    raise EvaluationError(
+                        f"node {node.name!r} failed: {error}"
+                    ) from error
             values[node.name] = result
 
         return Evaluation(
-            MappingProxyType({alias: values[target] for alias, target in self._outputs.items()}),
+            MappingProxyType({
+                alias: values[target] for alias, target in self._outputs.items()
+            }),
             tuple(Step(name, value) for name, value in values.items()),
         )

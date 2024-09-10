@@ -51,7 +51,11 @@ def number(value: object, where: str) -> float:
 
 
 def integer(value: object, where: str, minimum: int, maximum: int) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= maximum:
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not minimum <= value <= maximum
+    ):
         raise FormatError(f"{where} must be an integer between {minimum} and {maximum}")
     return value
 

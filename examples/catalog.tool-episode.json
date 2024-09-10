@@ -1,0 +1,14 @@
+{
+  "schema": "ldp.tool-episode.v2",
+  "id": "catalog-quote",
+  "model": "fixture-catalog",
+  "messages": [
+    {"role": "system", "content": "Use the declared catalog tools for a quote."},
+    {"role": "user", "content": "What is the total for six starter kits?"}
+  ],
+  "tools": [
+    {"name": "unit_price", "operation": "lookup", "entries": {"starter-kit": 12}},
+    {"name": "multiply", "operation": "multiply"}
+  ],
+  "limits": {"model_turns": 4, "tool_calls": 4, "model_retries": 0, "tool_errors": 2}
+}

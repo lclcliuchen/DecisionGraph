@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from itertools import pairwise
 from pathlib import Path
 
 from ldp import (
@@ -84,13 +85,20 @@ class PolicyTests(unittest.TestCase):
                 return
             spec = source["states"][state]
             allocate = logistic(gain * spec["inputs"]["load"] + bias)
-            for action, probability in (("allocate", allocate), ("defer", 1 - allocate)):
+            for action, probability in (
+                ("allocate", allocate),
+                ("defer", 1 - allocate),
+            ):
                 edge = spec["actions"][action]
-                outcomes = edge["outcomes"] if "outcomes" in edge else [{**edge, "weight": 1}]
+                outcomes = (
+                    edge["outcomes"] if "outcomes" in edge else [{**edge, "weight": 1}]
+                )
                 total = sum(item["weight"] for item in outcomes)
                 for item in outcomes:
                     yield from visit(
-                        item["next"], time + 1, mass * probability * item["weight"] / total,
+                        item["next"],
+                        time + 1,
+                        mass * probability * item["weight"] / total,
                         reward + source["discount"] ** time * item["reward"],
                     )
 
@@ -102,19 +110,31 @@ class PolicyTests(unittest.TestCase):
                 graph = deepcopy(self.declaration)
                 literal(graph, "gain", gain)
                 literal(graph, "bias", bias)
-                policy = CategoricalPolicy(DecisionGraph.from_dict(graph), self.environment)
+                policy = CategoricalPolicy(
+                    DecisionGraph.from_dict(graph), self.environment
+                )
                 result = policy.objective(["gain", "bias", "base"])
-                self.assertAlmostEqual(result.expected_return, self.reference(gain, bias), places=14)
+                self.assertAlmostEqual(
+                    result.expected_return, self.reference(gain, bias), places=14
+                )
                 epsilon = 1e-5
                 expected_gain = (
-                    self.reference(gain + epsilon, bias) - self.reference(gain - epsilon, bias)
+                    self.reference(gain + epsilon, bias)
+                    - self.reference(gain - epsilon, bias)
                 ) / (2 * epsilon)
                 expected_bias = (
-                    self.reference(gain, bias + epsilon) - self.reference(gain, bias - epsilon)
+                    self.reference(gain, bias + epsilon)
+                    - self.reference(gain, bias - epsilon)
                 ) / (2 * epsilon)
-                self.assertAlmostEqual(result.gradients["gain"], expected_gain, places=9)
-                self.assertAlmostEqual(result.gradients["bias"], expected_bias, places=9)
-                self.assertAlmostEqual(result.gradients["base"], -expected_bias, places=9)
+                self.assertAlmostEqual(
+                    result.gradients["gain"], expected_gain, places=9
+                )
+                self.assertAlmostEqual(
+                    result.gradients["bias"], expected_bias, places=9
+                )
+                self.assertAlmostEqual(
+                    result.gradients["base"], -expected_bias, places=9
+                )
 
     def test_gradient_flows_through_division_shared_edges_and_fixed_selections(self):
         declaration = {
@@ -128,7 +148,11 @@ class PolicyTests(unittest.TestCase):
                 {"id": "squared", "op": "multiply", "args": ["w", "w"]},
                 {"id": "ratio", "op": "divide", "args": ["squared", "denominator"]},
                 {"id": "difference", "op": "subtract", "args": ["w", "two"]},
-                {"id": "result", "op": "select", "args": ["flag", "ratio", "difference"]},
+                {
+                    "id": "result",
+                    "op": "select",
+                    "args": ["flag", "ratio", "difference"],
+                },
                 {"id": "unused", "op": "less_than", "args": ["w", "two"]},
             ],
             "outputs": {"yes": "result", "no": "zero"},
@@ -147,7 +171,9 @@ class PolicyTests(unittest.TestCase):
         self.assertAlmostEqual(shifted.gradients["w"], expected * (1 - expected))
         self.assertAlmostEqual(shifted.gradients["two"], -expected * (1 - expected))
         declaration["nodes"][-2]["args"][0] = "unused"
-        with self.assertRaisesRegex(FormatError, "parameter-dependent branch condition"):
+        with self.assertRaisesRegex(
+            FormatError, "parameter-dependent branch condition"
+        ):
             single_step(declaration).objective(["w"])
 
     def test_stochastic_transitions_contribute_to_values_gradients_and_replay(self):
@@ -155,20 +181,29 @@ class PolicyTests(unittest.TestCase):
             {"weight": 1, "reward": -1, "next": "served"},
             {"weight": 3, "reward": 2, "next": "waiting"},
         ]
-        self.environment_document["states"]["request"]["actions"]["allocate"] = {"outcomes": choices}
+        self.environment_document["states"]["request"]["actions"]["allocate"] = {
+            "outcomes": choices
+        }
         environment = PolicyEnvironment.from_dict(self.environment_document)
         policy = CategoricalPolicy(self.graph, environment)
         result = policy.objective(["gain", "bias"])
         self.assertAlmostEqual(result.expected_return, self.reference(0, 0), places=14)
         epsilon = 1e-5
-        expected_gain = (self.reference(epsilon, 0) - self.reference(-epsilon, 0)) / (2 * epsilon)
-        expected_bias = (self.reference(0, epsilon) - self.reference(0, -epsilon)) / (2 * epsilon)
+        expected_gain = (self.reference(epsilon, 0) - self.reference(-epsilon, 0)) / (
+            2 * epsilon
+        )
+        expected_bias = (self.reference(0, epsilon) - self.reference(0, -epsilon)) / (
+            2 * epsilon
+        )
         self.assertAlmostEqual(result.gradients["gain"], expected_gain, places=9)
         self.assertAlmostEqual(result.gradients["bias"], expected_bias, places=9)
 
         episode = policy.sample("stochastic", seed=1)
         first, final = episode.steps
-        self.assertEqual((first.outcome, first.outcome_probability, first.next_state), (1, 0.75, "waiting"))
+        self.assertEqual(
+            (first.outcome, first.outcome_probability, first.next_state),
+            (1, 0.75, "waiting"),
+        )
         self.assertGreater(first.outcome_draw, 0.25)
         self.assertEqual(final.action, "defer")
         self.assertIsNone(final.outcome_draw)
@@ -188,11 +223,15 @@ class PolicyTests(unittest.TestCase):
             {"id": "unused", "op": "literal", "value": 3},
             {"id": "flag", "op": "literal", "value": True},
         ]
-        policy = CategoricalPolicy(DecisionGraph.from_dict(declaration), self.environment)
+        policy = CategoricalPolicy(
+            DecisionGraph.from_dict(declaration), self.environment
+        )
         self.assertEqual(policy.objective(["unused"]).gradients, {"unused": 0})
-        for bad, message in ((["flag"], "numeric graph literal"),
-                             (["load"], "numeric graph literal"),
-                             (["gain", "gain"], "unique")):
+        for bad, message in (
+            (["flag"], "numeric graph literal"),
+            (["load"], "numeric graph literal"),
+            (["gain", "gain"], "unique"),
+        ):
             with self.subTest(bad=bad), self.assertRaisesRegex(FormatError, message):
                 policy.objective(bad)
 
@@ -239,7 +278,9 @@ class PolicyTests(unittest.TestCase):
         policy = CategoricalPolicy(self.graph, PolicyEnvironment.from_dict(bad))
         with self.assertRaisesRegex(EvaluationError, "expected return.*not finite"):
             policy.objective()
-        with self.assertRaisesRegex(EvaluationError, "sampled discounted return.*not finite"):
+        with self.assertRaisesRegex(
+            EvaluationError, "sampled discounted return.*not finite"
+        ):
             policy.sample("overflow", seed=42)
 
     def test_replay_checks_seeded_actions_probabilities_and_return(self):
@@ -252,14 +293,25 @@ class PolicyTests(unittest.TestCase):
         for field, value in (("draw", 0.123), ("reward", 1.2), ("probability", 0.25)):
             bad = deepcopy(saved)
             bad["steps"][0][field] = value
-            with self.subTest(field=field), self.assertRaisesRegex(ReplayMismatch, "step 1 differs"):
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(ReplayMismatch, "step 1 differs"),
+            ):
                 self.policy.verify(PolicyEpisode.from_dict(bad))
         with self.assertRaisesRegex(ReplayMismatch, "different discounted return"):
-            self.policy.verify(PolicyEpisode.from_dict({**saved, "discounted_return": 2}))
+            self.policy.verify(
+                PolicyEpisode.from_dict({**saved, "discounted_return": 2})
+            )
         with self.assertRaisesRegex(ReplayMismatch, "different graph fingerprint"):
-            self.policy.verify(PolicyEpisode.from_dict({**saved, "graph_sha256": "0" * 64}))
-        with self.assertRaisesRegex(ReplayMismatch, "different environment fingerprint"):
-            self.policy.verify(PolicyEpisode.from_dict({**saved, "environment_sha256": "0" * 64}))
+            self.policy.verify(
+                PolicyEpisode.from_dict({**saved, "graph_sha256": "0" * 64})
+            )
+        with self.assertRaisesRegex(
+            ReplayMismatch, "different environment fingerprint"
+        ):
+            self.policy.verify(
+                PolicyEpisode.from_dict({**saved, "environment_sha256": "0" * 64})
+            )
         bad = deepcopy(saved)
         bad["steps"][0]["next_state"] = None
         with self.assertRaisesRegex(FormatError, "continuous episode"):
@@ -291,14 +343,17 @@ class PolicyTests(unittest.TestCase):
         policy.verify(episode)
 
     def test_optimization_monotone_result_recomputes_on_runnable_graph(self):
-        result = optimize_policy(self.declaration, self.environment, settings(["gain", "bias"]))
-        returns = [result.baseline.objective.expected_return, *(
-            update.objective.expected_return for update in result.updates
-        )]
+        result = optimize_policy(
+            self.declaration, self.environment, settings(["gain", "bias"])
+        )
+        returns = [
+            result.baseline.objective.expected_return,
+            *(update.objective.expected_return for update in result.updates),
+        ]
         self.assertAlmostEqual(returns[0], -0.3)
         self.assertGreater(returns[-1], 1.35)
         self.assertLess(returns[-1], 1.4)
-        self.assertTrue(all(right > left for left, right in zip(returns, returns[1:])))
+        self.assertTrue(all(right > left for left, right in pairwise(returns)))
         self.assertEqual(result.stop_reason, "iteration_limit")
         self.assertEqual(result.selected, result.updates[-1])
         graph = DecisionGraph.from_dict(result.graph)
@@ -306,14 +361,20 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result.selected.graph_fingerprint, graph.fingerprint)
         self.assertEqual(result.selected.objective, fitted.objective(["gain", "bias"]))
         self.assertAlmostEqual(
-            self.reference(**result.selected.parameters), result.selected.objective.expected_return, places=14
+            self.reference(**result.selected.parameters),
+            result.selected.objective.expected_return,
+            places=14,
         )
         self.assertEqual(
             result.to_dict(),
-            optimize_policy(self.declaration, self.environment, settings(["bias", "gain"])).to_dict(),
+            optimize_policy(
+                self.declaration, self.environment, settings(["bias", "gain"])
+            ).to_dict(),
         )
         self.declaration["outputs"].clear()
-        self.assertEqual(DecisionGraph.from_dict(result.graph).fingerprint, graph.fingerprint)
+        self.assertEqual(
+            DecisionGraph.from_dict(result.graph).fingerprint, graph.fingerprint
+        )
 
     def test_line_search_backtracks_and_does_not_move_flat_objective(self):
         graph = {
@@ -327,7 +388,9 @@ class PolicyTests(unittest.TestCase):
             "outputs": {"yes": "logit", "no": "zero"},
         }
         environment = single_step(graph).environment
-        optimized = optimize_policy(graph, environment, settings(["w"], iterations=1, rate=100))
+        optimized = optimize_policy(
+            graph, environment, settings(["w"], iterations=1, rate=100)
+        )
         self.assertEqual(len(optimized.updates), 1)
         self.assertLess(optimized.updates[0].step_size, 100)
         self.assertGreater(optimized.selected.objective.expected_return, logistic(-1))
@@ -350,7 +413,9 @@ class PolicyTests(unittest.TestCase):
         }
         policy = single_step(graph)
         rate = 1 / policy.objective(["w"]).gradients["w"]
-        result = optimize_policy(graph, policy.environment, settings(["w"], iterations=1, rate=rate))
+        result = optimize_policy(
+            graph, policy.environment, settings(["w"], iterations=1, rate=rate)
+        )
         self.assertAlmostEqual(result.selected.parameters["w"], -0.5)
         self.assertAlmostEqual(result.selected.objective.expected_return, logistic(2))
         self.assertAlmostEqual(result.selected.step_size, rate / 2)
@@ -363,22 +428,40 @@ class PolicyTests(unittest.TestCase):
             result = json.loads(output.getvalue()) if status == 0 else None
             return status, result, errors.getvalue()
 
-        status, objective, errors = invoke("policy-evaluate", GRAPH, ENVIRONMENT, "--parameter", "gain")
+        status, objective, errors = invoke(
+            "policy-evaluate", GRAPH, ENVIRONMENT, "--parameter", "gain"
+        )
         self.assertEqual((status, errors), (0, ""))
         self.assertEqual(objective["expected_return"], -0.3)
         self.assertEqual(objective["gradients"], {"gain": 0.75})
-        status, optimized, errors = invoke("policy-optimize", GRAPH, ENVIRONMENT, SETTINGS)
+        status, optimized, errors = invoke(
+            "policy-optimize", GRAPH, ENVIRONMENT, SETTINGS
+        )
         self.assertEqual((status, errors), (0, ""))
         self.assertGreater(optimized["selected"]["expected_return"], 1.35)
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "trace.jsonl"
             self.assertEqual(
-                invoke("policy-sample", GRAPH, ENVIRONMENT, output, "--seed", 91, "--count", 5),
+                invoke(
+                    "policy-sample",
+                    GRAPH,
+                    ENVIRONMENT,
+                    output,
+                    "--seed",
+                    91,
+                    "--count",
+                    5,
+                ),
                 (0, {"written": 5}, ""),
             )
-            self.assertEqual(invoke("replay-policy", GRAPH, ENVIRONMENT, output), (0, {"verified": 5}, ""))
+            self.assertEqual(
+                invoke("replay-policy", GRAPH, ENVIRONMENT, output),
+                (0, {"verified": 5}, ""),
+            )
             frozen = output.read_bytes()
-            status, _, errors = invoke("policy-sample", GRAPH, ENVIRONMENT, output, "--count", 0)
+            status, _, errors = invoke(
+                "policy-sample", GRAPH, ENVIRONMENT, output, "--count", 0
+            )
             self.assertEqual(status, 1)
             self.assertIn("episode count", errors)
             self.assertEqual(output.read_bytes(), frozen)

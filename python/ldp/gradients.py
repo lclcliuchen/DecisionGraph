@@ -26,7 +26,11 @@ class LiteralGradient:
         names = set(supplied)
         if len(names) != len(supplied):
             raise FormatError("parameter IDs must be unique")
-        literals = {node.name: node.literal for node in graph._nodes if node.operation == "literal"}
+        literals = {
+            node.name: node.literal
+            for node in graph._nodes
+            if node.operation == "literal"
+        }
         initial = {}
         for name in sorted(names):
             value = literals.get(name)
@@ -47,14 +51,18 @@ class LiteralGradient:
             if node.name not in ancestors or active.isdisjoint(node.dependencies):
                 continue
             if node.operation == "select" and node.dependencies[0] in active:
-                raise FormatError(f"parameter-dependent branch condition at node {node.name!r}")
+                raise FormatError(
+                    f"parameter-dependent branch condition at node {node.name!r}"
+                )
             active.add(node.name)
             nodes.append(node)
         self._active = active
         self._nodes = tuple(reversed(nodes))
         self._outputs = tuple(sorted(graph._outputs.items()))
 
-    def apply(self, evaluation: Evaluation, outputs: Mapping[str, float]) -> dict[str, float]:
+    def apply(
+        self, evaluation: Evaluation, outputs: Mapping[str, float]
+    ) -> dict[str, float]:
         values = {step.node: step.value for step in evaluation.steps}
         adjoints: dict[str, float] = defaultdict(float)
 
@@ -106,5 +114,7 @@ class LiteralGradient:
                     # even when both derivatives are representable.
                     add(right, -(upstream / denominator) * result if result else 0.0)
             else:
-                raise EvaluationError(f"operation {operation!r} cannot pass a numeric gradient")
+                raise EvaluationError(
+                    f"operation {operation!r} cannot pass a numeric gradient"
+                )
         return {name: adjoints[name] for name in self.initial}

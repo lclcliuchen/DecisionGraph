@@ -30,7 +30,9 @@ class RolloutPlan:
 
     @classmethod
     def from_dict(cls, graph: DecisionGraph, raw: object) -> RolloutPlan:
-        spec = fields(raw, "rollout", required={"schema", "state"}, optional={"terminal"})
+        spec = fields(
+            raw, "rollout", required={"schema", "state"}, optional={"terminal"}
+        )
         if spec["schema"] != _PLAN_SCHEMA:
             raise FormatError(f"rollout schema must be {_PLAN_SCHEMA!r}")
         if not isinstance(spec["state"], dict) or not spec["state"]:
@@ -45,10 +47,16 @@ class RolloutPlan:
                     f"rollout binding {name!r} to {target!r} references an unknown field"
                 )
             if graph.input_kinds[name] != graph.output_kinds[target]:
-                raise FormatError(f"rollout binding {name!r} to {target!r} requires matching types")
+                raise FormatError(
+                    f"rollout binding {name!r} to {target!r} requires matching types"
+                )
             bindings[name] = target
 
-        terminal = identifier(spec["terminal"], "rollout.terminal") if "terminal" in spec else None
+        terminal = (
+            identifier(spec["terminal"], "rollout.terminal")
+            if "terminal" in spec
+            else None
+        )
         if terminal is not None and graph.output_kinds.get(terminal) != Kind.BOOLEAN:
             raise FormatError("rollout.terminal must name a boolean output")
         fingerprint = hashlib.sha256(encode(spec).encode("ascii")).hexdigest()
@@ -123,7 +131,9 @@ class EpisodeTrace:
         if value["schema"] != _TRACE_SCHEMA:
             raise FormatError(f"episode trace schema must be {_TRACE_SCHEMA!r}")
         fingerprint = value["rollout_sha256"]
-        if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        if not isinstance(fingerprint, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", fingerprint
+        ):
             raise FormatError("rollout_sha256 must be a lowercase SHA-256 digest")
         terminated = value["terminated"]
         if not isinstance(terminated, bool):
@@ -138,7 +148,9 @@ class EpisodeTrace:
             if item.id != _step_id(episode.id, index):
                 raise FormatError(f"episode trace step {index} has a different case ID")
             if item.graph_fingerprint != steps[0].graph_fingerprint:
-                raise FormatError(f"episode trace step {index} has a different graph fingerprint")
+                raise FormatError(
+                    f"episode trace step {index} has a different graph fingerprint"
+                )
         return cls(fingerprint, episode, terminated, steps)
 
     def to_dict(self) -> dict[str, object]:
@@ -155,7 +167,9 @@ def _step_id(episode_id: str, index: int) -> str:
     return f"{episode_id}:{index}"
 
 
-def _validate_values(values: Mapping[str, Value], kinds: Mapping[str, Kind], where: str) -> None:
+def _validate_values(
+    values: Mapping[str, Value], kinds: Mapping[str, Kind], where: str
+) -> None:
     for name, value in values.items():
         if name not in kinds:
             raise FormatError(f"{where} has unknown field {name!r}")
@@ -163,7 +177,9 @@ def _validate_values(values: Mapping[str, Value], kinds: Mapping[str, Kind], whe
             raise FormatError(f"{where} field {name!r} expects {kinds[name]}")
 
 
-def run_episode(graph: DecisionGraph, plan: RolloutPlan, episode: Episode) -> EpisodeTrace:
+def run_episode(
+    graph: DecisionGraph, plan: RolloutPlan, episode: Episode
+) -> EpisodeTrace:
     """Evaluate successive observations with state carried between steps."""
     if graph.fingerprint != plan.graph_fingerprint:
         raise EvaluationError("rollout plan was compiled for a different graph")
@@ -176,21 +192,27 @@ def run_episode(graph: DecisionGraph, plan: RolloutPlan, episode: Episode) -> Ep
     }
     _validate_values(episode.initial, state_types, "initial state")
     if missing := state_types.keys() - episode.initial.keys():
-        raise FormatError(f"initial state is missing fields: {', '.join(sorted(missing))}")
+        raise FormatError(
+            f"initial state is missing fields: {', '.join(sorted(missing))}"
+        )
     for index, observation in enumerate(episode.observations, 1):
         _validate_values(observation.inputs, observation_types, f"observation {index}")
         if missing := observation_types.keys() - observation.inputs.keys():
             raise FormatError(
                 f"observation {index} is missing fields: {', '.join(sorted(missing))}"
             )
-        _validate_values(observation.expected, graph.output_kinds, f"observation {index} expected")
+        _validate_values(
+            observation.expected, graph.output_kinds, f"observation {index} expected"
+        )
 
     state = dict(episode.initial)
     traced = []
     terminated = False
     for index, observation in enumerate(episode.observations, 1):
         case = Case(
-            _step_id(episode.id, index), {**state, **observation.inputs}, observation.expected
+            _step_id(episode.id, index),
+            {**state, **observation.inputs},
+            observation.expected,
         )
         try:
             trace = run_case(graph, case)
@@ -205,14 +227,20 @@ def run_episode(graph: DecisionGraph, plan: RolloutPlan, episode: Episode) -> Ep
     return EpisodeTrace(plan.fingerprint, episode, terminated, tuple(traced))
 
 
-def verify_episode(graph: DecisionGraph, plan: RolloutPlan, trace: EpisodeTrace) -> None:
+def verify_episode(
+    graph: DecisionGraph, plan: RolloutPlan, trace: EpisodeTrace
+) -> None:
     """Reconstruct a saved episode and compare its ordered, typed evidence."""
     if trace.plan_fingerprint != plan.fingerprint:
         raise ReplayMismatch("episode trace uses a different rollout fingerprint")
     computed = run_episode(graph, plan, trace.episode)
-    if computed.terminated != trace.terminated or len(computed.steps) != len(trace.steps):
+    if computed.terminated != trace.terminated or len(computed.steps) != len(
+        trace.steps
+    ):
         raise ReplayMismatch("episode trace has a different termination or step count")
-    for index, (current, recorded) in enumerate(zip(computed.steps, trace.steps), 1):
+    for index, (current, recorded) in enumerate(
+        zip(computed.steps, trace.steps, strict=True), 1
+    ):
         if encode(current.to_dict()) != encode(recorded.to_dict()):
             raise ReplayMismatch(f"episode trace step {index} differs")
 
@@ -242,7 +270,9 @@ def score_episodes(traces: Iterable[EpisodeTrace]) -> RolloutScore:
             if plan_fingerprint is None:
                 plan_fingerprint = trace.plan_fingerprint
             elif plan_fingerprint != trace.plan_fingerprint:
-                raise FormatError(f"episode {trace.id!r} uses a different rollout fingerprint")
+                raise FormatError(
+                    f"episode {trace.id!r} uses a different rollout fingerprint"
+                )
             episodes += 1
             terminated += trace.terminated
             yield from trace.steps

@@ -80,7 +80,9 @@ class SweepResult:
         return result
 
 
-def _read_axes(space: object, literals: Mapping[str, Value]) -> dict[str, tuple[Value, ...]]:
+def _read_axes(
+    space: object, literals: Mapping[str, Value]
+) -> dict[str, tuple[Value, ...]]:
     spec = fields(space, "sweep", required={"schema", "literals"})
     if spec["schema"] != _SWEEP_SCHEMA:
         raise FormatError(f"sweep schema must be {_SWEEP_SCHEMA!r}")
@@ -95,7 +97,9 @@ def _read_axes(space: object, literals: Mapping[str, Value]) -> dict[str, tuple[
         if name not in literals:
             raise FormatError(f"sweep node {name!r} must be a graph literal")
         if not isinstance(candidates, list) or not candidates:
-            raise FormatError(f"sweep literal {name!r} must have a nonempty value array")
+            raise FormatError(
+                f"sweep literal {name!r} must have a nonempty value array"
+            )
         combinations *= len(candidates)
         if combinations > _MAX_COMBINATIONS:
             raise FormatError(f"sweep cannot exceed {_MAX_COMBINATIONS} combinations")
@@ -110,7 +114,9 @@ def _read_axes(space: object, literals: Mapping[str, Value]) -> dict[str, tuple[
     return dict(sorted(axes.items()))
 
 
-def _trial(graph: DecisionGraph, parameters: Mapping[str, Value], cases: Sequence[Case]) -> Trial:
+def _trial(
+    graph: DecisionGraph, parameters: Mapping[str, Value], cases: Sequence[Case]
+) -> Trial:
     def traces() -> Iterator[Trace]:
         for case in cases:
             try:
@@ -161,11 +167,15 @@ def _evaluate_holdout(
     holdout = _samples(cases, "holdout")
     overlap = development_ids.intersection(case.id for case in holdout)
     if overlap:
-        raise FormatError(f"sweep and holdout datasets overlap on case ID {min(overlap)!r}")
+        raise FormatError(
+            f"sweep and holdout datasets overlap on case ID {min(overlap)!r}"
+        )
 
     baseline_result = _trial(original, baseline.parameters, holdout)
     selected_result = (
-        baseline_result if selected is baseline else _trial(chosen, selected.parameters, holdout)
+        baseline_result
+        if selected is baseline
+        else _trial(chosen, selected.parameters, holdout)
     )
     return HoldoutResult(
         development_sha256,
@@ -176,14 +186,19 @@ def _evaluate_holdout(
 
 
 def tune_literals(
-    graph: object, cases: Iterable[Case], space: object, *, holdout: Iterable[Case] | None = None,
+    graph: object,
+    cases: Iterable[Case],
+    space: object,
+    *,
+    holdout: Iterable[Case] | None = None,
 ) -> SweepResult:
     """Select on development cases, then optionally evaluate the frozen graphs."""
     compiled = DecisionGraph.from_dict(graph)
     spec = fields(graph, "graph", required={"schema", "nodes", "outputs"})
     literals = {
         node["id"]: scalar(node["value"], f"graph literal {node['id']!r}")
-        for node in spec["nodes"] if node["op"] == "literal"
+        for node in spec["nodes"]
+        if node["op"] == "literal"
     }
     axes = _read_axes(space, literals)
     baseline_parameters = {name: literals[name] for name in axes}
@@ -198,13 +213,15 @@ def tune_literals(
     best_compiled = compiled
     candidates = []
     for combination in product(*axes.values()):
-        parameters = dict(zip(axes, combination))
+        parameters = dict(zip(axes, combination, strict=True))
         if parameters == baseline_parameters:
             continue
         candidate = {
             **spec,
             "nodes": [
-                {**node, "value": parameters[node["id"]]} if node["id"] in parameters else node
+                {**node, "value": parameters[node["id"]]}
+                if node["id"] in parameters
+                else node
                 for node in spec["nodes"]
             ],
         }
@@ -217,5 +234,9 @@ def tune_literals(
     selected_graph = deepcopy(best_graph)
     holdout_result = None
     if holdout is not None:
-        holdout_result = _evaluate_holdout(samples, holdout, compiled, best_compiled, baseline, best)
-    return SweepResult(baseline, best, selected_graph, tuple(candidates), holdout_result)
+        holdout_result = _evaluate_holdout(
+            samples, holdout, compiled, best_compiled, baseline, best
+        )
+    return SweepResult(
+        baseline, best, selected_graph, tuple(candidates), holdout_result
+    )

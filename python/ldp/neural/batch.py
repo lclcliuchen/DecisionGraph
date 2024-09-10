@@ -7,9 +7,10 @@ from dataclasses import dataclass
 
 import torch
 
-from ..decision import EvaluationError
-from ..policy import PolicyEnvironment
-from ..values import FormatError, number
+from ldp.decision import EvaluationError
+from ldp.policy import PolicyEnvironment
+from ldp.values import FormatError, number
+
 from .actor import NeuralActor, action_probabilities, encode_states
 from .specification import MAX_ENVIRONMENTS, ActorSpec
 
@@ -41,7 +42,9 @@ class EnvironmentBatch:
         environments: Sequence[PolicyEnvironment],
     ) -> EnvironmentBatch:
         if not 1 <= len(environments) <= MAX_ENVIRONMENTS:
-            raise FormatError(f"batch must contain 1 to {MAX_ENVIRONMENTS} environments")
+            raise FormatError(
+                f"batch must contain 1 to {MAX_ENVIRONMENTS} environments"
+            )
         state_count = sum(len(environment.states) for environment in environments)
         max_horizon = max(environment.horizon for environment in environments)
         transitions = sum(
@@ -51,9 +54,13 @@ class EnvironmentBatch:
             for outcomes in state.actions.values()
         )
         if transitions * max_horizon > _MAX_TRANSITION_STEPS:
-            raise FormatError(f"batch exceeds {_MAX_TRANSITION_STEPS:,} transition-time cells")
+            raise FormatError(
+                f"batch exceeds {_MAX_TRANSITION_STEPS:,} transition-time cells"
+            )
         if state_count * spec.input_width > _MAX_ENCODED_CELLS:
-            raise FormatError(f"batch exceeds {_MAX_ENCODED_CELLS:,} encoded input cells")
+            raise FormatError(
+                f"batch exceeds {_MAX_ENCODED_CELLS:,} encoded input cells"
+            )
 
         rows: list[tuple[float, ...]] = []
         sources, destinations, actions = [], [], []
@@ -61,11 +68,15 @@ class EnvironmentBatch:
         initial, horizons = [], []
         action_count = len(spec.actions)
         for environment in environments:
-            states = {name: index for index, name in enumerate(environment.states, len(rows))}
+            states = {
+                name: index for index, name in enumerate(environment.states, len(rows))
+            }
             try:
                 rows.extend(encode_states(spec, environment))
             except FormatError as error:
-                raise FormatError(f"environment {environment.fingerprint}: {error}") from error
+                raise FormatError(
+                    f"environment {environment.fingerprint}: {error}"
+                ) from error
             initial.append(states[environment.initial])
             horizons.extend([environment.horizon] * len(states))
             for name, state in environment.states.items():
@@ -105,19 +116,25 @@ class EnvironmentBatch:
         """Compute each initial state's model-based return, with an optional entropy bonus."""
         state_count = self.features.shape[0]
         if tuple(logits.shape) != (state_count, len(self.spec.actions)):
-            raise FormatError("logit shape does not match the batch's state and action dimensions")
+            raise FormatError(
+                "logit shape does not match the batch's state and action dimensions"
+            )
         if logits.device.type != "cpu" or logits.dtype != torch.float64:
             raise FormatError("batch logits must use CPU float64")
         entropy_weight = number(entropy_weight, "entropy weight")
         if entropy_weight < 0:
             raise FormatError("entropy weight must be nonnegative")
         policies = action_probabilities(logits)
-        weight = self._weights * policies.flatten().index_select(0, self._action_indices)
+        weight = self._weights * policies.flatten().index_select(
+            0, self._action_indices
+        )
         base = torch.zeros(state_count + 1, dtype=torch.float64, device="cpu")
         rewards = base.index_add(0, self._sources, weight * self._rewards)
         if entropy_weight:
             log_probabilities = logits.log_softmax(dim=-1)
-            log_probabilities = torch.where(log_probabilities.isfinite(), log_probabilities, 0.0)
+            log_probabilities = torch.where(
+                log_probabilities.isfinite(), log_probabilities, 0.0
+            )
             entropy = -(policies * log_probabilities).sum(dim=-1)
             rewards = rewards + torch.cat((entropy * entropy_weight, base[-1:]))
         continuation = weight * self._discounts
@@ -132,5 +149,9 @@ class EnvironmentBatch:
 
     def returns(self, actor: NeuralActor, *, entropy_weight: float = 0) -> torch.Tensor:
         if actor.spec != self.spec:
-            raise FormatError("actor specification does not match the environment batch")
-        return self.returns_from_logits(actor(self.features), entropy_weight=entropy_weight)
+            raise FormatError(
+                "actor specification does not match the environment batch"
+            )
+        return self.returns_from_logits(
+            actor(self.features), entropy_weight=entropy_weight
+        )

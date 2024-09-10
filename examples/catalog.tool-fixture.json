@@ -1,0 +1,43 @@
+{
+  "schema": "ldp.tool-fixture.v2",
+  "steps": [
+    {
+      "request_sha256": "8c3c75706b630560544fbbb2c62118c7d7375d1669e8894951f086a3fcc3b88c",
+      "reply": {
+        "finish_reason": "tool_calls",
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call-price",
+              "type": "function",
+              "function": {"name": "unit_price", "arguments": "{\"key\":\"starter-kit\"}"}
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request_sha256": "42f7917e32e318b0124d9b6f838c58491d44c8a74184a2f59ff5e1d288a9ff33",
+      "reply": {
+        "finish_reason": "tool_calls",
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call-total",
+              "type": "function",
+              "function": {"name": "multiply", "arguments": "{\"left\":12,\"right\":6}"}
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request_sha256": "4081eb7be42e9d546a74e25814e0a5cf413d8ee990e661b42772047b83102cbd",
+      "reply": {"finish_reason": "stop", "message": {"role": "assistant", "content": "The total is 72."}}
+    }
+  ]
+}

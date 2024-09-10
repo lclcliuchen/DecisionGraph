@@ -51,5 +51,7 @@ def fields(
     if missing := required - value.keys():
         raise FormatError(f"{where} is missing fields: {', '.join(sorted(missing))}")
     if unknown := value.keys() - required - set(optional):
-        raise FormatError(f"{where} contains unknown fields: {', '.join(sorted(unknown))}")
+        raise FormatError(
+            f"{where} contains unknown fields: {', '.join(sorted(unknown))}"
+        )
     return value

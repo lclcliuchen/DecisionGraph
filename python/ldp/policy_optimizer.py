@@ -68,7 +68,8 @@ class _Settings:
     @classmethod
     def from_dict(cls, raw: object) -> _Settings:
         spec = fields(
-            raw, "policy optimizer",
+            raw,
+            "policy optimizer",
             required={"schema", "parameters", "iterations", "learning_rate"},
             optional={"gradient_tolerance"},
         )
@@ -76,20 +77,32 @@ class _Settings:
             raise FormatError(f"policy optimizer schema must be {_SETTINGS_SCHEMA!r}")
         if not isinstance(spec["parameters"], list) or not spec["parameters"]:
             raise FormatError("policy optimizer parameters must be a nonempty array")
-        parameters = tuple(identifier(name, "parameter ID") for name in spec["parameters"])
-        iterations = integer(spec["iterations"], "optimizer.iterations", 1, _MAX_ITERATIONS)
+        parameters = tuple(
+            identifier(name, "parameter ID") for name in spec["parameters"]
+        )
+        iterations = integer(
+            spec["iterations"], "optimizer.iterations", 1, _MAX_ITERATIONS
+        )
         rate = number(spec["learning_rate"], "optimizer.learning_rate")
-        tolerance = number(spec.get("gradient_tolerance", 1e-12), "optimizer.gradient_tolerance")
+        tolerance = number(
+            spec.get("gradient_tolerance", 1e-12), "optimizer.gradient_tolerance"
+        )
         if rate <= 0 or tolerance < 0:
-            raise FormatError("optimizer requires a positive learning rate and nonnegative tolerance")
+            raise FormatError(
+                "optimizer requires a positive learning rate and nonnegative tolerance"
+            )
         return cls(parameters, iterations, rate, tolerance)
 
 
-def _with_literals(spec: dict[str, Any], parameters: Mapping[str, float]) -> dict[str, Any]:
+def _with_literals(
+    spec: dict[str, Any], parameters: Mapping[str, float]
+) -> dict[str, Any]:
     return {
         **spec,
         "nodes": [
-            {**node, "value": parameters[node["id"]]} if node["id"] in parameters else node
+            {**node, "value": parameters[node["id"]]}
+            if node["id"] in parameters
+            else node
             for node in spec["nodes"]
         ],
     }
@@ -113,21 +126,28 @@ def _improve(
             graph = _with_literals(spec, candidate)
             compiled = DecisionGraph.from_dict(graph)
             try:
-                objective = CategoricalPolicy(compiled, environment).objective(candidate)
+                objective = CategoricalPolicy(compiled, environment).objective(
+                    candidate
+                )
             except EvaluationError:
                 # Some nearby parameters fall outside a scalar operation's domain.
                 pass
             else:
                 if objective.expected_return > current.objective.expected_return:
                     return graph, PolicyUpdate(
-                        compiled.fingerprint, MappingProxyType(candidate), objective, step_size,
+                        compiled.fingerprint,
+                        MappingProxyType(candidate),
+                        objective,
+                        step_size,
                     )
         step_size /= 2
     return None
 
 
 def optimize_policy(
-    graph: object, environment: PolicyEnvironment, settings: object,
+    graph: object,
+    environment: PolicyEnvironment,
+    settings: object,
 ) -> PolicyOptimization:
     """Tune numeric graph literals using deterministic gradient ascent."""
     compiled = DecisionGraph.from_dict(graph)
@@ -135,15 +155,20 @@ def optimize_policy(
     plan = _Settings.from_dict(settings)
     parameters = LiteralGradient(compiled, plan.parameters).initial
     baseline = PolicyUpdate(
-        compiled.fingerprint, parameters,
-        CategoricalPolicy(compiled, environment).objective(parameters), None,
+        compiled.fingerprint,
+        parameters,
+        CategoricalPolicy(compiled, environment).objective(parameters),
+        None,
     )
     current = baseline
     selected_graph = spec
     updates = []
     stop = "iteration_limit"
     for _ in range(plan.iterations):
-        if max(map(abs, current.objective.gradients.values())) <= plan.gradient_tolerance:
+        if (
+            max(map(abs, current.objective.gradients.values()))
+            <= plan.gradient_tolerance
+        ):
             stop = "gradient_tolerance"
             break
         improved = _improve(spec, environment, current, plan.learning_rate)
@@ -153,5 +178,10 @@ def optimize_policy(
         selected_graph, current = improved
         updates.append(current)
     return PolicyOptimization(
-        environment.fingerprint, baseline, current, tuple(updates), stop, deepcopy(selected_graph),
+        environment.fingerprint,
+        baseline,
+        current,
+        tuple(updates),
+        stop,
+        deepcopy(selected_graph),
     )

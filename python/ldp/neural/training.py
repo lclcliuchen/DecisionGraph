@@ -9,9 +9,10 @@ from dataclasses import dataclass
 
 import torch
 
-from ..decision import EvaluationError
-from ..policy import PolicyEnvironment
-from ..values import FormatError, integer
+from ldp.decision import EvaluationError
+from ldp.policy import PolicyEnvironment
+from ldp.values import FormatError, integer
+
 from .actor import NeuralActor
 from .batch import EnvironmentBatch
 from .checkpoint import MAX_CHECKPOINT_STEPS, NeuralCheckpoint
@@ -40,7 +41,9 @@ class NeuralEvaluation:
             "mean_return": self.mean_return,
             "environments": [
                 {"environment_sha256": fingerprint, "expected_return": value}
-                for fingerprint, value in zip(self.environment_fingerprints, self.returns)
+                for fingerprint, value in zip(
+                    self.environment_fingerprints, self.returns, strict=True
+                )
             ],
         }
 
@@ -48,7 +51,9 @@ class NeuralEvaluation:
 def _evaluate(actor: NeuralActor, batch: EnvironmentBatch) -> NeuralEvaluation:
     with torch.no_grad():
         results = batch.returns(actor).tolist()
-    return NeuralEvaluation(actor.fingerprint, batch.environment_fingerprints, tuple(results))
+    return NeuralEvaluation(
+        actor.fingerprint, batch.environment_fingerprints, tuple(results)
+    )
 
 
 def evaluate_actor(
@@ -58,8 +63,12 @@ def evaluate_actor(
     return _evaluate(actor, EnvironmentBatch.compile(actor.spec, environments))
 
 
-def _gradient_scale(gradients: Mapping[str, torch.Tensor], maximum_norm: float) -> float:
-    if any(not torch.isfinite(gradient).all().item() for gradient in gradients.values()):
+def _gradient_scale(
+    gradients: Mapping[str, torch.Tensor], maximum_norm: float
+) -> float:
+    if any(
+        not torch.isfinite(gradient).all().item() for gradient in gradients.values()
+    ):
         raise EvaluationError("actor gradient is not finite")
     peak = max(gradient.abs().max().item() for gradient in gradients.values())
     if peak == 0:
@@ -67,7 +76,9 @@ def _gradient_scale(gradients: Mapping[str, torch.Tensor], maximum_norm: float) 
     # Measure the norm relative to the peak so squaring a finite gradient
     # cannot overflow before clipping the update.
     unit_norm = math.sqrt(
-        math.fsum((gradient / peak).square().sum().item() for gradient in gradients.values())
+        math.fsum(
+            (gradient / peak).square().sum().item() for gradient in gradients.values()
+        )
     )
     return min(1.0, (maximum_norm / peak) / unit_norm)
 
@@ -85,8 +96,12 @@ class PolicyTrainer:
         if not 1 <= len(environments) <= MAX_ENVIRONMENTS:
             raise FormatError(f"training requires 1 to {MAX_ENVIRONMENTS} environments")
         self.spec = spec
-        self._environments = tuple(sorted(environments, key=lambda item: item.fingerprint))
-        identities = tuple(environment.fingerprint for environment in self._environments)
+        self._environments = tuple(
+            sorted(environments, key=lambda item: item.fingerprint)
+        )
+        identities = tuple(
+            environment.fingerprint for environment in self._environments
+        )
         if len(set(identities)) != len(identities):
             raise FormatError("training environment fingerprints must be unique")
         if checkpoint is not None:
@@ -145,7 +160,9 @@ class PolicyTrainer:
 
         order = sorted(self._environments, key=key)
         start = slot * batch_size
-        return EnvironmentBatch.compile(self.spec.actor, order[start : start + batch_size])
+        return EnvironmentBatch.compile(
+            self.spec.actor, order[start : start + batch_size]
+        )
 
     @torch.no_grad()
     def _update(
@@ -164,7 +181,9 @@ class PolicyTrainer:
             v = _BETA2 * self._second[name] + (1 - _BETA2) * gradient.square()
             direction = (m / correction1) / ((v / correction2).sqrt() + _EPSILON)
             proposed = parameter + self.spec.learning_rate * direction
-            if any(not torch.isfinite(tensor).all().item() for tensor in (m, v, proposed)):
+            if any(
+                not torch.isfinite(tensor).all().item() for tensor in (m, v, proposed)
+            ):
                 raise EvaluationError(f"Adam update for {name!r} is not finite")
             weights[name], first[name], second[name] = proposed, m, v
         for name, parameter in parameters.items():
@@ -175,11 +194,15 @@ class PolicyTrainer:
     def step(self) -> float:
         """Apply one gradient-ascent update and return the pre-update minibatch objective."""
         if self.completed_steps >= MAX_CHECKPOINT_STEPS:
-            raise FormatError(f"trainer reached the {MAX_CHECKPOINT_STEPS:,} step limit")
+            raise FormatError(
+                f"trainer reached the {MAX_CHECKPOINT_STEPS:,} step limit"
+            )
         self.actor.zero_grad(set_to_none=True)
         try:
             with torch.enable_grad():
-                returns = self._batch().returns(self.actor, entropy_weight=self.spec.entropy_weight)
+                returns = self._batch().returns(
+                    self.actor, entropy_weight=self.spec.entropy_weight
+                )
                 mean = (returns / returns.numel()).sum()
                 value = mean.item()
                 if not math.isfinite(value):

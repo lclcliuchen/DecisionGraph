@@ -10,16 +10,19 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..decision import EvaluationError
-from ..formats import encode
-from ..policy import PolicyDistribution, PolicyEnvironment
-from ..policy_records import MAX_POLICY_SEED
-from ..values import FormatError, integer
+from ldp.decision import EvaluationError
+from ldp.formats import encode
+from ldp.policy import PolicyDistribution, PolicyEnvironment
+from ldp.policy_records import MAX_POLICY_SEED
+from ldp.values import FormatError, integer
+
 from .specification import ActorSpec
 from .tensor_records import tensor_document
 
 
-def encode_states(spec: ActorSpec, environment: PolicyEnvironment) -> list[tuple[float, ...]]:
+def encode_states(
+    spec: ActorSpec, environment: PolicyEnvironment
+) -> list[tuple[float, ...]]:
     if set(spec.actions) != set(environment.actions):
         raise FormatError("actor actions must match the environment action names")
     rows = []
@@ -50,12 +53,14 @@ class NeuralActor(nn.Module):
             bound = 1 / math.sqrt(source)
             weights.append(
                 nn.Parameter(
-                    torch.empty((target, source), dtype=torch.float64, device="cpu").uniform_(
-                        -bound, bound, generator=generator
-                    ),
+                    torch.empty(
+                        (target, source), dtype=torch.float64, device="cpu"
+                    ).uniform_(-bound, bound, generator=generator),
                 )
             )
-            biases.append(nn.Parameter(torch.zeros(target, dtype=torch.float64, device="cpu")))
+            biases.append(
+                nn.Parameter(torch.zeros(target, dtype=torch.float64, device="cpu"))
+            )
         self.weights = nn.ParameterList(weights)
         self.biases = nn.ParameterList(biases)
 
@@ -68,7 +73,9 @@ class NeuralActor(nn.Module):
         if inputs.device.type != "cpu" or inputs.dtype != torch.float64:
             raise FormatError("actor inputs must use CPU float64")
         activations = inputs
-        for index, (weight, bias) in enumerate(zip(self.weights, self.biases)):
+        for index, (weight, bias) in enumerate(
+            zip(self.weights, self.biases, strict=True)
+        ):
             activations = F.linear(activations, weight, bias)
             if index < len(self.weights) - 1:
                 activations = activations.tanh()
@@ -95,7 +102,11 @@ class NeuralActor(nn.Module):
             values = action_probabilities(self(batch)).tolist()
         columns = {name: index for index, name in enumerate(self.spec.actions)}
         probabilities = {
-            state: MappingProxyType({name: row[columns[name]] for name in environment.actions})
-            for state, row in zip(environment.states, values)
+            state: MappingProxyType({
+                name: row[columns[name]] for name in environment.actions
+            })
+            for state, row in zip(environment.states, values, strict=True)
         }
-        return PolicyDistribution(self.fingerprint, environment, MappingProxyType(probabilities))
+        return PolicyDistribution(
+            self.fingerprint, environment, MappingProxyType(probabilities)
+        )

@@ -29,7 +29,9 @@ class RolloutTests(unittest.TestCase):
     def setUp(self):
         self.graph = DecisionGraph.load(GRAPH)
         self.plan = RolloutPlan.from_dict(self.graph, json.loads(PLAN.read_text()))
-        self.episodes = [record for _, record in read_records(EPISODES, Episode.from_dict)]
+        self.episodes = [
+            record for _, record in read_records(EPISODES, Episode.from_dict)
+        ]
 
     def invoke(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -41,7 +43,9 @@ class RolloutTests(unittest.TestCase):
         result = run_episode(self.graph, self.plan, self.episodes[0])
         self.assertTrue(result.terminated)
         self.assertEqual([step.case.inputs["stored"] for step in result.steps], [4, 3])
-        self.assertEqual([step.evaluation.outputs["remaining"] for step in result.steps], [3, 0])
+        self.assertEqual(
+            [step.evaluation.outputs["remaining"] for step in result.steps], [3, 0]
+        )
         verify_episode(self.graph, self.plan, EpisodeTrace.from_dict(result.to_dict()))
 
         other = run_episode(self.graph, self.plan, self.episodes[1])
@@ -63,7 +67,9 @@ class RolloutTests(unittest.TestCase):
     def test_observation_cannot_override_state_even_after_termination(self):
         data = self.episodes[0].to_dict()
         data["observations"][2]["inputs"]["stored"] = 10
-        with self.assertRaisesRegex(FormatError, "observation 3 has unknown field 'stored'"):
+        with self.assertRaisesRegex(
+            FormatError, "observation 3 has unknown field 'stored'"
+        ):
             run_episode(self.graph, self.plan, Episode.from_dict(data))
 
     def test_replay_rejects_tampered_state_and_plan(self):
@@ -80,10 +86,12 @@ class RolloutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             trace = Path(directory) / "episode.trace.jsonl"
             self.assertEqual(
-                self.invoke("rollout", GRAPH, PLAN, EPISODES, trace), (0, '{"written":2}\n', "")
+                self.invoke("rollout", GRAPH, PLAN, EPISODES, trace),
+                (0, '{"written":2}\n', ""),
             )
             self.assertEqual(
-                self.invoke("replay-rollouts", GRAPH, PLAN, trace), (0, '{"verified":2}\n', "")
+                self.invoke("replay-rollouts", GRAPH, PLAN, trace),
+                (0, '{"verified":2}\n', ""),
             )
             status, out, err = self.invoke("score-rollouts", trace)
             self.assertEqual((status, err), (0, ""))

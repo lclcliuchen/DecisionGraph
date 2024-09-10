@@ -56,11 +56,14 @@ class PolicyEnvironment:
     @classmethod
     def from_dict(cls, raw: object) -> PolicyEnvironment:
         spec = fields(
-            raw, "policy environment",
+            raw,
+            "policy environment",
             required={"schema", "initial", "horizon", "discount", "states"},
         )
         if spec["schema"] != _ENVIRONMENT_SCHEMA:
-            raise FormatError(f"policy environment schema must be {_ENVIRONMENT_SCHEMA!r}")
+            raise FormatError(
+                f"policy environment schema must be {_ENVIRONMENT_SCHEMA!r}"
+            )
         initial = identifier(spec["initial"], "environment.initial")
         horizon = integer(spec["horizon"], "environment.horizon", 1, MAX_POLICY_HORIZON)
         discount = number(spec["discount"], "environment.discount")
@@ -80,7 +83,9 @@ class PolicyEnvironment:
         transitions = 0
         for name, state in states.items():
             if state.actions.keys() != states[initial].actions.keys():
-                raise FormatError(f"state {name!r} has a different action set from {initial!r}")
+                raise FormatError(
+                    f"state {name!r} has a different action set from {initial!r}"
+                )
             for action, outcomes in state.actions.items():
                 transitions += len(outcomes)
                 for edge in outcomes:
@@ -89,7 +94,9 @@ class PolicyEnvironment:
                             f"state {name!r} action {action!r} targets unknown state {edge.next_state!r}"
                         )
         if transitions * horizon > _MAX_BELLMAN_TERMS:
-            raise FormatError(f"environment exceeds {_MAX_BELLMAN_TERMS:,} transition-time terms")
+            raise FormatError(
+                f"environment exceeds {_MAX_BELLMAN_TERMS:,} transition-time terms"
+            )
         ordered = MappingProxyType(dict(sorted(states.items())))
         normalized = {
             "schema": _ENVIRONMENT_SCHEMA,
@@ -100,8 +107,14 @@ class PolicyEnvironment:
                 name: {
                     "inputs": dict(state.inputs),
                     "actions": {
-                        action: [{"reward": edge.reward, "next": edge.next_state,
-                                  "probability": edge.probability} for edge in outcomes]
+                        action: [
+                            {
+                                "reward": edge.reward,
+                                "next": edge.next_state,
+                                "probability": edge.probability,
+                            }
+                            for edge in outcomes
+                        ]
                         for action, outcomes in state.actions.items()
                     },
                 }
@@ -121,7 +134,9 @@ def _parse_state(raw: object, name: str) -> PolicyState:
     for key, raw_edge in spec["actions"].items():
         action = identifier(key, f"{where} action ID")
         actions[action] = _parse_outcomes(raw_edge, f"{where}.{action}")
-    return PolicyState(scalar_fields(spec["inputs"], f"{where}.inputs"), MappingProxyType(actions))
+    return PolicyState(
+        scalar_fields(spec["inputs"], f"{where}.inputs"), MappingProxyType(actions)
+    )
 
 
 def _parse_outcomes(raw: object, where: str) -> tuple[Transition, ...]:
@@ -131,29 +146,41 @@ def _parse_outcomes(raw: object, where: str) -> tuple[Transition, ...]:
     else:
         items = fields(raw, where, required={"outcomes"})["outcomes"]
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_POLICY_OUTCOMES:
-            raise FormatError(f"{where}.outcomes must have between 1 and {MAX_POLICY_OUTCOMES} entries")
+            raise FormatError(
+                f"{where}.outcomes must have between 1 and {MAX_POLICY_OUTCOMES} entries"
+            )
         weighted = []
         for item in items:
-            edge = fields(item, f"{where} outcome", required={"reward", "next", "weight"})
+            edge = fields(
+                item, f"{where} outcome", required={"reward", "next", "weight"}
+            )
             weight = integer(edge["weight"], f"{where} outcome weight", 1, 2**31 - 1)
             weighted.append((edge, weight))
     total = sum(weight for _, weight in weighted)
     return tuple(
         Transition(
             number(edge["reward"], f"{where}.reward"),
-            identifier(edge["next"], f"{where}.next") if edge["next"] is not None else None,
+            identifier(edge["next"], f"{where}.next")
+            if edge["next"] is not None
+            else None,
             weight / total,
         )
         for edge, weight in weighted
     )
 
 
-def _probabilities(evaluation: Evaluation, actions: tuple[str, ...]) -> Mapping[str, float]:
-    logits = [number(evaluation.outputs[action], f"logit {action!r}") for action in actions]
+def _probabilities(
+    evaluation: Evaluation, actions: tuple[str, ...]
+) -> Mapping[str, float]:
+    logits = [
+        number(evaluation.outputs[action], f"logit {action!r}") for action in actions
+    ]
     maximum = max(logits)
     weights = [math.exp(logit - maximum) for logit in logits]
     total = math.fsum(weights)
-    return MappingProxyType({action: weight / total for action, weight in zip(actions, weights)})
+    return MappingProxyType({
+        action: weight / total for action, weight in zip(actions, weights, strict=True)
+    })
 
 
 def _finite_sum(values: Iterable[float], where: str) -> float:
@@ -172,7 +199,10 @@ class PolicyObjective:
     gradients: Mapping[str, float]
 
     def to_dict(self) -> dict[str, object]:
-        return {"expected_return": self.expected_return, "gradients": dict(self.gradients)}
+        return {
+            "expected_return": self.expected_return,
+            "gradients": dict(self.gradients),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,23 +227,37 @@ class CategoricalPolicy:
             except (EvaluationError, FormatError) as error:
                 raise EvaluationError(f"policy state {name!r}: {error}") from error
         object.__setattr__(self, "_evaluations", MappingProxyType(evaluations))
-        object.__setattr__(self, "probabilities", MappingProxyType({
-            state: _probabilities(evaluated, self.environment.actions)
-            for state, evaluated in evaluations.items()
-        }))
-        object.__setattr__(self, "_distribution", PolicyDistribution(
-            self.graph.fingerprint, self.environment, self.probabilities,
-        ))
+        object.__setattr__(
+            self,
+            "probabilities",
+            MappingProxyType({
+                state: _probabilities(evaluated, self.environment.actions)
+                for state, evaluated in evaluations.items()
+            }),
+        )
+        object.__setattr__(
+            self,
+            "_distribution",
+            PolicyDistribution(
+                self.graph.fingerprint,
+                self.environment,
+                self.probabilities,
+            ),
+        )
 
     def _outcome_value(self, edge: Transition, futures: Mapping[str, float]) -> float:
         if edge.next_state is None:
             return edge.reward
         return edge.reward + self.environment.discount * futures[edge.next_state]
 
-    def _action_value(self, outcomes: tuple[Transition, ...], futures: Mapping[str, float]) -> float:
+    def _action_value(
+        self, outcomes: tuple[Transition, ...], futures: Mapping[str, float]
+    ) -> float:
         if len(outcomes) == 1:
             return self._outcome_value(outcomes[0], futures)
-        return math.fsum(edge.probability * self._outcome_value(edge, futures) for edge in outcomes)
+        return math.fsum(
+            edge.probability * self._outcome_value(edge, futures) for edge in outcomes
+        )
 
     def _value_table(self) -> list[dict[str, float]]:
         environment = self.environment
@@ -222,17 +266,24 @@ class CategoricalPolicy:
             future = values[-1]
             values.append({
                 name: _finite_sum(
-                    (probability * self._action_value(state.actions[action], future)
-                     for action, probability in self.probabilities[name].items() if probability),
+                    (
+                        probability * self._action_value(state.actions[action], future)
+                        for action, probability in self.probabilities[name].items()
+                        if probability
+                    ),
                     f"expected return at state {name!r}",
                 )
                 for name, state in environment.states.items()
             })
         return values
 
-    def _logit_adjoints(self, values: list[dict[str, float]]) -> dict[str, dict[str, float]]:
+    def _logit_adjoints(
+        self, values: list[dict[str, float]]
+    ) -> dict[str, dict[str, float]]:
         environment = self.environment
-        adjoints = {name: dict.fromkeys(environment.actions, 0.0) for name in environment.states}
+        adjoints = {
+            name: dict.fromkeys(environment.actions, 0.0) for name in environment.states
+        }
         # Mass includes both probability of reaching a state and the discount
         # so each remaining-horizon value is differentiated once per visit.
         masses = {environment.initial: 1.0}
@@ -271,7 +322,10 @@ class CategoricalPolicy:
             for state, evaluation in self._evaluations.items()
         ]
         combined = {
-            name: _finite_sum((gradient[name] for gradient in state_gradients), f"gradient of {name!r}")
+            name: _finite_sum(
+                (gradient[name] for gradient in state_gradients),
+                f"gradient of {name!r}",
+            )
             for name in gradients.initial
         }
         return PolicyObjective(expected, MappingProxyType(combined))
@@ -309,20 +363,34 @@ class PolicyDistribution:
             outcome_draw = rng.random() if len(outcomes) > 1 else None
             outcome = (
                 _choose(enumerate(edge.probability for edge in outcomes), outcome_draw)
-                if outcome_draw is not None else 0
+                if outcome_draw is not None
+                else 0
             )
             edge = outcomes[outcome]
-            steps.append(PolicyStep(
-                name, action, draw, probabilities[action], outcome, outcome_draw,
-                edge.probability, edge.reward, edge.next_state,
-            ))
+            steps.append(
+                PolicyStep(
+                    name,
+                    action,
+                    draw,
+                    probabilities[action],
+                    outcome,
+                    outcome_draw,
+                    edge.probability,
+                    edge.reward,
+                    edge.next_state,
+                )
+            )
             rewards.append(discount * edge.reward)
             if edge.next_state is None:
                 break
             name = edge.next_state
             discount *= environment.discount
         return PolicyEpisode(
-            episode_id, self.fingerprint, environment.fingerprint, seed, tuple(steps),
+            episode_id,
+            self.fingerprint,
+            environment.fingerprint,
+            seed,
+            tuple(steps),
             _finite_sum(rewards, "sampled discounted return"),
         )
 
@@ -336,7 +404,9 @@ class PolicyDistribution:
         expected = self.sample(trace.id, seed=trace.seed)
         if len(trace.steps) != len(expected.steps):
             raise ReplayMismatch(f"{where} has a different number of steps")
-        for index, (saved, actual) in enumerate(zip(trace.steps, expected.steps), 1):
+        for index, (saved, actual) in enumerate(
+            zip(trace.steps, expected.steps, strict=True), 1
+        ):
             if saved != actual:
                 raise ReplayMismatch(f"{where} step {index} differs")
         if trace.discounted_return != expected.discounted_return:

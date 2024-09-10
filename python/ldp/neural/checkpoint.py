@@ -11,9 +11,10 @@ from types import MappingProxyType
 
 import torch
 
-from ..formats import decode, encode, fields
-from ..records import write_traces
-from ..values import FormatError, integer
+from ldp.formats import decode, encode, fields
+from ldp.records import write_traces
+from ldp.values import FormatError, integer
+
 from .actor import NeuralActor
 from .specification import MAX_ENVIRONMENTS, TrainerSpec
 from .tensor_records import parse_tensors, tensor_document
@@ -60,11 +61,16 @@ class NeuralCheckpoint:
             spec,
             training_fingerprints,
             completed_steps,
-            MappingProxyType(
-                {name: weight.detach().clone() for name, weight in actor.named_parameters()}
-            ),
-            MappingProxyType({name: tensor.detach().clone() for name, tensor in first.items()}),
-            MappingProxyType({name: tensor.detach().clone() for name, tensor in second.items()}),
+            MappingProxyType({
+                name: weight.detach().clone()
+                for name, weight in actor.named_parameters()
+            }),
+            MappingProxyType({
+                name: tensor.detach().clone() for name, tensor in first.items()
+            }),
+            MappingProxyType({
+                name: tensor.detach().clone() for name, tensor in second.items()
+            }),
         )
 
     @classmethod
@@ -86,9 +92,9 @@ class NeuralCheckpoint:
         if record["schema"] != _SCHEMA:
             raise FormatError(f"checkpoint schema must be {_SCHEMA!r}")
         digest = record["sha256"]
-        if not _valid_sha256(digest) or digest != _sha256(
-            {key: value for key, value in record.items() if key != "sha256"}
-        ):
+        if not _valid_sha256(digest) or digest != _sha256({
+            key: value for key, value in record.items() if key != "sha256"
+        }):
             raise FormatError("checkpoint SHA-256 does not match its contents")
         fingerprints = record["training_sha256"]
         if (
@@ -97,9 +103,13 @@ class NeuralCheckpoint:
             or not all(_valid_sha256(value) for value in fingerprints)
             or fingerprints != sorted(set(fingerprints))
         ):
-            raise FormatError("checkpoint requires sorted unique training environment fingerprints")
+            raise FormatError(
+                "checkpoint requires sorted unique training environment fingerprints"
+            )
         spec = TrainerSpec.from_dict(record["trainer"])
-        steps = integer(record["completed_steps"], "completed steps", 0, MAX_CHECKPOINT_STEPS)
+        steps = integer(
+            record["completed_steps"], "completed steps", 0, MAX_CHECKPOINT_STEPS
+        )
         templates = dict(NeuralActor(spec.actor, seed=spec.seed).named_parameters())
         weights = parse_tensors(record["weights"], templates, "weights")
         first = parse_tensors(record["adam_first"], templates, "adam_first")

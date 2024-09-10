@@ -1,6 +1,6 @@
 # Language Decision Processes v2
 
-LDP evaluates decision graphs against local cases and environments. It records decisions for replay and can optimize parameters of stochastic policies. The core runtime uses Python 3.11 or newer and the standard library. The optional PyTorch backend trains neural policies on finite environments.
+LDP evaluates decision graphs against local cases and environments, records text and tool episodes, and optimizes stochastic policies. The core runtime uses Python 3.11 or newer and the standard library. The optional PyTorch backend trains neural policies on finite environments.
 
 ## Run an experiment
 
@@ -240,6 +240,69 @@ configuration fixed. [PyTorch reproducibility notes](https://docs.pytorch.org/do
 scalar policies. The trace's `graph_sha256` identifies the actor architecture
 and weights. Resume state and optimizer settings are kept in the checkpoint.
 
+## Run a text and tool episode
+
+```sh
+ldp tool-run examples/catalog.tool-episode.json catalog.trace.json \
+  --fixture examples/catalog.tool-fixture.json
+ldp replay-tools examples/catalog.tool-episode.json catalog.trace.json
+```
+
+The catalog example looks up a unit price and multiplies it by six. It uses
+three model turns, makes two tool calls, and returns a total of 72. The
+fixture pins each reply to the SHA-256 fingerprint of its expected request.
+
+An `ldp.tool-episode.v2` document gives the model name, initial text messages,
+an explicit tool allowlist, and the limits. Messages may start with a system
+or developer instruction and must include user text. The tool declarations use
+unique function names and one of these operations.
+
+| Operation | Arguments | Result |
+| --- | --- | --- |
+| `lookup` | String `key` | The scalar at that key in the declaration's `entries` |
+| `add` | Numeric `left` and `right` | Their finite sum |
+| `multiply` | Numeric `left` and `right` | Their finite product |
+
+Calls run in the order proposed. Each tool result references its call ID and
+carries either a typed value or an error code. Undeclared tools, malformed
+arguments, and missing lookup keys produce typed errors. Call IDs must be
+unique across an episode. The model sees tool schemas and individual returned
+values. Declared lookup entries stay local until a requested key is returned.
+
+| Limit | Behavior |
+| --- | --- |
+| `model_turns` | Counts requests, including failed attempts, up to 32 |
+| `model_retries` | Counts model failures allowed before the next attempt, up to 16 across the episode |
+| `tool_calls` | Counts each dispatched call, including errors, up to 128. Rejects a proposed batch that does not fit the remaining budget |
+| `tool_errors` | Stops immediately on the specified error count, even during a batch |
+| `completion_tokens` | Optional per-request model limit between 1 and 8,192 that defaults to 1,024 |
+
+`tool-run` writes one atomic `ldp.tool-transcript.v2` document and reports its
+stopping reason. A refusal, truncation, or exhausted budget still produces a
+trace. `replay-tools` rebuilds each request from the supplied episode and
+the recorded model replies. It reruns the local tools and verifies their
+values, call IDs, request hashes, and stopping point without contacting a
+model server. Replay verifies transcript consistency given those replies.
+
+### Use a Chat Completions server
+
+For a caller-selected server that supports text messages and function tools,
+set the episode's `model` to a model served at the selected base URL.
+
+```sh
+ldp tool-run episode.json conversation.trace.json --base-url "$LDP_MODEL_BASE_URL" \
+  --api-key-env LDP_MODEL_API_KEY
+```
+
+The transport appends `/chat/completions` to the explicit base URL and
+requests a single non-streaming choice. It accepts HTTPS or plain HTTP on a
+literal loopback IP address. `--api-key-env` reads only the named environment
+variable and may be omitted for an unauthenticated server. Redirect responses
+end the current attempt. The client leaves authorization headers and failure
+bodies out of the transcript. The HTTP socket timeout defaults to 20 seconds. Each
+request and response has a 512 KiB limit. The transport serializes text
+messages, modern function calls, and associated tool results. [Chat Completions reference](https://developers.openai.com/api/reference/resources/chat)
+
 ## Python API
 
 ```python
@@ -281,9 +344,15 @@ With PyTorch installed, import `TrainerSpec`, `PolicyTrainer`, and
 as the trainer's `checkpoint` argument to continue training, or use
 `checkpoint.actor()` and `evaluate_actor(actor, environments)` for evaluation.
 
+Import `ToolEpisode`, `FixtureTransport`, `run_tool_episode`, and
+`verify_tool_episode` from `ldp.tooling`. Parse the episode and fixture with
+`from_dict`, pass them to `run_tool_episode`, then pass the episode and trace
+to `verify_tool_episode`. A caller can inspect the immutable wire requests in
+a custom model transport without changing the episode's local tool allowlist.
+
 ## Version boundary
 
-The pre-v2 Git archive preserves the original LDP and LMI packages and the replay-buffer work. LDP v2 replaces their Python APIs, command-line contract, and record formats. The neural backend optimizes dense actors for declarative finite environments. Provider integrations, tool-enabled agents, rollout servers, language model training, and v1 trajectory conversion are outside the v2 implementation.
+The pre-v2 Git archive preserves the original LDP and LMI packages and the replay-buffer work. LDP v2 replaces their Python APIs, command-line contract, and record formats. The neural backend optimizes dense actors for declarative finite environments. The tool runtime supports local declarative functions and the text/function subset of Chat Completions. Provider-specific adapters, rollout servers, language model training, and v1 trajectory conversion are outside the v2 implementation.
 
 ```sh
 PYTHONPATH=python python -m unittest discover -s tests -v

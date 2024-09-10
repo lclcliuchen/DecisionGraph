@@ -5,10 +5,11 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import pairwise
 
-from ..formats import fields
-from ..policy_records import MAX_POLICY_SEED
-from ..values import FormatError, Kind, Value, identifier, integer, kind_of, number
+from ldp.formats import fields
+from ldp.policy_records import MAX_POLICY_SEED
+from ldp.values import FormatError, Kind, Value, identifier, integer, kind_of, number
 
 _ACTOR_SCHEMA = "ldp.neural-actor.v2"
 _TRAINER_SCHEMA = "ldp.neural-trainer.v2"
@@ -50,11 +51,16 @@ class Feature:
         if kind is Kind.LABEL:
             fields(raw, where, required=required | {"values"})
             values = declaration["values"]
-            if not isinstance(values, list) or not 1 <= len(values) <= _MAX_FEATURE_WIDTH:
-                raise FormatError(f"{where}.values must have 1 to {_MAX_FEATURE_WIDTH} labels")
-            if not all(isinstance(value, str) for value in values) or len(set(values)) != len(
-                values
+            if (
+                not isinstance(values, list)
+                or not 1 <= len(values) <= _MAX_FEATURE_WIDTH
             ):
+                raise FormatError(
+                    f"{where}.values must have 1 to {_MAX_FEATURE_WIDTH} labels"
+                )
+            if not all(isinstance(value, str) for value in values) or len(
+                set(values)
+            ) != len(values):
                 raise FormatError(f"{where}.values must contain unique strings")
             return cls(name, kind, labels=tuple(values))
         fields(raw, where, required=required)
@@ -105,16 +111,25 @@ class ActorSpec:
     @property
     def layers(self) -> tuple[tuple[int, int], ...]:
         widths = (self.input_width, *self.hidden, len(self.actions))
-        return tuple(zip(widths, widths[1:]))
+        return tuple(pairwise(widths))
 
     @classmethod
     def from_dict(cls, raw: object) -> ActorSpec:
-        declaration = fields(raw, "actor", required={"schema", "features", "actions", "hidden"})
+        declaration = fields(
+            raw, "actor", required={"schema", "features", "actions", "hidden"}
+        )
         if declaration["schema"] != _ACTOR_SCHEMA:
             raise FormatError(f"actor schema must be {_ACTOR_SCHEMA!r}")
-        features, actions, hidden = (declaration[key] for key in ("features", "actions", "hidden"))
-        if not isinstance(features, list) or not 1 <= len(features) <= _MAX_FEATURE_WIDTH:
-            raise FormatError(f"actor.features must have 1 to {_MAX_FEATURE_WIDTH} entries")
+        features, actions, hidden = (
+            declaration[key] for key in ("features", "actions", "hidden")
+        )
+        if (
+            not isinstance(features, list)
+            or not 1 <= len(features) <= _MAX_FEATURE_WIDTH
+        ):
+            raise FormatError(
+                f"actor.features must have 1 to {_MAX_FEATURE_WIDTH} entries"
+            )
         if not isinstance(actions, list) or not 1 <= len(actions) <= 128:
             raise FormatError("actor.actions must have 1 to 128 names")
         if not isinstance(hidden, list) or not 1 <= len(hidden) <= 4:
@@ -129,9 +144,16 @@ class ActorSpec:
         if len(set(spec.actions)) != len(spec.actions):
             raise FormatError("actor action names must be unique")
         if spec.input_width > _MAX_FEATURE_WIDTH:
-            raise FormatError(f"actor has more than {_MAX_FEATURE_WIDTH} encoded inputs")
-        if sum((source + 1) * target for source, target in spec.layers) > _MAX_PARAMETERS:
-            raise FormatError(f"actor has more than {_MAX_PARAMETERS:,} trainable parameters")
+            raise FormatError(
+                f"actor has more than {_MAX_FEATURE_WIDTH} encoded inputs"
+            )
+        if (
+            sum((source + 1) * target for source, target in spec.layers)
+            > _MAX_PARAMETERS
+        ):
+            raise FormatError(
+                f"actor has more than {_MAX_PARAMETERS:,} trainable parameters"
+            )
         return spec
 
     def encode(self, inputs: Mapping[str, Value]) -> tuple[float, ...]:
@@ -174,14 +196,18 @@ class TrainerSpec:
         clip = number(declaration.get("gradient_clip", 1), "trainer.gradient_clip")
         entropy = number(declaration.get("entropy_weight", 0), "trainer.entropy_weight")
         if rate <= 0 or clip <= 0:
-            raise FormatError("trainer learning rate and gradient clip must be positive")
+            raise FormatError(
+                "trainer learning rate and gradient clip must be positive"
+            )
         if entropy < 0:
             raise FormatError("trainer entropy weight must be nonnegative")
         return cls(
             ActorSpec.from_dict(declaration["actor"]),
             integer(declaration["seed"], "trainer.seed", 0, MAX_POLICY_SEED),
             rate,
-            integer(declaration["batch_size"], "trainer.batch_size", 1, MAX_ENVIRONMENTS),
+            integer(
+                declaration["batch_size"], "trainer.batch_size", 1, MAX_ENVIRONMENTS
+            ),
             clip,
             entropy,
         )

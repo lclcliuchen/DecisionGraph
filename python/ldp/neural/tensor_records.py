@@ -6,13 +6,16 @@ from collections.abc import Mapping
 
 import torch
 
-from ..formats import fields
-from ..values import FormatError, number
+from ldp.formats import fields
+from ldp.values import FormatError, number
 
 
 def tensor_document(values: Mapping[str, torch.Tensor]) -> dict[str, object]:
     return {
-        name: {"shape": list(tensor.shape), "values": tensor.detach().reshape(-1).tolist()}
+        name: {
+            "shape": list(tensor.shape),
+            "values": tensor.detach().reshape(-1).tolist(),
+        }
         for name, tensor in values.items()
     }
 

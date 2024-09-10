@@ -33,18 +33,33 @@ class ExperimentTests(unittest.TestCase):
             trace = Path(directory) / "trace.jsonl"
             status, detail, _ = self.invoke("inspect", GRAPH)
             self.assertEqual(status, 0)
-            self.assertEqual(json.loads(detail)["outputs"], {"decision": "label", "remaining": "number"})
-            self.assertEqual(self.invoke("run", GRAPH, CASES, trace), (0, '{"written":3}\n', ""))
+            self.assertEqual(
+                json.loads(detail)["outputs"],
+                {"decision": "label", "remaining": "number"},
+            )
+            self.assertEqual(
+                self.invoke("run", GRAPH, CASES, trace), (0, '{"written":3}\n', "")
+            )
             first = trace.read_bytes()
             self.assertEqual(self.invoke("run", GRAPH, CASES, trace)[0], 0)
             self.assertEqual(first, trace.read_bytes())
-            self.assertEqual(self.invoke("replay", GRAPH, trace), (0, '{"verified":3}\n', ""))
+            self.assertEqual(
+                self.invoke("replay", GRAPH, trace), (0, '{"verified":3}\n', "")
+            )
             status, detail, _ = self.invoke("score", trace)
             self.assertEqual(status, 0)
-            self.assertEqual(json.loads(detail), {
-                "cases": 3, "labeled_cases": 3, "matched_cases": 3, "case_accuracy": 1.0,
-                "matched_outputs": 5, "compared_outputs": 5, "output_accuracy": 1.0,
-            })
+            self.assertEqual(
+                json.loads(detail),
+                {
+                    "cases": 3,
+                    "labeled_cases": 3,
+                    "matched_cases": 3,
+                    "case_accuracy": 1.0,
+                    "matched_outputs": 5,
+                    "compared_outputs": 5,
+                    "output_accuracy": 1.0,
+                },
+            )
 
     def test_replay_reports_the_altered_step_and_line(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -40,7 +40,11 @@ class Case:
         )
 
     def to_dict(self) -> dict[str, object]:
-        return {"id": self.id, "inputs": dict(self.inputs), "expected": dict(self.expected)}
+        return {
+            "id": self.id,
+            "inputs": dict(self.inputs),
+            "expected": dict(self.expected),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,7 +60,8 @@ class Trace:
     @classmethod
     def from_dict(cls, value: object) -> Trace:
         row = fields(
-            value, "trace",
+            value,
+            "trace",
             required={"schema", "graph_sha256", "case", "steps", "outputs"},
         )
         if row["schema"] != TRACE_SCHEMA:
@@ -89,7 +94,8 @@ class Trace:
             "case": self.case.to_dict(),
             "outputs": dict(self.evaluation.outputs),
             "steps": [
-                {"node": step.node, "value": step.value} for step in self.evaluation.steps
+                {"node": step.node, "value": step.value}
+                for step in self.evaluation.steps
             ],
         }
 
@@ -99,7 +105,9 @@ def validate_expectations(case: Case, outputs: Mapping[str, Value]) -> None:
         if name not in outputs:
             raise FormatError(f"expected output {name!r} is not present")
         if kind_of(outputs[name]) != kind_of(expected):
-            raise FormatError(f"expected output {name!r} must have type {kind_of(outputs[name])}")
+            raise FormatError(
+                f"expected output {name!r} must have type {kind_of(outputs[name])}"
+            )
 
 
 class _RecordIdentity(Protocol):
@@ -137,8 +145,12 @@ def write_traces(path: str | Path, records: Iterable[_TraceDocument]) -> int:
     count = 0
     try:
         with NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="\n", dir=destination.parent,
-            prefix=".ldp-trace-", delete=False,
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=destination.parent,
+            prefix=".ldp-trace-",
+            delete=False,
         ) as output:
             temporary = Path(output.name)
             for record in records:
