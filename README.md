@@ -1,6 +1,6 @@
 # Language Decision Processes v2
 
-LDP evaluates decision graphs against local cases and environments, records text and tool episodes, and optimizes stochastic policies. The core runtime uses Python 3.11 or newer and the standard library. The optional PyTorch backend trains neural policies on finite environments.
+LDP evaluates decision graphs against local cases and environments, learns from recorded tool episodes, and optimizes stochastic policies. The core runtime uses Python 3.11 or newer and the standard library. The optional PyTorch backend trains neural policies on finite environments.
 
 ## Run an experiment
 
@@ -284,6 +284,49 @@ the recorded model replies. It reruns the local tools and verifies their
 values, call IDs, request hashes, and stopping point without contacting a
 model server. Replay verifies transcript consistency given those replies.
 
+### Learn from verified episodes
+
+After recording the six-kit quote above, use a scratch SQLite file to teach
+the episode and run a separate eight-kit request.
+
+```sh
+ldp memory-learn catalog.memory.sqlite3 examples/catalog.tool-episode.json \
+  catalog.trace.json examples/catalog.tool-feedback.json
+ldp memory-search catalog.memory.sqlite3 examples/catalog.heldout.tool-episode.json
+ldp tool-run examples/catalog.heldout.tool-episode.json heldout.trace.json \
+  --memory catalog.memory.sqlite3 --fixture examples/catalog.heldout.tool-fixture.json
+ldp replay-tools examples/catalog.heldout.tool-episode.json heldout.trace.json \
+  --memory catalog.memory.sqlite3
+```
+
+The held-out fixture verifies three requests containing the retrieved example
+and returns `The total is 96.` after two local tool calls. It uses 8 as the
+quantity and looks up the current price. The historical example is the
+six-kit quote for 72.
+
+A feedback file uses `ldp.tool-feedback.v2`, a stable `id`, a finite `reward`
+between -1 and 1, and an optional `expected_final` string. Positive feedback
+with a reference answer requires an exact text match. `memory-learn` replays
+the transcript before updating SQLite. It accepts completed episodes and stores
+their original user text, final answer, successful tool calls and results, and
+source hashes. Each demonstration can carry up to 64 ratings. Repeating the
+same label is idempotent. Changing that label's content produces an error.
+The store accepts up to 512 demonstrations of at most 64 KiB each.
+
+Retrieval skips the target episode, examples with nonpositive mean reward,
+and examples whose tool names and operations are unavailable. It compares
+normalized user terms by Jaccard overlap and ranks by overlap multiplied by
+`(1 + mean_reward) / 2`. Ties use overlap, reward, then the example digest.
+`--memory-top-k` defaults to 3 examples with a maximum of 16.
+`--memory-bytes` defaults to 4,096 UTF-8 bytes with a maximum of 16,384.
+Every model request includes the chosen examples as user-context data when
+any fit. These examples include the saved message text and tool values.
+
+The trace carries the selected examples, ratings, limits, and store snapshot
+hash. `replay-tools` reconstructs the model requests from that evidence even
+after the memory database changes. Supplying `--memory` during replay also
+checks whether the original selection can be reproduced from that database.
+
 ### Use a Chat Completions server
 
 For a caller-selected server that supports text messages and function tools,
@@ -350,12 +393,18 @@ Import `ToolEpisode`, `FixtureTransport`, `run_tool_episode`, and
 to `verify_tool_episode`. A caller can inspect the immutable wire requests in
 a custom model transport without changing the episode's local tool allowlist.
 
+Use `MemoryStore(path).learn(episode, trace, MemoryFeedback.from_dict(label))`
+to record labelled evidence. Pass `memory=store.select(next_episode)` to
+`run_tool_episode` to augment the next request. `store.verify_selection` checks
+a recorded selection against the original database contents.
+
 ## Version boundary
 
 The pre-v2 Git archive preserves the original LDP and LMI packages and the replay-buffer work. LDP v2 replaces their Python APIs, command-line contract, and record formats. The neural backend optimizes dense actors for declarative finite environments. The tool runtime supports local declarative functions and the text/function subset of Chat Completions. Provider-specific adapters, rollout servers, language model training, and v1 trajectory conversion are outside the v2 implementation.
 
 ```sh
-PYTHONPATH=python python -m unittest discover -s tests -v
+python -m pip install '.[test]'
+python -m pytest
 ```
 
 Original LDP research and code are credited to FutureHouse and contributors. [Citation](CITATION.cff) · [Apache-2.0 license](LICENSE)

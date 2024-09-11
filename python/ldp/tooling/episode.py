@@ -10,6 +10,7 @@ from ldp.experiment import ReplayMismatch
 from ldp.formats import encode, fields
 from ldp.values import FormatError, integer
 
+from .memory import MemorySelection
 from .protocol import (
     MAX_REQUEST_BYTES,
     MAX_RESPONSE_BYTES,
@@ -199,6 +200,7 @@ class ToolTranscript:
     episode_fingerprint: str
     stop_reason: StopReason
     attempts: tuple[ModelAttempt, ...]
+    memory: MemorySelection | None = None
 
     @classmethod
     def from_dict(cls, raw: object) -> ToolTranscript:
@@ -206,6 +208,7 @@ class ToolTranscript:
             raw,
             "tool transcript",
             required={"schema", "id", "episode_sha256", "stop_reason", "attempts"},
+            optional={"memory"},
         )
         if value["schema"] != _TRACE_SCHEMA:
             raise FormatError(f"tool transcript schema must be {_TRACE_SCHEMA!r}")
@@ -223,20 +226,24 @@ class ToolTranscript:
             digest(value["episode_sha256"], "episode_sha256"),
             stop,
             tuple(ModelAttempt.from_dict(item) for item in attempts),
+            MemorySelection.from_dict(value["memory"]) if "memory" in value else None,
         )
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "schema": _TRACE_SCHEMA,
             "id": self.id,
             "episode_sha256": self.episode_fingerprint,
             "stop_reason": self.stop_reason,
             "attempts": [attempt.to_dict() for attempt in self.attempts],
         }
+        if self.memory is not None:
+            result["memory"] = self.memory.to_dict()
+        return result
 
     def summary(self) -> dict[str, object]:
         final = self.attempts[-1].reply if self.attempts else None
-        return {
+        result: dict[str, object] = {
             "id": self.id,
             "episode_sha256": self.episode_fingerprint,
             "stop_reason": self.stop_reason,
@@ -252,6 +259,10 @@ class ToolTranscript:
             if final and self.stop_reason is StopReason.COMPLETED
             else None,
         }
+        if self.memory is not None:
+            result["memory_sha256"] = self.memory.fingerprint
+            result["memory_matches"] = len(self.memory.matches)
+        return result
 
 
 def _terminal(reply: AssistantReply) -> StopReason:
@@ -280,9 +291,18 @@ def _reply(
         return None, ModelErrorCode.INVALID_REPLY
 
 
-def run_tool_episode(episode: ToolEpisode, transport: ModelTransport) -> ToolTranscript:
+def run_tool_episode(
+    episode: ToolEpisode,
+    transport: ModelTransport,
+    *,
+    memory: MemorySelection | None = None,
+) -> ToolTranscript:
     """Run one episode with explicit limits on attempts, calls and failures."""
     conversation = [message.to_dict() for message in episode.messages]
+    if memory is not None:
+        memory.validate_for(episode)
+        if historical := memory.prompt_message():
+            conversation.insert(int(episode.messages[0].role != "user"), historical)
     registry = {tool.name: tool for tool in episode.tools}
     fields_for_request: dict[str, object] = {
         "model": episode.model,
@@ -343,7 +363,9 @@ def run_tool_episode(episode: ToolEpisode, transport: ModelTransport) -> ToolTra
             break
         conversation.append(reply.message())
         conversation.extend(result.message() for result in results)
-    return ToolTranscript(episode.id, episode.fingerprint, stop, tuple(attempts))
+    return ToolTranscript(
+        episode.id, episode.fingerprint, stop, tuple(attempts), memory
+    )
 
 
 class _RecordedTransport:
@@ -369,7 +391,12 @@ def verify_tool_episode(episode: ToolEpisode, transcript: ToolTranscript) -> Non
         or transcript.episode_fingerprint != episode.fingerprint
     ):
         raise ReplayMismatch("tool episode identity differs")
-    replayed = run_tool_episode(episode, _RecordedTransport(transcript.attempts))
+    try:
+        replayed = run_tool_episode(
+            episode, _RecordedTransport(transcript.attempts), memory=transcript.memory
+        )
+    except FormatError as error:
+        raise ReplayMismatch(f"invalid recorded memory selection: {error}") from error
     for index, (saved, actual) in enumerate(
         zip(transcript.attempts, replayed.attempts, strict=False), 1
     ):

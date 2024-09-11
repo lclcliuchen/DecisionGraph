@@ -149,11 +149,36 @@ def _parser() -> argparse.ArgumentParser:
     tool_run.add_argument(
         "--timeout", type=float, help="HTTP socket timeout in seconds"
     )
+    tool_run.add_argument(
+        "--memory", type=Path, help="retrieve examples from a memory store"
+    )
     tool_replay = commands.add_parser(
         "replay-tools", help="verify a recorded tool episode"
     )
     tool_replay.add_argument("episode", type=Path)
     tool_replay.add_argument("trace", type=Path)
+    tool_replay.add_argument(
+        "--memory", type=Path, help="also verify the original memory snapshot"
+    )
+    learn = commands.add_parser(
+        "memory-learn", help="store feedback for a verified tool episode"
+    )
+    learn.add_argument("memory", type=Path)
+    learn.add_argument("episode", type=Path)
+    learn.add_argument("trace", type=Path)
+    learn.add_argument("feedback", type=Path)
+    search = commands.add_parser(
+        "memory-search", help="inspect the examples selected for a tool episode"
+    )
+    search.add_argument("memory", type=Path)
+    search.add_argument("episode", type=Path)
+    for retrieval in (tool_run, search):
+        retrieval.add_argument(
+            "--memory-top-k", type=int, help="maximum number of examples"
+        )
+        retrieval.add_argument(
+            "--memory-bytes", type=int, help="maximum UTF-8 bytes of example context"
+        )
     return parser
 
 
@@ -170,7 +195,7 @@ def _protect_inputs(output: Path, *inputs: Path) -> None:
         if output.resolve() == source.resolve() or (
             output.exists() and source.exists() and output.samefile(source)
         ):
-            raise FormatError(f"trace output would overwrite input {source}")
+            raise FormatError(f"output would overwrite input {source}")
 
 
 def _read_json(path: Path) -> object:
@@ -355,7 +380,10 @@ def _tool_episode(command: argparse.Namespace) -> dict[str, object]:
     from .tooling import (
         ChatCompletionsTransport,
         FixtureTransport,
+        MemoryFeedback,
+        MemoryStore,
         ModelTransport,
+        RetrievalLimits,
         ToolEpisode,
         ToolTranscript,
         run_tool_episode,
@@ -363,19 +391,61 @@ def _tool_episode(command: argparse.Namespace) -> dict[str, object]:
     )
 
     episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
+    store = MemoryStore(command.memory) if command.memory is not None else None
+    if command.command == "memory-learn":
+        assert store is not None
+        _protect_inputs(
+            command.memory, command.episode, command.trace, command.feedback
+        )
+        transcript = ToolTranscript.from_dict(_read_tool_json(command.trace))
+        feedback = MemoryFeedback.from_dict(_read_tool_json(command.feedback))
+        entry, added = store.learn(episode, transcript, feedback)
+        return {
+            "added": added,
+            "demonstration_sha256": entry.demonstration.id,
+            "mean_reward": float(entry.quality),
+            "ratings": len(entry.ratings),
+        }
     if command.command == "replay-tools":
         transcript = ToolTranscript.from_dict(_read_tool_json(command.trace))
         verify_tool_episode(episode, transcript)
+        if store is not None:
+            if transcript.memory is None:
+                raise FormatError("recorded tool episode has no memory selection")
+            store.verify_selection(episode, transcript.memory)
         return {"verified": 1, **transcript.summary()}
 
+    selection = None
+    if store is not None:
+        defaults = RetrievalLimits()
+        selection = store.select(
+            episode,
+            RetrievalLimits(
+                defaults.top_k
+                if command.memory_top_k is None
+                else command.memory_top_k,
+                defaults.max_bytes
+                if command.memory_bytes is None
+                else command.memory_bytes,
+            ),
+        )
+    elif command.memory_top_k is not None or command.memory_bytes is not None:
+        raise FormatError("memory retrieval limits require --memory")
+    if command.command == "memory-search":
+        assert selection is not None
+        return selection.to_dict()
+
+    _protect_inputs(
+        command.trace,
+        command.episode,
+        *(path for path in (command.memory, command.fixture) if path is not None),
+    )
     transport: ModelTransport
     if command.fixture is not None:
-        _protect_inputs(command.trace, command.episode, command.fixture)
         if command.api_key_env is not None or command.timeout is not None:
             raise FormatError("HTTP token and timeout options require --base-url")
         transport = FixtureTransport.from_dict(_read_tool_json(command.fixture))
     else:
-        _protect_inputs(command.trace, command.episode)
         key = None
         if command.api_key_env is not None:
             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", command.api_key_env) is None:
@@ -389,7 +459,7 @@ def _tool_episode(command: argparse.Namespace) -> dict[str, object]:
         transport = ChatCompletionsTransport(
             command.base_url, api_key=key, timeout=timeout
         )
-    transcript = run_tool_episode(episode, transport)
+    transcript = run_tool_episode(episode, transport, memory=selection)
     write_traces(command.trace, (transcript,))
     return transcript.summary()
 
@@ -435,7 +505,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             "replay-neural",
         }:
             response = _neural(command)
-        elif command.command in {"tool-run", "replay-tools"}:
+        elif command.command in {
+            "tool-run",
+            "replay-tools",
+            "memory-learn",
+            "memory-search",
+        }:
             response = _tool_episode(command)
         elif command.command == "score-rollouts":
             episode_traces = (

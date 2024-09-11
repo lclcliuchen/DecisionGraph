@@ -1,13 +1,14 @@
 import io
 import json
 import tempfile
-import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
+
+import pytest
 
 from ldp import FormatError, ReplayMismatch
 from ldp.cli import main
@@ -61,8 +62,9 @@ class Probe:
         return response
 
 
-class ToolEpisodeTests(unittest.TestCase):
-    def setUp(self):
+class TestToolEpisode:
+    @pytest.fixture(autouse=True)
+    def setup(self):
         self.raw = json.loads(EPISODE.read_text())
         self.episode = ToolEpisode.from_dict(self.raw)
         self.fixture = json.loads(FIXTURE.read_text())
@@ -74,40 +76,39 @@ class ToolEpisodeTests(unittest.TestCase):
     def test_fixture_records_request_association_and_reproduces_two_tool_turns(self):
         transport = FixtureTransport.from_dict(self.fixture)
         recorded = run_tool_episode(self.episode, transport)
-        self.assertEqual(recorded.stop_reason, StopReason.COMPLETED)
-        self.assertEqual(recorded.summary()["final_text"], "The total is 72.")
-        self.assertEqual(recorded.summary()["model_turns"], 3)
-        self.assertEqual(recorded.summary()["tool_calls"], 2)
-        self.assertEqual(
-            [part.request_fingerprint for part in recorded.attempts],
-            [step["request_sha256"] for step in self.fixture["steps"]],
-        )
-        self.assertEqual(recorded.attempts[0].tool_results[0].value, 12)
-        self.assertEqual(recorded.attempts[1].tool_results[0].value, 72)
+        assert recorded.stop_reason == StopReason.COMPLETED
+        assert recorded.summary()["final_text"] == "The total is 72."
+        assert recorded.summary()["model_turns"] == 3
+        assert recorded.summary()["tool_calls"] == 2
+        assert [part.request_fingerprint for part in recorded.attempts] == [
+            step["request_sha256"] for step in self.fixture["steps"]
+        ]
+        assert recorded.attempts[0].tool_results[0].value == 12
+        assert recorded.attempts[1].tool_results[0].value == 72
         verify_tool_episode(self.episode, ToolTranscript.from_dict(recorded.to_dict()))
 
         transport = Probe(*(item["reply"] for item in self.fixture["steps"]))
         run_tool_episode(self.episode, transport)
         first, second, third = transport.requests
-        self.assertEqual(first["model"], "fixture-catalog")
-        self.assertIs(first["stream"], False)
-        self.assertEqual(first["n"], 1)
-        self.assertEqual(first["max_completion_tokens"], 1024)
-        self.assertNotIn("starter-kit", json.dumps(first["tools"]))
-        self.assertIs(first["tools"][0]["function"]["strict"], True)
-        self.assertIs(
-            first["tools"][0]["function"]["parameters"]["additionalProperties"], False
+        assert first["model"] == "fixture-catalog"
+        assert first["stream"] is False
+        assert first["n"] == 1
+        assert first["max_completion_tokens"] == 1024
+        assert "starter-kit" not in json.dumps(first["tools"])
+        assert first["tools"][0]["function"]["strict"] is True
+        assert (
+            first["tools"][0]["function"]["parameters"]["additionalProperties"] is False
         )
-        self.assertEqual(
-            [message["role"] for message in second["messages"]],
-            ["system", "user", "assistant", "tool"],
-        )
-        self.assertEqual(third["messages"][-1]["tool_call_id"], "call-total")
-        self.assertEqual(
-            json.loads(third["messages"][-1]["content"]), {"ok": True, "value": 72}
-        )
+        assert [message["role"] for message in second["messages"]] == [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+        ]
+        assert third["messages"][-1]["tool_call_id"] == "call-total"
+        assert json.loads(third["messages"][-1]["content"]) == {"ok": True, "value": 72}
 
-    def test_parse_rejects_unknown_operations_and_undeclared_roles(self):
+    def test_parse_rejects_unknown_operations_and_undeclared_roles(self, subtests):
         for transform, expected in (
             (
                 lambda raw: raw["tools"][0].update(operation="unknown"),
@@ -121,8 +122,8 @@ class ToolEpisodeTests(unittest.TestCase):
             document = deepcopy(self.raw)
             transform(document)
             with (
-                self.subTest(expected=expected),
-                self.assertRaisesRegex(FormatError, expected),
+                subtests.test(expected=expected),
+                pytest.raises(FormatError, match=expected),
             ):
                 ToolEpisode.from_dict(document)
 
@@ -132,9 +133,9 @@ class ToolEpisodeTests(unittest.TestCase):
             reply(call("multiply", '{"left":3,"right":2}')), reply(text="extra")
         )
         trace = run_tool_episode(episode, transport)
-        self.assertEqual(trace.stop_reason, StopReason.MODEL_TURNS)
-        self.assertEqual(len(transport.requests), 1)
-        self.assertEqual(trace.summary()["tool_calls"], 1)
+        assert trace.stop_reason == StopReason.MODEL_TURNS
+        assert len(transport.requests) == 1
+        assert trace.summary()["tool_calls"] == 1
         verify_tool_episode(episode, trace)
 
     def test_whole_batch_is_refused_if_call_budget_cannot_cover_it(self):
@@ -143,9 +144,9 @@ class ToolEpisodeTests(unittest.TestCase):
             reply(call("multiply", "{}", "first"), call("multiply", "{}", "second"))
         )
         trace = run_tool_episode(episode, transport)
-        self.assertEqual(trace.stop_reason, StopReason.TOOL_CALLS)
-        self.assertEqual(trace.summary()["tool_calls"], 0)
-        self.assertEqual(trace.attempts[0].tool_results, ())
+        assert trace.stop_reason == StopReason.TOOL_CALLS
+        assert trace.summary()["tool_calls"] == 0
+        assert trace.attempts[0].tool_results == ()
         verify_tool_episode(episode, trace)
 
     def test_batch_returns_all_results_in_call_order(self):
@@ -159,14 +160,13 @@ class ToolEpisodeTests(unittest.TestCase):
             reply(text="Both equal 12."),
         )
         trace = run_tool_episode(episode, tape)
-        self.assertEqual(trace.stop_reason, StopReason.COMPLETED)
+        assert trace.stop_reason == StopReason.COMPLETED
         pair = tape.requests[1]["messages"][-2:]
-        self.assertEqual(
-            [result["tool_call_id"] for result in pair], ["sum-first", "lookup-second"]
-        )
-        self.assertEqual(
-            [json.loads(result["content"])["value"] for result in pair], [12, 12]
-        )
+        assert [result["tool_call_id"] for result in pair] == [
+            "sum-first",
+            "lookup-second",
+        ]
+        assert [json.loads(result["content"])["value"] for result in pair] == [12, 12]
         verify_tool_episode(episode, trace)
 
     def test_tool_failure_ceiling_stops_before_later_calls_in_the_same_reply(self):
@@ -178,9 +178,9 @@ class ToolEpisodeTests(unittest.TestCase):
             )
         )
         trace = run_tool_episode(episode, transport)
-        self.assertEqual(trace.stop_reason, StopReason.TOOL_ERRORS)
-        self.assertEqual(trace.summary()["tool_calls"], 1)
-        self.assertEqual(trace.attempts[0].tool_results[0].error, "invalid_arguments")
+        assert trace.stop_reason == StopReason.TOOL_ERRORS
+        assert trace.summary()["tool_calls"] == 1
+        assert trace.attempts[0].tool_results[0].error == "invalid_arguments"
         verify_tool_episode(episode, trace)
 
     def test_invalid_arguments_and_unknown_tools_are_typed_errors_while_below_ceiling(
@@ -196,21 +196,18 @@ class ToolEpisodeTests(unittest.TestCase):
         episode = self.spec(tool_calls=5, tool_errors=6)
         tape = Probe(reply(*errors), reply(text="Unpriced."))
         record = run_tool_episode(episode, tape)
-        self.assertEqual(record.stop_reason, StopReason.COMPLETED)
-        self.assertEqual(record.summary()["tool_errors"], 5)
-        self.assertEqual(
-            [
-                json.loads(message["content"])["error"]
-                for message in tape.requests[-1]["messages"][-5:]
-            ],
-            [
-                "invalid_arguments",
-                "invalid_arguments",
-                "nonfinite_result",
-                "unknown_key",
-                "unknown_tool",
-            ],
-        )
+        assert record.stop_reason == StopReason.COMPLETED
+        assert record.summary()["tool_errors"] == 5
+        assert [
+            json.loads(message["content"])["error"]
+            for message in tape.requests[-1]["messages"][-5:]
+        ] == [
+            "invalid_arguments",
+            "invalid_arguments",
+            "nonfinite_result",
+            "unknown_key",
+            "unknown_tool",
+        ]
         verify_tool_episode(episode, record)
 
     def test_transport_retries_same_request_and_respects_cumulative_error_limit(self):
@@ -222,31 +219,35 @@ class ToolEpisodeTests(unittest.TestCase):
             reply(text="too late"),
         )
         trace = run_tool_episode(episode, transport)
-        self.assertEqual(trace.stop_reason, StopReason.MODEL_ERRORS)
-        self.assertEqual(trace.summary()["model_turns"], 3)
-        self.assertEqual(trace.summary()["model_errors"], 2)
-        self.assertEqual(
-            trace.attempts[0].request_fingerprint, trace.attempts[1].request_fingerprint
+        assert trace.stop_reason == StopReason.MODEL_ERRORS
+        assert trace.summary()["model_turns"] == 3
+        assert trace.summary()["model_errors"] == 2
+        assert (
+            trace.attempts[0].request_fingerprint
+            == trace.attempts[1].request_fingerprint
         )
-        self.assertNotEqual(
-            trace.attempts[1].request_fingerprint, trace.attempts[2].request_fingerprint
+        assert (
+            trace.attempts[1].request_fingerprint
+            != trace.attempts[2].request_fingerprint
         )
         verify_tool_episode(episode, trace)
 
-    def test_duplicate_call_ids_are_protocol_errors_with_no_tool_execution(self):
+    def test_duplicate_call_ids_are_protocol_errors_with_no_tool_execution(
+        self, subtests
+    ):
         duplicate = call("multiply", '{"left":2,"right":3}')
         for responses, executed in (
             ((reply(duplicate, duplicate),), 0),
             ((reply(duplicate), reply(duplicate)), 1),
         ):
-            with self.subTest(executed=executed):
+            with subtests.test(executed=executed):
                 trace = run_tool_episode(self.episode, Probe(*responses))
-                self.assertEqual(trace.stop_reason, StopReason.MODEL_ERRORS)
-                self.assertEqual(trace.summary()["tool_calls"], executed)
-                self.assertEqual(trace.attempts[-1].error, ModelErrorCode.INVALID_REPLY)
+                assert trace.stop_reason == StopReason.MODEL_ERRORS
+                assert trace.summary()["tool_calls"] == executed
+                assert trace.attempts[-1].error == ModelErrorCode.INVALID_REPLY
                 verify_tool_episode(self.episode, trace)
 
-    def test_terminal_responses_do_not_dispatch_partial_calls(self):
+    def test_terminal_responses_do_not_dispatch_partial_calls(self, subtests):
         for response, expected in (
             (reply({"partial": "call"}, finish="length"), StopReason.LENGTH),
             (
@@ -255,25 +256,27 @@ class ToolEpisodeTests(unittest.TestCase):
             ),
             (reply(refusal="I cannot respond."), StopReason.REFUSED),
         ):
-            with self.subTest(expected=expected):
+            with subtests.test(expected=expected):
                 record = run_tool_episode(self.episode, Probe(response))
-                self.assertEqual(record.stop_reason, expected)
-                self.assertEqual(record.summary()["tool_calls"], 0)
-                self.assertIsNone(record.summary()["final_text"])
+                assert record.stop_reason == expected
+                assert record.summary()["tool_calls"] == 0
+                assert record.summary()["final_text"] is None
                 verify_tool_episode(self.episode, record)
 
     def test_fixture_wrong_request_and_exhaustion_are_distinct(self):
         wrong = deepcopy(self.fixture)
         wrong["steps"][0]["request_sha256"] = "0" * 64
         actual = run_tool_episode(self.episode, FixtureTransport.from_dict(wrong))
-        self.assertEqual(actual.attempts[0].error, ModelErrorCode.FIXTURE_REQUEST)
-        self.assertEqual(actual.summary()["tool_calls"], 0)
+        assert actual.attempts[0].error == ModelErrorCode.FIXTURE_REQUEST
+        assert actual.summary()["tool_calls"] == 0
         fixture = {**self.fixture, "steps": self.fixture["steps"][:1]}
         actual = run_tool_episode(self.episode, FixtureTransport.from_dict(fixture))
-        self.assertEqual(actual.attempts[1].error, ModelErrorCode.FIXTURE_END)
+        assert actual.attempts[1].error == ModelErrorCode.FIXTURE_END
         verify_tool_episode(self.episode, actual)
 
-    def test_replay_rejects_altered_types_values_requests_and_terminal_status(self):
+    def test_replay_rejects_altered_types_values_requests_and_terminal_status(
+        self, subtests
+    ):
         episode = self.spec(model_turns=1)
         result = run_tool_episode(
             episode, Probe(reply(call("multiply", '{"left":1,"right":1}')))
@@ -282,24 +285,24 @@ class ToolEpisodeTests(unittest.TestCase):
         for changed_value in (True, 2):
             changed = deepcopy(doc)
             changed["attempts"][0]["tool_results"][0]["value"] = changed_value
-            with self.subTest(value=changed_value), self.assertRaises(ReplayMismatch):
+            with subtests.test(value=changed_value), pytest.raises(ReplayMismatch):
                 verify_tool_episode(episode, ToolTranscript.from_dict(changed))
         changed = deepcopy(doc)
         changed["attempts"][0]["request_sha256"] = "0" * 64
-        with self.assertRaisesRegex(ReplayMismatch, "request fingerprint"):
+        with pytest.raises(ReplayMismatch, match="request fingerprint"):
             verify_tool_episode(episode, ToolTranscript.from_dict(changed))
         changed = {**doc, "stop_reason": "completed"}
-        with self.assertRaisesRegex(ReplayMismatch, "stopping point"):
+        with pytest.raises(ReplayMismatch, match="stopping point"):
             verify_tool_episode(episode, ToolTranscript.from_dict(changed))
-        with self.assertRaisesRegex(ReplayMismatch, "identity"):
+        with pytest.raises(ReplayMismatch, match="identity"):
             verify_tool_episode(self.episode, result)
 
     def test_request_limit_stops_before_sending_any_bytes(self):
         transport = Probe()
         with patch("ldp.tooling.episode.MAX_REQUEST_BYTES", 1):
             trace = run_tool_episode(self.episode, transport)
-            self.assertEqual(trace.stop_reason, StopReason.REQUEST_LIMIT)
-            self.assertEqual(transport.requests, [])
+            assert trace.stop_reason == StopReason.REQUEST_LIMIT
+            assert transport.requests == []
             verify_tool_episode(self.episode, trace)
 
     def test_cli_writes_and_replays_transcript_and_protects_inputs(self):
@@ -316,14 +319,14 @@ class ToolEpisodeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "record.json"
             code, run, err = invoke("tool-run", EPISODE, path, "--fixture", FIXTURE)
-            self.assertEqual((code, err), (0, ""))
-            self.assertEqual(run["stop_reason"], "completed")
+            assert (code, err) == (0, "")
+            assert run["stop_reason"] == "completed"
             code, replay, err = invoke("replay-tools", EPISODE, path)
-            self.assertEqual((code, err), (0, ""))
-            self.assertEqual(replay, {"verified": 1, **run})
+            assert (code, err) == (0, "")
+            assert replay == {"verified": 1, **run}
             code, _, err = invoke("tool-run", EPISODE, FIXTURE, "--fixture", FIXTURE)
-            self.assertEqual(code, 1)
-            self.assertIn("overwrite input", err)
+            assert code == 1
+            assert "overwrite input" in err
             code, _, err = invoke(
                 "tool-run",
                 EPISODE,
@@ -333,8 +336,8 @@ class ToolEpisodeTests(unittest.TestCase):
                 "--api-key-env",
                 "TOKEN",
             )
-            self.assertEqual(code, 1)
-            self.assertIn("require --base-url", err)
+            assert code == 1
+            assert "require --base-url" in err
 
 
 def envelope(response):
@@ -383,8 +386,9 @@ def server_with(*responses):
             thread.join()
 
 
-class ChatCompletionsTests(unittest.TestCase):
-    def setUp(self):
+class TestChatCompletions:
+    @pytest.fixture(autouse=True)
+    def setup(self):
         self.episode = ToolEpisode.from_dict(json.loads(EPISODE.read_text()))
 
     def test_loopback_transport_sends_associated_tool_message_and_excludes_bearer_from_trace(
@@ -399,18 +403,15 @@ class ChatCompletionsTests(unittest.TestCase):
                 base, api_key="dummy-loopback-test", timeout=2
             )
             record = run_tool_episode(self.episode, transport)
-        self.assertEqual(record.stop_reason, StopReason.COMPLETED)
-        self.assertEqual(record.summary()["final_text"], "It equals 12.")
-        self.assertEqual(
-            [(path, auth) for path, auth, _ in observed],
-            [("/v1/chat/completions", "Bearer dummy-loopback-test")] * 2,
-        )
+        assert record.stop_reason == StopReason.COMPLETED
+        assert record.summary()["final_text"] == "It equals 12."
+        assert [(path, auth) for path, auth, _ in observed] == [
+            ("/v1/chat/completions", "Bearer dummy-loopback-test")
+        ] * 2
         outgoing = observed[-1][-1]["messages"]
-        self.assertEqual(
-            outgoing[-1]["tool_call_id"], outgoing[-2]["tool_calls"][0]["id"]
-        )
-        self.assertEqual(json.loads(outgoing[-1]["content"]), {"ok": True, "value": 12})
-        self.assertNotIn("dummy-loopback-test", json.dumps(record.to_dict()))
+        assert outgoing[-1]["tool_call_id"] == outgoing[-2]["tool_calls"][0]["id"]
+        assert json.loads(outgoing[-1]["content"]) == {"ok": True, "value": 12}
+        assert "dummy-loopback-test" not in json.dumps(record.to_dict())
         verify_tool_episode(self.episode, record)
 
     def test_redirect_does_not_follow_location_with_credentials(self):
@@ -421,9 +422,9 @@ class ChatCompletionsTests(unittest.TestCase):
                     base, api_key="dummy-redirect-test", timeout=2
                 ),
             )
-        self.assertEqual(record.attempts[0].error, ModelErrorCode.REDIRECT)
-        self.assertEqual(len(observed), 1)
-        self.assertEqual(observed[0][0], "/v1/chat/completions")
+        assert record.attempts[0].error == ModelErrorCode.REDIRECT
+        assert len(observed) == 1
+        assert observed[0][0] == "/v1/chat/completions"
 
     def test_cli_reads_only_selected_test_credential_and_saves_wire_response(self):
         with (
@@ -450,16 +451,16 @@ class ChatCompletionsTests(unittest.TestCase):
                 "--timeout",
                 "2",
             ])
-            self.assertEqual(status, 0)
-            self.assertEqual(json.loads(output.getvalue())["stop_reason"], "completed")
+            assert status == 0
+            assert json.loads(output.getvalue())["stop_reason"] == "completed"
             saved = trace_file.read_text()
-            self.assertNotIn("fixture-key", saved)
+            assert "fixture-key" not in saved
             verify_tool_episode(
                 self.episode, ToolTranscript.from_dict(json.loads(saved))
             )
-        self.assertEqual(observed[0][1], "Bearer fixture-key")
+        assert observed[0][1] == "Bearer fixture-key"
 
-    def test_rejects_unexpected_json_and_oversize_declared_responses(self):
+    def test_rejects_unexpected_json_and_oversize_declared_responses(self, subtests):
         for status, body, headers, expected in (
             (200, b'{"choices":[]}', {}, ModelErrorCode.INVALID_REPLY),
             (200, b"{}", {"Content-Type": "text/plain"}, ModelErrorCode.INVALID_REPLY),
@@ -472,18 +473,16 @@ class ChatCompletionsTests(unittest.TestCase):
             (401, b"diagnostics remain private", {}, ModelErrorCode.HTTP),
         ):
             with (
-                self.subTest(expected=expected),
+                subtests.test(expected=expected),
                 server_with((status, body, headers)) as (base, _),
             ):
                 record = run_tool_episode(
                     self.episode, ChatCompletionsTransport(base, timeout=2)
                 )
-                self.assertEqual(record.attempts[0].error, expected)
-                self.assertNotIn(
-                    "diagnostics remain private", json.dumps(record.to_dict())
-                )
+                assert record.attempts[0].error == expected
+                assert "diagnostics remain private" not in json.dumps(record.to_dict())
 
-    def test_rejects_ambient_or_ambiguous_auth_and_plain_non_loopback(self):
+    def test_rejects_ambient_or_ambiguous_auth_and_plain_non_loopback(self, subtests):
         for url in (
             "http://example.com/v1",
             "http://localhost/v1",
@@ -493,9 +492,9 @@ class ChatCompletionsTests(unittest.TestCase):
             "https://example.com/v1#fragment",
             "https://example.com/v1/chat/completions",
         ):
-            with self.subTest(url=url), self.assertRaises(FormatError):
+            with subtests.test(url=url), pytest.raises(FormatError):
                 ChatCompletionsTransport(url)
-        with self.assertRaises(FormatError):
+        with pytest.raises(FormatError):
             ChatCompletionsTransport("http://127.0.0.1/v1", api_key="invalid token\n")
         with patch.dict("os.environ", {"OPENAI_API_KEY": "unused-dummy-token"}):
             with server_with((200, envelope(reply(text="No bearer needed.")), {})) as (
@@ -505,9 +504,5 @@ class ChatCompletionsTests(unittest.TestCase):
                 record = run_tool_episode(
                     self.episode, ChatCompletionsTransport(base, timeout=2)
                 )
-        self.assertEqual(record.stop_reason, StopReason.COMPLETED)
-        self.assertIsNone(observed[0][1])
-
-
-if __name__ == "__main__":
-    unittest.main()
+        assert record.stop_reason == StopReason.COMPLETED
+        assert observed[0][1] is None

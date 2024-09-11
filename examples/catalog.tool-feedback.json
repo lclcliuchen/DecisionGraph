@@ -1,0 +1,6 @@
+{
+  "schema": "ldp.tool-feedback.v2",
+  "id": "catalog-reference",
+  "reward": 1,
+  "expected_final": "The total is 72."
+}

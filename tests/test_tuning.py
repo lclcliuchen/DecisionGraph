@@ -2,10 +2,11 @@ import hashlib
 import io
 import json
 import tempfile
-import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from ldp import (
     Case,
@@ -29,8 +30,9 @@ def sweep(literals):
     return {"schema": "ldp.sweep.v2", "literals": literals}
 
 
-class TuningTests(unittest.TestCase):
-    def setUp(self):
+class TestTuning:
+    @pytest.fixture(autouse=True)
+    def setup(self):
         self.graph = json.loads(GRAPH.read_text())
         self.cases = [case for _, case in read_records(CASES, Case.from_dict)]
 
@@ -40,36 +42,32 @@ class TuningTests(unittest.TestCase):
             self.graph, iter(self.cases), json.loads(SWEEP.read_text())
         )
 
-        self.assertEqual(
-            result.baseline.graph_fingerprint, expected_baseline.fingerprint
-        )
-        self.assertEqual(result.baseline.score.matched_cases, 2)
-        self.assertEqual(result.best.score.matched_cases, 3)
-        self.assertEqual(result.best.parameters, {"zero": 2})
-        self.assertEqual(len(result.candidates), 4)
-        self.assertEqual(DecisionGraph.from_dict(self.graph), expected_baseline)
+        assert result.baseline.graph_fingerprint == expected_baseline.fingerprint
+        assert result.baseline.score.matched_cases == 2
+        assert result.best.score.matched_cases == 3
+        assert result.best.parameters == {"zero": 2}
+        assert len(result.candidates) == 4
+        assert DecisionGraph.from_dict(self.graph) == expected_baseline
 
         chosen = DecisionGraph.from_dict(result.graph)
-        self.assertEqual(chosen.fingerprint, result.best.graph_fingerprint)
-        self.assertEqual(
-            run_case(chosen, self.cases[0]).evaluation.outputs["decision"], "hold"
-        )
+        assert chosen.fingerprint == result.best.graph_fingerprint
+        assert run_case(chosen, self.cases[0]).evaluation.outputs["decision"] == "hold"
         self.graph["outputs"].clear()
-        self.assertEqual(DecisionGraph.from_dict(result.graph), chosen)
+        assert DecisionGraph.from_dict(result.graph) == chosen
 
     def test_deterministic_ties_keep_baseline_then_first_best_alternative(self):
         tied = tune_literals(self.graph, self.cases, sweep({"zero": [-1, 1]}))
-        self.assertIs(tied.best, tied.baseline)
+        assert tied.best is tied.baseline
 
         candidates = sweep({"zero": [2.75, 1.75, 2]})
         result = tune_literals(self.graph, [self.cases[0]], candidates)
-        self.assertEqual(result.best.parameters, {"zero": 2.75})
-        self.assertEqual(
-            result.to_dict(),
-            tune_literals(self.graph, [self.cases[0]], candidates).to_dict(),
+        assert result.best.parameters == {"zero": 2.75}
+        assert (
+            result.to_dict()
+            == tune_literals(self.graph, [self.cases[0]], candidates).to_dict()
         )
 
-    def test_rejects_invalid_grids_and_values(self):
+    def test_rejects_invalid_grids_and_values(self, subtests):
         invalid = [
             ({"fits": [0]}, "must be a graph literal"),
             ({"zero": [True]}, "requires number values"),
@@ -79,8 +77,8 @@ class TuningTests(unittest.TestCase):
         ]
         for literals, detail in invalid:
             with (
-                self.subTest(detail=detail),
-                self.assertRaisesRegex(FormatError, detail),
+                subtests.test(detail=detail),
+                pytest.raises(FormatError, match=detail),
             ):
                 tune_literals(self.graph, self.cases, sweep(literals))
 
@@ -89,9 +87,9 @@ class TuningTests(unittest.TestCase):
             "id": "unlabeled",
             "inputs": dict(self.cases[0].inputs),
         })
-        with self.assertRaisesRegex(FormatError, "labeled"):
+        with pytest.raises(FormatError, match="labeled"):
             tune_literals(self.graph, [unlabeled], sweep({"zero": [0, 2]}))
-        with self.assertRaisesRegex(FormatError, "duplicate case IDs"):
+        with pytest.raises(FormatError, match="duplicate case IDs"):
             tune_literals(self.graph, [self.cases[0]] * 2, sweep({"zero": [0, 2]}))
 
     def test_invalid_alternative_is_reported_and_other_candidates_are_scored(self):
@@ -111,25 +109,25 @@ class TuningTests(unittest.TestCase):
         })
         result = tune_literals(graph, [case], sweep({"factor": [0, 2]}))
         invalid = result.candidates[0]
-        self.assertIsNone(invalid.score)
-        self.assertIn("case 'ratio': node 'q' failed", invalid.error)
-        self.assertEqual(result.best.parameters, {"factor": 2})
-        self.assertEqual(result.best.score.case_accuracy, 1)
+        assert invalid.score is None
+        assert "case 'ratio': node 'q' failed" in invalid.error
+        assert result.best.parameters == {"factor": 2}
+        assert result.best.score.case_accuracy == 1
 
         graph["nodes"][1]["value"] = 0
-        with self.assertRaisesRegex(EvaluationError, "baseline: case 'ratio'"):
+        with pytest.raises(EvaluationError, match="baseline: case 'ratio'"):
             tune_literals(graph, [case], sweep({"factor": [2]}))
 
     def test_cli_emits_one_json_document_and_reports_invalid_sweep(self):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(main(["tune", str(GRAPH), str(CASES), str(SWEEP)]), 0)
+            assert main(["tune", str(GRAPH), str(CASES), str(SWEEP)]) == 0
         report = json.loads(out.getvalue())
-        self.assertEqual(report["schema"], "ldp.sweep-report.v2")
-        self.assertNotIn("holdout", report)
-        self.assertEqual(report["best"]["parameters"], {"zero": 2})
-        self.assertEqual(report["best"]["score"]["matched_cases"], 3)
-        self.assertEqual(err.getvalue(), "")
+        assert report["schema"] == "ldp.sweep-report.v2"
+        assert "holdout" not in report
+        assert report["best"]["parameters"] == {"zero": 2}
+        assert report["best"]["score"]["matched_cases"] == 3
+        assert not err.getvalue()
 
         with tempfile.TemporaryDirectory() as directory:
             invalid = Path(directory) / "sweep.json"
@@ -138,11 +136,9 @@ class TuningTests(unittest.TestCase):
             )
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
-                self.assertEqual(
-                    main(["tune", str(GRAPH), str(CASES), str(invalid)]), 1
-                )
-            self.assertIn(f"{invalid}: duplicate JSON field 'zero'", err.getvalue())
-            self.assertEqual(out.getvalue(), "")
+                assert main(["tune", str(GRAPH), str(CASES), str(invalid)]) == 1
+            assert f"{invalid}: duplicate JSON field 'zero'" in err.getvalue()
+            assert not out.getvalue()
 
     def test_holdout_scores_both_frozen_graphs_without_changing_selection(self):
         values = json.loads(SWEEP.read_text())
@@ -150,14 +146,15 @@ class TuningTests(unittest.TestCase):
         development_only = tune_literals(self.graph, self.cases, values)
         result = tune_literals(self.graph, self.cases, values, holdout=held_cases)
 
-        self.assertEqual(result.best, development_only.best)
-        self.assertEqual(result.candidates, development_only.candidates)
-        self.assertEqual(result.graph, development_only.graph)
-        self.assertEqual(
-            result.holdout.baseline.graph_fingerprint, result.baseline.graph_fingerprint
+        assert result.best == development_only.best
+        assert result.candidates == development_only.candidates
+        assert result.graph == development_only.graph
+        assert (
+            result.holdout.baseline.graph_fingerprint
+            == result.baseline.graph_fingerprint
         )
-        self.assertEqual(
-            result.holdout.selected.graph_fingerprint, result.best.graph_fingerprint
+        assert (
+            result.holdout.selected.graph_fingerprint == result.best.graph_fingerprint
         )
 
         def reference(reserve):
@@ -173,10 +170,10 @@ class TuningTests(unittest.TestCase):
                 for case in held_cases
             )
 
-        self.assertEqual(reference(0), 3)
-        self.assertEqual(reference(2), 2)
-        self.assertEqual(result.holdout.baseline.score.matched_cases, reference(0))
-        self.assertEqual(result.holdout.selected.score.matched_cases, reference(2))
+        assert reference(0) == 3
+        assert reference(2) == 2
+        assert result.holdout.baseline.score.matched_cases == reference(0)
+        assert result.holdout.selected.score.matched_cases == reference(2)
 
         def expected_digest(cases):
             rows = (
@@ -193,17 +190,13 @@ class TuningTests(unittest.TestCase):
             )
             return hashlib.sha256(("\n".join(rows) + "\n").encode("ascii")).hexdigest()
 
-        self.assertEqual(result.holdout.development_sha256, expected_digest(self.cases))
-        self.assertEqual(result.holdout.holdout_sha256, expected_digest(held_cases))
+        assert result.holdout.development_sha256 == expected_digest(self.cases)
+        assert result.holdout.holdout_sha256 == expected_digest(held_cases)
         reversed_result = tune_literals(
             self.graph, self.cases, values, holdout=reversed(held_cases)
         )
-        self.assertEqual(
-            reversed_result.holdout.selected.score, result.holdout.selected.score
-        )
-        self.assertNotEqual(
-            reversed_result.holdout.holdout_sha256, result.holdout.holdout_sha256
-        )
+        assert reversed_result.holdout.selected.score == result.holdout.selected.score
+        assert reversed_result.holdout.holdout_sha256 != result.holdout.holdout_sha256
 
     def test_holdout_is_consumed_after_selection_and_only_scores_two_graphs(self):
         held_case = next(case for _, case in read_records(HOLDOUT, Case.from_dict))
@@ -214,38 +207,35 @@ class TuningTests(unittest.TestCase):
             return run_case(graph, case)
 
         def holdout():
-            self.assertEqual(len(calls), 5 * len(self.cases))
-            self.assertTrue(all(case_id != held_case.id for _, case_id in calls))
+            assert len(calls) == 5 * len(self.cases)
+            assert all(case_id != held_case.id for _, case_id in calls)
             yield held_case
 
         with patch("ldp.tuning.run_case", side_effect=track):
             result = tune_literals(
                 self.graph, self.cases, json.loads(SWEEP.read_text()), holdout=holdout()
             )
-        self.assertEqual(
-            calls[-2:],
-            [
-                (result.baseline.graph_fingerprint, held_case.id),
-                (result.best.graph_fingerprint, held_case.id),
-            ],
-        )
-        self.assertEqual(len(calls), 5 * len(self.cases) + 2)
+        assert calls[-2:] == [
+            (result.baseline.graph_fingerprint, held_case.id),
+            (result.best.graph_fingerprint, held_case.id),
+        ]
+        assert len(calls) == 5 * len(self.cases) + 2
 
     def test_holdout_rejects_overlap_duplicates_and_unlabeled_data(self):
         values = json.loads(SWEEP.read_text())
         held_case = next(case for _, case in read_records(HOLDOUT, Case.from_dict))
-        with self.assertRaisesRegex(FormatError, "overlap on case ID 'below-reserve'"):
+        with pytest.raises(FormatError, match="overlap on case ID 'below-reserve'"):
             tune_literals(self.graph, self.cases, values, holdout=[self.cases[0]])
-        with self.assertRaisesRegex(
-            FormatError, "holdout dataset contains duplicate case IDs"
+        with pytest.raises(
+            FormatError, match="holdout dataset contains duplicate case IDs"
         ):
             tune_literals(self.graph, self.cases, values, holdout=[held_case] * 2)
         unlabeled = Case.from_dict({
             "id": "unlabeled",
             "inputs": dict(held_case.inputs),
         })
-        with self.assertRaisesRegex(
-            FormatError, "holdout requires at least one labeled case"
+        with pytest.raises(
+            FormatError, match="holdout requires at least one labeled case"
         ):
             tune_literals(self.graph, self.cases, values, holdout=[unlabeled])
 
@@ -274,23 +264,23 @@ class TuningTests(unittest.TestCase):
         result = tune_literals(
             graph, [development], sweep({"factor": [2]}), holdout=[held]
         )
-        self.assertEqual(result.best.parameters, {"factor": 2})
-        self.assertEqual(result.holdout.baseline.score.matched_cases, 1)
-        self.assertIsNone(result.holdout.selected.score)
-        self.assertIn("case 'test': node 'q' failed", result.holdout.selected.error)
+        assert result.best.parameters == {"factor": 2}
+        assert result.holdout.baseline.score.matched_cases == 1
+        assert result.holdout.selected.score is None
+        assert "case 'test': node 'q' failed" in result.holdout.selected.error
 
     def test_holdout_cli_includes_scores_and_rejects_the_development_file(self):
         arguments = ["tune", str(GRAPH), str(CASES), str(SWEEP), "--holdout"]
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(main([*arguments, str(HOLDOUT)]), 0)
+            assert main([*arguments, str(HOLDOUT)]) == 0
         report = json.loads(out.getvalue())
-        self.assertEqual(report["holdout"]["baseline"]["score"]["matched_cases"], 3)
-        self.assertEqual(report["holdout"]["selected"]["score"]["matched_cases"], 2)
-        self.assertEqual(err.getvalue(), "")
+        assert report["holdout"]["baseline"]["score"]["matched_cases"] == 3
+        assert report["holdout"]["selected"]["score"]["matched_cases"] == 2
+        assert not err.getvalue()
 
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(main([*arguments, str(CASES)]), 1)
-        self.assertIn("overlap on case ID", err.getvalue())
-        self.assertEqual(out.getvalue(), "")
+            assert main([*arguments, str(CASES)]) == 1
+        assert "overlap on case ID" in err.getvalue()
+        assert not out.getvalue()

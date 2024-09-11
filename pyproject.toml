@@ -14,6 +14,7 @@ dependencies = []
 
 [project.optional-dependencies]
 neural = ["torch>=2.6"]
+test = ["pytest>=9"]
 
 [project.scripts]
 ldp = "ldp.cli:main"
@@ -23,3 +24,8 @@ where = ["python"]
 
 [tool.setuptools.package-data]
 ldp = ["py.typed"]
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+pythonpath = ["python"]
+testpaths = ["tests"]

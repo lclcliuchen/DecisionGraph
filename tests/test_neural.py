@@ -2,10 +2,11 @@ import hashlib
 import io
 import json
 import tempfile
-import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
+
+import pytest
 
 from ldp import (
     EvaluationError,
@@ -64,18 +65,18 @@ def resign(document):
     document["sha256"] = hashlib.sha256(encode(payload).encode("ascii")).hexdigest()
 
 
-@unittest.skipIf(torch is None, "optional PyTorch backend is not installed")
-class NeuralPolicyTests(unittest.TestCase):
+@pytest.mark.skipif(torch is None, reason="optional PyTorch backend is not installed")
+class TestNeuralPolicy:
+    @pytest.fixture(scope="class", autouse=True)
     @classmethod
-    def setUpClass(cls):
-        cls.threads = torch.get_num_threads()
+    def single_torch_thread(cls):
+        previous_threads = torch.get_num_threads()
         torch.set_num_threads(1)
+        yield
+        torch.set_num_threads(previous_threads)
 
-    @classmethod
-    def tearDownClass(cls):
-        torch.set_num_threads(cls.threads)
-
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def setup(self):
         self.configuration = json.loads(CONFIG.read_text())
         self.spec = TrainerSpec.from_dict(self.configuration)
         self.raw_environments = [
@@ -154,7 +155,7 @@ class NeuralPolicyTests(unittest.TestCase):
                 torch.testing.assert_close(
                     actual_gradient, reference_gradient, atol=1e-14, rtol=1e-13
                 )
-        self.assertEqual(actor(batch.features).shape, (6, 2))
+        assert actor(batch.features).shape == (6, 2)
 
     def test_neural_optimizer_matches_pytorch_adam_and_uses_private_initialization_rng(
         self,
@@ -162,7 +163,7 @@ class NeuralPolicyTests(unittest.TestCase):
         state = torch.random.get_rng_state().clone()
         trainer = PolicyTrainer(self.spec, self.environments)
         reference = NeuralActor(self.spec.actor, seed=self.spec.seed)
-        self.assertTrue(torch.equal(state, torch.random.get_rng_state()))
+        assert torch.equal(state, torch.random.get_rng_state())
         batch = EnvironmentBatch.compile(reference.spec, self.environments)
         optimizer = torch.optim.Adam(
             reference.parameters(),
@@ -174,7 +175,7 @@ class NeuralPolicyTests(unittest.TestCase):
         expected.backward()
         torch.nn.utils.clip_grad_norm_(reference.parameters(), self.spec.gradient_clip)
         optimizer.step()
-        self.assertAlmostEqual(trainer.step(), expected.item())
+        assert round(abs(trainer.step() - expected.item()), 7) == 0
         for applied, baseline in zip(
             trainer.actor.parameters(), reference.parameters(), strict=True
         ):
@@ -212,20 +213,20 @@ class NeuralPolicyTests(unittest.TestCase):
             snapshot.save(checkpoint)
             first.fit(1)
             loaded = NeuralCheckpoint.load(checkpoint)
-            self.assertEqual(loaded.to_dict(), snapshot.to_dict())
-            self.assertEqual(loaded.completed_steps, 23)
+            assert loaded.to_dict() == snapshot.to_dict()
+            assert loaded.completed_steps == 23
             resumed = PolicyTrainer(
                 spec, list(reversed(environments)), checkpoint=loaded
             )
             remaining = resumed.fit(137)
-            self.assertEqual(remaining, complete[23:])
-            self.assertEqual(
-                resumed.checkpoint().to_dict(), uninterrupted.checkpoint().to_dict()
+            assert remaining == complete[23:]
+            assert (
+                resumed.checkpoint().to_dict() == uninterrupted.checkpoint().to_dict()
             )
             result = evaluate_actor(resumed.checkpoint().actor(), environments)
-            self.assertGreater(result.mean_return, 0.98)
-            self.assertLess(before.mean_return, 0.53)
-            self.assertTrue(all(value > 0.96 for value in result.returns))
+            assert result.mean_return > 0.98
+            assert before.mean_return < 0.53
+            assert all(value > 0.96 for value in result.returns)
 
     def test_checkpoint_rejects_tampering_shapes_and_different_training_data(self):
         trainer = PolicyTrainer(self.spec, self.environments)
@@ -233,23 +234,23 @@ class NeuralPolicyTests(unittest.TestCase):
         checkpoint = trainer.checkpoint()
         document = checkpoint.to_dict()
         bad_hash = {**document, "completed_steps": 2}
-        with self.assertRaisesRegex(FormatError, "SHA-256"):
+        with pytest.raises(FormatError, match="SHA-256"):
             NeuralCheckpoint.from_dict(bad_hash)
         wrong_shape = deepcopy(document)
         data = wrong_shape["weights"]["weights.0"]
         data["shape"] = [data["shape"][0], True]
         resign(wrong_shape)
-        with self.assertRaisesRegex(FormatError, "weight.*shape"):
+        with pytest.raises(FormatError, match=r"weight.*shape"):
             NeuralCheckpoint.from_dict(wrong_shape)
         bad_moment = deepcopy(document)
         bad_moment["adam_second"]["weights.0"]["values"][0] = -1.0
         resign(bad_moment)
-        with self.assertRaisesRegex(FormatError, "nonnegative"):
+        with pytest.raises(FormatError, match="nonnegative"):
             NeuralCheckpoint.from_dict(bad_moment)
-        with self.assertRaisesRegex(FormatError, "training environments differ"):
+        with pytest.raises(FormatError, match="training environments differ"):
             PolicyTrainer(self.spec, self.environments[:1], checkpoint=checkpoint)
         other = TrainerSpec.from_dict({**self.configuration, "learning_rate": 0.01})
-        with self.assertRaisesRegex(FormatError, "trainer configuration differs"):
+        with pytest.raises(FormatError, match="trainer configuration differs"):
             PolicyTrainer(other, self.environments, checkpoint=checkpoint)
 
     def test_neural_snapshot_reuses_policy_episode_replay(self):
@@ -261,11 +262,11 @@ class NeuralPolicyTests(unittest.TestCase):
         reloaded = NeuralCheckpoint.from_dict(trainer.checkpoint().to_dict())
         reloaded.actor().bind(self.environments[1]).verify(record)
         trainer.step()
-        with self.assertRaisesRegex(ReplayMismatch, "graph fingerprint"):
+        with pytest.raises(ReplayMismatch, match="graph fingerprint"):
             actor.bind(self.environments[1]).verify(record)
         # A bound distribution retains the original probabilities and identity.
         distribution.verify(record)
-        with self.assertRaisesRegex(ReplayMismatch, "environment fingerprint"):
+        with pytest.raises(ReplayMismatch, match="environment fingerprint"):
             reloaded.actor().bind(self.environments[0]).verify(record)
 
     def test_finite_features_logits_and_clipping_at_large_scales(self):
@@ -279,10 +280,13 @@ class NeuralPolicyTests(unittest.TestCase):
             "actions": ["zero", "one"],
             "hidden": [4],
         })
-        self.assertEqual(
-            spec.encode({"value": 1e308, "open": True, "mode": "warm"}), (2, 1, 0, 1)
+        assert spec.encode({"value": 1e308, "open": True, "mode": "warm"}) == (
+            2,
+            1,
+            0,
+            1,
         )
-        with self.assertRaisesRegex(FormatError, "unknown label"):
+        with pytest.raises(FormatError, match="unknown label"):
             spec.encode({"value": 1, "open": True, "mode": "hot"})
         environment = choice(
             {"value": 1, "open": True, "mode": "warm"}, "one", reward=1e300
@@ -292,22 +296,22 @@ class NeuralPolicyTests(unittest.TestCase):
             [[-1.7e308, 1.7e308]], dtype=torch.float64, requires_grad=True
         )
         returns = batch.returns_from_logits(logits)
-        self.assertEqual(returns.item(), 1e300)
+        assert returns.item() == 1e300
         returns.sum().backward()
-        self.assertTrue(torch.isfinite(logits.grad).all().item())
+        assert torch.isfinite(logits.grad).all().item()
         trainer = PolicyTrainer(
             TrainerSpec.from_dict({**self.configuration, "actor": spec.to_dict()}),
             [environment],
         )
-        self.assertTrue(0 < trainer.step() < 1e300)
+        assert 0 < trainer.step() < 1e300
         checkpoint = trainer.checkpoint().to_dict()
         updated_seconds = [
             value
             for record in checkpoint["adam_second"].values()
             for value in record["values"]
         ]
-        self.assertGreater(max(updated_seconds), 0)
-        self.assertLessEqual(sum(updated_seconds), 0.001000000000001)
+        assert max(updated_seconds) > 0
+        assert sum(updated_seconds) <= 0.001000000000001
         risky = TrainerSpec.from_dict({
             **self.configuration,
             "actor": spec.to_dict(),
@@ -315,9 +319,9 @@ class NeuralPolicyTests(unittest.TestCase):
         })
         attempted = PolicyTrainer(risky, [environment])
         original = attempted.checkpoint().to_dict()
-        with self.assertRaisesRegex(EvaluationError, "Adam update.*not finite"):
+        with pytest.raises(EvaluationError, match=r"Adam update.*not finite"):
             attempted.step()
-        self.assertEqual(attempted.checkpoint().to_dict(), original)
+        assert attempted.checkpoint().to_dict() == original
 
     def test_cli_train_resume_evaluate_sample_replay_and_protect_input(self):
         def invoke(*arguments):
@@ -344,8 +348,8 @@ class NeuralPolicyTests(unittest.TestCase):
                 "--checkpoint-every",
                 8,
             )
-            self.assertEqual((status, error), (0, ""))
-            self.assertEqual(first["completed_steps"], 20)
+            assert (status, error) == (0, "")
+            assert first["completed_steps"] == 20
             status, second, error = invoke(
                 "neural-train",
                 CONFIG,
@@ -357,30 +361,26 @@ class NeuralPolicyTests(unittest.TestCase):
                 "--resume",
                 checkpoint,
             )
-            self.assertEqual((status, error), (0, ""))
-            self.assertEqual(second["baseline"], first["final"])
-            self.assertGreater(second["final"]["mean_return"], 1.16)
-            self.assertEqual(second["completed_steps"], 80)
+            assert (status, error) == (0, "")
+            assert second["baseline"] == first["final"]
+            assert second["final"]["mean_return"] > 1.16
+            assert second["completed_steps"] == 80
             status, deployed, error = invoke(
                 "neural-evaluate", checkpoint, SERVICE, UNCERTAIN
             )
-            self.assertEqual((status, error), (0, ""))
-            self.assertEqual(deployed["mean_return"], second["final"]["mean_return"])
-            self.assertEqual(
-                invoke("neural-sample", checkpoint, UNCERTAIN, trace, "--count", 12),
-                (0, {"written": 12}, ""),
-            )
-            self.assertEqual(
-                invoke("replay-neural", checkpoint, UNCERTAIN, trace),
-                (0, {"verified": 12}, ""),
+            assert (status, error) == (0, "")
+            assert deployed["mean_return"] == second["final"]["mean_return"]
+            assert invoke(
+                "neural-sample", checkpoint, UNCERTAIN, trace, "--count", 12
+            ) == (0, {"written": 12}, "")
+            assert invoke("replay-neural", checkpoint, UNCERTAIN, trace) == (
+                0,
+                {"verified": 12},
+                "",
             )
             status, _, error = invoke(
                 "neural-sample", checkpoint, UNCERTAIN, checkpoint
             )
-            self.assertEqual(status, 1)
-            self.assertIn("overwrite input", error)
-            self.assertEqual(NeuralCheckpoint.load(checkpoint).completed_steps, 80)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assert status == 1
+            assert "overwrite input" in error
+            assert NeuralCheckpoint.load(checkpoint).completed_steps == 80
