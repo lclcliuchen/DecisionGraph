@@ -7,6 +7,7 @@ import operator
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from itertools import starmap
 from pathlib import Path
 from types import MappingProxyType
 
@@ -147,6 +148,27 @@ def _topological_order(nodes: Mapping[str, _Node]) -> tuple[_Node, ...]:
     return tuple(ordered)
 
 
+def _infer_node_kinds(
+    ordered: tuple[_Node, ...],
+) -> tuple[dict[str, Kind], dict[str, Kind]]:
+    inputs: dict[str, Kind] = {}
+    kinds: dict[str, Kind] = {}
+    for node in ordered:
+        if node.input_name is not None:
+            assert node.input_kind is not None
+            if node.input_name in inputs:
+                raise FormatError(f"duplicate input name {node.input_name!r}")
+            kinds[node.name] = inputs[node.input_name] = node.input_kind
+        elif node.literal is not None:
+            kinds[node.name] = kind_of(node.literal)
+        else:
+            kinds[node.name] = _RULES[node.operation].result_kind(
+                tuple(kinds[dep] for dep in node.dependencies),
+                f"node {node.name!r}",
+            )
+    return inputs, kinds
+
+
 @dataclass(frozen=True, slots=True)
 class DecisionGraph:
     """A compiled graph whose nodes have fixed scalar input and output types."""
@@ -175,21 +197,7 @@ class DecisionGraph:
             nodes[node.name] = node
         ordered = _topological_order(nodes)
 
-        inputs: dict[str, Kind] = {}
-        kinds: dict[str, Kind] = {}
-        for node in ordered:
-            if node.input_name is not None:
-                assert node.input_kind is not None
-                if node.input_name in inputs:
-                    raise FormatError(f"duplicate input name {node.input_name!r}")
-                kinds[node.name] = inputs[node.input_name] = node.input_kind
-            elif node.literal is not None:
-                kinds[node.name] = kind_of(node.literal)
-            else:
-                kinds[node.name] = _RULES[node.operation].result_kind(
-                    tuple(kinds[dep] for dep in node.dependencies),
-                    f"node {node.name!r}",
-                )
+        inputs, kinds = _infer_node_kinds(ordered)
 
         outputs: dict[str, str] = {}
         for alias, target in spec["outputs"].items():
@@ -256,5 +264,5 @@ class DecisionGraph:
             MappingProxyType({
                 alias: values[target] for alias, target in self._outputs.items()
             }),
-            tuple(Step(name, value) for name, value in values.items()),
+            tuple(starmap(Step, values.items())),
         )

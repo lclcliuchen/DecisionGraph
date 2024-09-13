@@ -6,7 +6,7 @@ import argparse
 import os
 import re
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -25,6 +25,28 @@ from .rollout import (
     score_episodes,
     verify_episode,
 )
+from .tooling import (
+    ChatCompletionsTransport,
+    FixtureTransport,
+    MemoryFeedback,
+    MemorySelection,
+    MemoryStore,
+    ModelTransport,
+    RetrievalLimits,
+    ToolEpisode,
+    ToolTranscript,
+    run_tool_episode,
+    verify_tool_episode,
+)
+from .tooling.evaluation import (
+    PromptSearchSettings,
+    ToolReplyCache,
+    ToolSuite,
+    evaluate_tools,
+    search_tool_prompts,
+    verify_tool_evaluation,
+    verify_tool_prompt_search,
+)
 from .tuning import tune_literals
 from .values import FormatError, integer
 
@@ -37,63 +59,69 @@ def _parser() -> argparse.ArgumentParser:
         prog="ldp", description="Evaluate local decision graphs"
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    inspect = commands.add_parser(
-        "inspect", help="show graph fingerprints and scalar types"
-    )
+    _decision_parsers(commands.add_parser)
+    _rollout_parsers(commands.add_parser)
+    _policy_parsers(commands.add_parser)
+    _neural_parsers(commands.add_parser)
+    _tool_parsers(commands.add_parser)
+    _evaluation_parsers(commands.add_parser)
+    return parser
+
+
+def _decision_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    inspect = add_parser("inspect", help="show graph fingerprints and scalar types")
     inspect.add_argument("graph", type=Path)
-    run = commands.add_parser("run", help="generate an atomic trace from JSONL cases")
+    run = add_parser("run", help="generate an atomic trace from JSONL cases")
     run.add_argument("graph", type=Path)
     run.add_argument("cases", type=Path)
     run.add_argument("trace", type=Path)
-    replay = commands.add_parser(
-        "replay", help="verify individual decisions against the graph"
-    )
+    replay = add_parser("replay", help="verify individual decisions against the graph")
     replay.add_argument("graph", type=Path)
     replay.add_argument("trace", type=Path)
-    score = commands.add_parser(
-        "score", help="compare recorded outputs with expected values"
-    )
+    score = add_parser("score", help="compare recorded outputs with expected values")
     score.add_argument("trace", type=Path)
     score.add_argument("--abs-tol", type=float, default=0.0)
     score.add_argument("--rel-tol", type=float, default=0.0)
-    tune = commands.add_parser(
-        "tune", help="compare typed literal settings on local cases"
-    )
+    tune = add_parser("tune", help="compare typed literal settings on local cases")
     tune.add_argument("graph", type=Path)
     tune.add_argument("cases", type=Path)
     tune.add_argument("sweep", type=Path)
     tune.add_argument(
         "--holdout", type=Path, help="score the selected graph on separate JSONL cases"
     )
-    rollout = commands.add_parser(
-        "rollout", help="evaluate local episodes with carried state"
-    )
+    inspect.set_defaults(handler=_graph_inspect)
+    run.set_defaults(handler=_graph_run)
+    replay.set_defaults(handler=_graph_replay)
+    score.set_defaults(handler=_graph_score)
+    tune.set_defaults(handler=_graph_tune)
+
+
+def _rollout_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    rollout = add_parser("rollout", help="evaluate local episodes with carried state")
     rollout.add_argument("graph", type=Path)
     rollout.add_argument("plan", type=Path)
     rollout.add_argument("episodes", type=Path)
     rollout.add_argument("trace", type=Path)
-    replay_rollouts = commands.add_parser(
-        "replay-rollouts", help="verify saved episode traces"
-    )
+    replay_rollouts = add_parser("replay-rollouts", help="verify saved episode traces")
     replay_rollouts.add_argument("graph", type=Path)
     replay_rollouts.add_argument("plan", type=Path)
     replay_rollouts.add_argument("trace", type=Path)
-    score_rollouts = commands.add_parser(
-        "score-rollouts", help="score visited episode steps"
-    )
+    score_rollouts = add_parser("score-rollouts", help="score visited episode steps")
     score_rollouts.add_argument("trace", type=Path)
-    policy_evaluate = commands.add_parser(
+    rollout.set_defaults(handler=_rollout)
+    replay_rollouts.set_defaults(handler=_rollout)
+    score_rollouts.set_defaults(handler=_score_rollouts)
+
+
+def _policy_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    policy_evaluate = add_parser(
         "policy-evaluate", help="calculate expected policy return"
     )
-    policy_optimize = commands.add_parser(
+    policy_optimize = add_parser(
         "policy-optimize", help="fit numeric policy parameters"
     )
-    policy_sample = commands.add_parser(
-        "policy-sample", help="record seeded policy episodes"
-    )
-    replay_policy = commands.add_parser(
-        "replay-policy", help="verify seeded policy episodes"
-    )
+    policy_sample = add_parser("policy-sample", help="record seeded policy episodes")
+    replay_policy = add_parser("replay-policy", help="verify seeded policy episodes")
     for policy in (policy_evaluate, policy_optimize, policy_sample, replay_policy):
         policy.add_argument("graph", type=Path)
         policy.add_argument("environment", type=Path)
@@ -105,9 +133,14 @@ def _parser() -> argparse.ArgumentParser:
     policy_sample.add_argument("--count", type=int, default=1)
     policy_sample.add_argument("--seed", type=int, default=0)
     replay_policy.add_argument("trace", type=Path)
-    neural_train = commands.add_parser(
-        "neural-train", help="train an optional PyTorch policy"
-    )
+    policy_evaluate.set_defaults(handler=_policy)
+    policy_optimize.set_defaults(handler=_policy)
+    policy_sample.set_defaults(handler=_policy)
+    replay_policy.set_defaults(handler=_policy)
+
+
+def _neural_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    neural_train = add_parser("neural-train", help="train an optional PyTorch policy")
     neural_train.add_argument("settings", type=Path)
     neural_train.add_argument("checkpoint", type=Path)
     neural_train.add_argument("environments", nargs="+", type=Path)
@@ -116,26 +149,29 @@ def _parser() -> argparse.ArgumentParser:
     neural_train.add_argument(
         "--checkpoint-every", type=int, help="save after this many updates"
     )
-    neural_evaluate = commands.add_parser(
+    neural_evaluate = add_parser(
         "neural-evaluate", help="score a frozen neural checkpoint"
     )
     neural_evaluate.add_argument("checkpoint", type=Path)
     neural_evaluate.add_argument("environments", nargs="+", type=Path)
-    neural_sample = commands.add_parser(
+    neural_sample = add_parser(
         "neural-sample", help="record seeded neural policy episodes"
     )
-    replay_neural = commands.add_parser(
-        "replay-neural", help="verify neural policy episodes"
-    )
+    replay_neural = add_parser("replay-neural", help="verify neural policy episodes")
     for actor in (neural_sample, replay_neural):
         actor.add_argument("checkpoint", type=Path)
         actor.add_argument("environment", type=Path)
         actor.add_argument("trace", type=Path)
     neural_sample.add_argument("--count", type=int, default=1)
     neural_sample.add_argument("--seed", type=int, default=0)
-    tool_run = commands.add_parser(
-        "tool-run", help="run a bounded text and tool episode"
-    )
+    neural_train.set_defaults(handler=_neural)
+    neural_evaluate.set_defaults(handler=_neural)
+    neural_sample.set_defaults(handler=_neural)
+    replay_neural.set_defaults(handler=_neural)
+
+
+def _tool_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    tool_run = add_parser("tool-run", help="run a bounded text and tool episode")
     tool_run.add_argument("episode", type=Path)
     tool_run.add_argument("trace", type=Path)
     model = tool_run.add_mutually_exclusive_group(required=True)
@@ -152,22 +188,20 @@ def _parser() -> argparse.ArgumentParser:
     tool_run.add_argument(
         "--memory", type=Path, help="retrieve examples from a memory store"
     )
-    tool_replay = commands.add_parser(
-        "replay-tools", help="verify a recorded tool episode"
-    )
+    tool_replay = add_parser("replay-tools", help="verify a recorded tool episode")
     tool_replay.add_argument("episode", type=Path)
     tool_replay.add_argument("trace", type=Path)
     tool_replay.add_argument(
         "--memory", type=Path, help="also verify the original memory snapshot"
     )
-    learn = commands.add_parser(
+    learn = add_parser(
         "memory-learn", help="store feedback for a verified tool episode"
     )
     learn.add_argument("memory", type=Path)
     learn.add_argument("episode", type=Path)
     learn.add_argument("trace", type=Path)
     learn.add_argument("feedback", type=Path)
-    search = commands.add_parser(
+    search = add_parser(
         "memory-search", help="inspect the examples selected for a tool episode"
     )
     search.add_argument("memory", type=Path)
@@ -179,7 +213,41 @@ def _parser() -> argparse.ArgumentParser:
         retrieval.add_argument(
             "--memory-bytes", type=int, help="maximum UTF-8 bytes of example context"
         )
-    return parser
+    tool_run.set_defaults(handler=_run_tools)
+    tool_replay.set_defaults(handler=_replay_tools)
+    learn.set_defaults(handler=_learn_memory)
+    search.set_defaults(handler=_search_memory)
+
+
+def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    evaluate = add_parser(
+        "tool-evaluate", help="score a suite with recorded model replies"
+    )
+    replay = add_parser(
+        "replay-tool-evaluation", help="replay a suite's scores and tool results"
+    )
+    search = add_parser(
+        "prompt-search", help="rank prompts on training cases and score on holdout"
+    )
+    verify = add_parser(
+        "replay-prompt-search", help="verify prompt selection and holdout results"
+    )
+    for parser in (evaluate, replay):
+        parser.add_argument("suite", type=Path)
+        parser.set_defaults(handler=_tool_evaluation)
+    for parser in (search, verify):
+        parser.add_argument("settings", type=Path)
+        parser.add_argument("training", type=Path)
+        parser.add_argument("holdout", type=Path)
+        parser.set_defaults(handler=_tool_prompt_search)
+    for parser in (evaluate, search):
+        parser.add_argument("fixtures", type=Path)
+        parser.add_argument("report", type=Path)
+    for parser in (replay, verify):
+        parser.add_argument("report", type=Path)
+        parser.add_argument(
+            "--fixtures", type=Path, help="also verify the original reply cache"
+        )
 
 
 def _run(graph: DecisionGraph, cases: Path) -> Iterator[Trace]:
@@ -376,174 +444,198 @@ def _read_tool_json(path: Path) -> object:
         raise FormatError(f"{path}: {error}") from error
 
 
-def _tool_episode(command: argparse.Namespace) -> dict[str, object]:
-    from .tooling import (
-        ChatCompletionsTransport,
-        FixtureTransport,
-        MemoryFeedback,
-        MemoryStore,
-        ModelTransport,
-        RetrievalLimits,
-        ToolEpisode,
-        ToolTranscript,
-        run_tool_episode,
-        verify_tool_episode,
+def _tool_evaluation(command: argparse.Namespace) -> dict[str, object]:
+    suite = ToolSuite.from_dict(_read_tool_json(command.suite))
+    if command.command == "tool-evaluate":
+        _protect_inputs(command.report, command.suite, command.fixtures)
+        fixtures = ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
+        evaluated = evaluate_tools(suite, fixtures)
+        write_traces(command.report, (evaluated,))
+        return evaluated.summary()
+    original = (
+        ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
+        if command.fixtures is not None
+        else None
     )
+    return verify_tool_evaluation(
+        suite,
+        _read_tool_json(command.report),
+        fixtures=original,
+    ).summary()
 
+
+def _tool_prompt_search(command: argparse.Namespace) -> dict[str, object]:
+    settings = PromptSearchSettings.from_dict(_read_tool_json(command.settings))
+    training = ToolSuite.from_dict(_read_tool_json(command.training))
+    holdout = ToolSuite.from_dict(_read_tool_json(command.holdout))
+    if command.command == "prompt-search":
+        _protect_inputs(
+            command.report,
+            command.settings,
+            command.training,
+            command.holdout,
+            command.fixtures,
+        )
+        fixtures = ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
+        searched = search_tool_prompts(settings, training, holdout, fixtures)
+        write_traces(command.report, (searched,))
+        return searched.summary()
+    original = (
+        ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
+        if command.fixtures is not None
+        else None
+    )
+    return verify_tool_prompt_search(
+        settings,
+        training,
+        holdout,
+        _read_tool_json(command.report),
+        fixtures=original,
+    ).summary()
+
+
+def _learn_memory(command: argparse.Namespace) -> dict[str, object]:
+    episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
+    store = MemoryStore(command.memory)
+    _protect_inputs(command.memory, command.episode, command.trace, command.feedback)
+    transcript = ToolTranscript.from_dict(_read_tool_json(command.trace))
+    feedback = MemoryFeedback.from_dict(_read_tool_json(command.feedback))
+    entry, added = store.learn(episode, transcript, feedback)
+    return {
+        "added": added,
+        "demonstration_sha256": entry.demonstration.id,
+        "mean_reward": float(entry.quality),
+        "ratings": len(entry.ratings),
+    }
+
+
+def _replay_tools(command: argparse.Namespace) -> dict[str, object]:
     episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
     store = MemoryStore(command.memory) if command.memory is not None else None
-    if command.command == "memory-learn":
-        assert store is not None
-        _protect_inputs(
-            command.memory, command.episode, command.trace, command.feedback
-        )
-        transcript = ToolTranscript.from_dict(_read_tool_json(command.trace))
-        feedback = MemoryFeedback.from_dict(_read_tool_json(command.feedback))
-        entry, added = store.learn(episode, transcript, feedback)
-        return {
-            "added": added,
-            "demonstration_sha256": entry.demonstration.id,
-            "mean_reward": float(entry.quality),
-            "ratings": len(entry.ratings),
-        }
-    if command.command == "replay-tools":
-        transcript = ToolTranscript.from_dict(_read_tool_json(command.trace))
-        verify_tool_episode(episode, transcript)
-        if store is not None:
-            if transcript.memory is None:
-                raise FormatError("recorded tool episode has no memory selection")
-            store.verify_selection(episode, transcript.memory)
-        return {"verified": 1, **transcript.summary()}
-
-    selection = None
+    transcript = ToolTranscript.from_dict(_read_tool_json(command.trace))
+    verify_tool_episode(episode, transcript)
     if store is not None:
-        defaults = RetrievalLimits()
-        selection = store.select(
-            episode,
-            RetrievalLimits(
-                defaults.top_k
-                if command.memory_top_k is None
-                else command.memory_top_k,
-                defaults.max_bytes
-                if command.memory_bytes is None
-                else command.memory_bytes,
-            ),
-        )
-    elif command.memory_top_k is not None or command.memory_bytes is not None:
-        raise FormatError("memory retrieval limits require --memory")
-    if command.command == "memory-search":
-        assert selection is not None
-        return selection.to_dict()
+        if transcript.memory is None:
+            raise FormatError("recorded tool episode has no memory selection")
+        store.verify_selection(episode, transcript.memory)
+    return {"verified": 1, **transcript.summary()}
 
+
+def _select_tool_memory(
+    command: argparse.Namespace, episode: ToolEpisode
+) -> MemorySelection | None:
+    if command.memory is None:
+        if command.memory_top_k is not None or command.memory_bytes is not None:
+            raise FormatError("memory retrieval limits require --memory")
+        return None
+    defaults = RetrievalLimits()
+    limits = RetrievalLimits(
+        defaults.top_k if command.memory_top_k is None else command.memory_top_k,
+        defaults.max_bytes if command.memory_bytes is None else command.memory_bytes,
+    )
+    return MemoryStore(command.memory).select(episode, limits)
+
+
+def _search_memory(command: argparse.Namespace) -> dict[str, object]:
+    episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
+    selection = _select_tool_memory(command, episode)
+    assert selection is not None
+    return selection.to_dict()
+
+
+def _tool_transport(command: argparse.Namespace) -> ModelTransport:
+    if command.fixture is not None:
+        if command.api_key_env is not None or command.timeout is not None:
+            raise FormatError("HTTP token and timeout options require --base-url")
+        return FixtureTransport.from_dict(_read_tool_json(command.fixture))
+    key = None
+    if command.api_key_env is not None:
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", command.api_key_env) is None:
+            raise FormatError("API key variable must be an environment variable name")
+        key = os.environ.get(command.api_key_env)
+        if not key:
+            raise FormatError("the named API key variable is unset or empty")
+    timeout = 20.0 if command.timeout is None else command.timeout
+    return ChatCompletionsTransport(command.base_url, api_key=key, timeout=timeout)
+
+
+def _run_tools(command: argparse.Namespace) -> dict[str, object]:
+    episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
+    selection = _select_tool_memory(command, episode)
     _protect_inputs(
         command.trace,
         command.episode,
         *(path for path in (command.memory, command.fixture) if path is not None),
     )
-    transport: ModelTransport
-    if command.fixture is not None:
-        if command.api_key_env is not None or command.timeout is not None:
-            raise FormatError("HTTP token and timeout options require --base-url")
-        transport = FixtureTransport.from_dict(_read_tool_json(command.fixture))
-    else:
-        key = None
-        if command.api_key_env is not None:
-            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", command.api_key_env) is None:
-                raise FormatError(
-                    "API key variable must be an environment variable name"
-                )
-            key = os.environ.get(command.api_key_env)
-            if not key:
-                raise FormatError("the named API key variable is unset or empty")
-        timeout = 20.0 if command.timeout is None else command.timeout
-        transport = ChatCompletionsTransport(
-            command.base_url, api_key=key, timeout=timeout
-        )
-    transcript = run_tool_episode(episode, transport, memory=selection)
+    transcript = run_tool_episode(episode, _tool_transport(command), memory=selection)
     write_traces(command.trace, (transcript,))
     return transcript.summary()
 
 
+def _graph_inspect(command: argparse.Namespace) -> dict[str, object]:
+    graph = DecisionGraph.load(command.graph)
+    return {
+        "graph_sha256": graph.fingerprint,
+        "inputs": dict(graph.input_kinds),
+        "outputs": dict(graph.output_kinds),
+    }
+
+
+def _graph_run(command: argparse.Namespace) -> dict[str, object]:
+    graph = DecisionGraph.load(command.graph)
+    _protect_inputs(command.trace, command.graph, command.cases)
+    return {"written": write_traces(command.trace, _run(graph, command.cases))}
+
+
+def _graph_replay(command: argparse.Namespace) -> dict[str, object]:
+    graph = DecisionGraph.load(command.graph)
+    verified = 0
+    for line, trace in read_records(command.trace, Trace.from_dict):
+        try:
+            verify_trace(graph, trace)
+        except ValueError as error:
+            raise FormatError(f"{command.trace}:{line}: {error}") from error
+        verified += 1
+    return {"verified": verified}
+
+
+def _graph_score(command: argparse.Namespace) -> Mapping[str, object]:
+    traces = (trace for _, trace in read_records(command.trace, Trace.from_dict))
+    return score_traces(
+        traces, abs_tol=command.abs_tol, rel_tol=command.rel_tol
+    ).to_dict()
+
+
+def _graph_tune(command: argparse.Namespace) -> dict[str, object]:
+    cases = (case for _, case in read_records(command.cases, Case.from_dict))
+    holdout = (
+        (case for _, case in read_records(command.holdout, Case.from_dict))
+        if command.holdout is not None
+        else None
+    )
+    return tune_literals(
+        _read_json(command.graph),
+        cases,
+        _read_json(command.sweep),
+        holdout=holdout,
+    ).to_dict()
+
+
+def _score_rollouts(command: argparse.Namespace) -> dict[str, object]:
+    traces = (
+        item
+        for _, item in read_records(
+            command.trace, EpisodeTrace.from_dict, id_label="episode"
+        )
+    )
+    return score_episodes(traces).to_dict()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     command = _parser().parse_args(argv)
-    response: Mapping[str, object]
     try:
-        if command.command == "score":
-            traces = (
-                trace for _, trace in read_records(command.trace, Trace.from_dict)
-            )
-            report = score_traces(
-                traces, abs_tol=command.abs_tol, rel_tol=command.rel_tol
-            )
-            response = report.to_dict()
-        elif command.command == "tune":
-            cases = (case for _, case in read_records(command.cases, Case.from_dict))
-            holdout = (
-                (case for _, case in read_records(command.holdout, Case.from_dict))
-                if command.holdout is not None
-                else None
-            )
-            response = tune_literals(
-                _read_json(command.graph),
-                cases,
-                _read_json(command.sweep),
-                holdout=holdout,
-            ).to_dict()
-        elif command.command in {"rollout", "replay-rollouts"}:
-            response = _rollout(command)
-        elif command.command in {
-            "policy-evaluate",
-            "policy-optimize",
-            "policy-sample",
-            "replay-policy",
-        }:
-            response = _policy(command)
-        elif command.command in {
-            "neural-train",
-            "neural-evaluate",
-            "neural-sample",
-            "replay-neural",
-        }:
-            response = _neural(command)
-        elif command.command in {
-            "tool-run",
-            "replay-tools",
-            "memory-learn",
-            "memory-search",
-        }:
-            response = _tool_episode(command)
-        elif command.command == "score-rollouts":
-            episode_traces = (
-                item
-                for _, item in read_records(
-                    command.trace, EpisodeTrace.from_dict, id_label="episode"
-                )
-            )
-            response = score_episodes(episode_traces).to_dict()
-        else:
-            graph = DecisionGraph.load(command.graph)
-            if command.command == "inspect":
-                response = {
-                    "graph_sha256": graph.fingerprint,
-                    "inputs": dict(graph.input_kinds),
-                    "outputs": dict(graph.output_kinds),
-                }
-            elif command.command == "run":
-                _protect_inputs(command.trace, command.graph, command.cases)
-                response = {
-                    "written": write_traces(command.trace, _run(graph, command.cases))
-                }
-            else:
-                verified = 0
-                for line, trace in read_records(command.trace, Trace.from_dict):
-                    try:
-                        verify_trace(graph, trace)
-                    except ValueError as error:
-                        raise FormatError(f"{command.trace}:{line}: {error}") from error
-                    verified += 1
-                response = {"verified": verified}
-        print(encode(response))
-        return 0
+        print(encode(command.handler(command)))
     except (OSError, ValueError) as error:
         print(f"ldp: {error}", file=sys.stderr)
         return 1
+    return 0

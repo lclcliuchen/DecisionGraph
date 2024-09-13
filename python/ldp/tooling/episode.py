@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -12,6 +13,8 @@ from ldp.values import FormatError, integer
 
 from .memory import MemorySelection
 from .protocol import (
+    MAX_EPISODE_TOOL_CALLS,
+    MAX_INITIAL_MESSAGES,
     MAX_REQUEST_BYTES,
     MAX_RESPONSE_BYTES,
     AssistantReply,
@@ -31,7 +34,6 @@ _EPISODE_SCHEMA = "ldp.tool-episode.v2"
 _TRACE_SCHEMA = "ldp.tool-transcript.v2"
 MAX_MODEL_TURNS = 32
 _MAX_TOOLS = 32
-_MAX_INITIAL_MESSAGES = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +54,7 @@ class EpisodeLimits:
         )
         return cls(
             integer(value["model_turns"], "model turns", 1, MAX_MODEL_TURNS),
-            integer(value["tool_calls"], "tool calls", 0, 128),
+            integer(value["tool_calls"], "tool calls", 0, MAX_EPISODE_TOOL_CALLS),
             integer(value["model_retries"], "model retries", 0, 16),
             integer(value["tool_errors"], "tool errors", 1, 128),
             integer(value.get("completion_tokens", 1024), "completion tokens", 1, 8192),
@@ -88,10 +90,10 @@ class ToolEpisode:
         raw_messages = value["messages"]
         if (
             not isinstance(raw_messages, list)
-            or not 1 <= len(raw_messages) <= _MAX_INITIAL_MESSAGES
+            or not 1 <= len(raw_messages) <= MAX_INITIAL_MESSAGES
         ):
             raise FormatError(
-                f"initial messages must have 1 to {_MAX_INITIAL_MESSAGES} entries"
+                f"initial messages must have 1 to {MAX_INITIAL_MESSAGES} entries"
             )
         messages = tuple(PromptMessage.from_dict(item) for item in raw_messages)
         if messages[-1].role != "user" or any(
@@ -273,22 +275,59 @@ def _terminal(reply: AssistantReply) -> StopReason:
     return StopReason.REFUSED if reply.refusal is not None else StopReason.COMPLETED
 
 
+def _validated_reply(raw: object, call_ids: set[str]) -> AssistantReply:
+    reply = AssistantReply.from_dict(raw)
+    if len(encode(reply.to_dict())) > MAX_RESPONSE_BYTES:
+        raise ModelError(ModelErrorCode.BODY_LIMIT)
+    if any(call.id in call_ids for call in reply.calls):
+        raise FormatError("tool call ID already used in this episode")
+    return reply
+
+
 def _reply(
     transport: ModelTransport,
     request: ModelRequest,
     call_ids: set[str],
 ) -> tuple[AssistantReply | None, ModelErrorCode | None]:
     try:
-        reply = AssistantReply.from_dict(transport.complete(request))
-        if len(encode(reply.to_dict())) > MAX_RESPONSE_BYTES:
-            raise ModelError(ModelErrorCode.BODY_LIMIT)
-        if any(call.id in call_ids for call in reply.calls):
-            raise FormatError("tool call ID already used in this episode")
-        return reply, None
+        reply = _validated_reply(transport.complete(request), call_ids)
     except ModelError as error:
         return None, error.code
     except FormatError:
         return None, ModelErrorCode.INVALID_REPLY
+    else:
+        return reply, None
+
+
+def _conversation(
+    episode: ToolEpisode, memory: MemorySelection | None
+) -> list[dict[str, object]]:
+    messages = [message.to_dict() for message in episode.messages]
+    if memory is not None:
+        memory.validate_for(episode)
+        if historical := memory.prompt_message():
+            messages.insert(int(episode.messages[0].role != "user"), historical)
+    return messages
+
+
+def _execute_calls(
+    reply: AssistantReply, registry: Mapping[str, ToolSpec], remaining_errors: int
+) -> tuple[tuple[ToolResult, ...], int]:
+    results = []
+    errors = 0
+    for call in reply.calls:
+        tool = registry.get(call.name)
+        result = (
+            tool.execute(call)
+            if tool
+            else ToolResult(call.id, error=ToolError.UNKNOWN_TOOL)
+        )
+        results.append(result)
+        if result.error is not None:
+            errors += 1
+            if errors >= remaining_errors:
+                break
+    return tuple(results), errors
 
 
 def run_tool_episode(
@@ -298,11 +337,7 @@ def run_tool_episode(
     memory: MemorySelection | None = None,
 ) -> ToolTranscript:
     """Run one episode with explicit limits on attempts, calls and failures."""
-    conversation = [message.to_dict() for message in episode.messages]
-    if memory is not None:
-        memory.validate_for(episode)
-        if historical := memory.prompt_message():
-            conversation.insert(int(episode.messages[0].role != "user"), historical)
+    conversation = _conversation(episode, memory)
     registry = {tool.name: tool for tool in episode.tools}
     fields_for_request: dict[str, object] = {
         "model": episode.model,
@@ -342,24 +377,15 @@ def run_tool_episode(
             stop = StopReason.TOOL_CALLS
             break
 
-        results = []
-        for call in reply.calls:
-            call_ids.add(call.id)
-            tool = registry.get(call.name)
-            result = (
-                tool.execute(call)
-                if tool
-                else ToolResult(call.id, error=ToolError.UNKNOWN_TOOL)
-            )
-            results.append(result)
-            calls_used += 1
-            if result.error is not None:
-                tool_errors += 1
-                if tool_errors >= episode.limits.tool_errors:
-                    stop = StopReason.TOOL_ERRORS
-                    break
-        attempts.append(ModelAttempt(request.fingerprint, reply, None, tuple(results)))
-        if stop is StopReason.TOOL_ERRORS:
+        results, errors = _execute_calls(
+            reply, registry, episode.limits.tool_errors - tool_errors
+        )
+        calls_used += len(results)
+        tool_errors += errors
+        call_ids.update(call.id for call in reply.calls[: len(results)])
+        attempts.append(ModelAttempt(request.fingerprint, reply, None, results))
+        if errors and tool_errors >= episode.limits.tool_errors:
+            stop = StopReason.TOOL_ERRORS
             break
         conversation.append(reply.message())
         conversation.extend(result.message() for result in results)

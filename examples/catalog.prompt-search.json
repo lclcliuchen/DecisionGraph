@@ -1,0 +1,15 @@
+{
+  "schema": "ldp.tool-prompt-search.v2",
+  "candidates": [
+    {
+      "id": "use-catalog",
+      "instruction": "Use the declared catalog tools to read the current unit price and multiply by the requested quantity."
+    },
+    {
+      "id": "estimate",
+      "instruction": "Give a concise estimate without using the catalog."
+    }
+  ],
+  "model_turn_budget": 40,
+  "tool_call_budget": 40
+}

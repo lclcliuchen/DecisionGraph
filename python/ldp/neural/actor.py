@@ -8,7 +8,7 @@ from types import MappingProxyType
 
 import torch
 from torch import nn
-from torch.nn import functional as F
+from torch.nn import functional
 
 from ldp.decision import EvaluationError
 from ldp.formats import encode
@@ -18,6 +18,8 @@ from ldp.values import FormatError, integer
 
 from .specification import ActorSpec
 from .tensor_records import tensor_document
+
+_MATRIX_RANK = 2
 
 
 def encode_states(
@@ -66,7 +68,7 @@ class NeuralActor(nn.Module):
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         """Return one action-logit row per encoded state."""
-        if inputs.ndim != 2 or inputs.shape[1] != self.spec.input_width:
+        if inputs.ndim != _MATRIX_RANK or inputs.shape[1] != self.spec.input_width:
             raise FormatError(
                 f"actor expects a matrix with {self.spec.input_width} features per row"
             )
@@ -76,7 +78,7 @@ class NeuralActor(nn.Module):
         for index, (weight, bias) in enumerate(
             zip(self.weights, self.biases, strict=True)
         ):
-            activations = F.linear(activations, weight, bias)
+            activations = functional.linear(activations, weight, bias)
             if index < len(self.weights) - 1:
                 activations = activations.tanh()
         return activations

@@ -7,13 +7,36 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 
-from .decision import DecisionGraph, Evaluation, EvaluationError
+from .decision import DecisionGraph, Evaluation, EvaluationError, _Node
 from .values import FormatError, Value, identifier
 
 
 def _numeric(value: Value) -> float:
     assert isinstance(value, float)
     return value
+
+
+def _binary_contribution(
+    node: _Node, values: Mapping[str, Value], upstream: float, *, left_operand: bool
+) -> float:
+    left, right = node.dependencies
+    if node.operation == "add":
+        return upstream
+    if node.operation == "subtract":
+        return upstream if left_operand else -upstream
+    if node.operation == "multiply":
+        return upstream * _numeric(values[right if left_operand else left])
+    if node.operation == "divide":
+        denominator = _numeric(values[right])
+        if left_operand:
+            return upstream / denominator
+        result = _numeric(values[node.name])
+        # Reuse x/y rather than forming y*y, which can underflow even when
+        # both derivatives are representable.
+        return -(upstream / denominator) * result if result else 0.0
+    raise EvaluationError(
+        f"operation {node.operation!r} cannot pass a numeric gradient"
+    )
 
 
 class LiteralGradient:
@@ -58,7 +81,11 @@ class LiteralGradient:
             nodes.append(node)
         self._active = active
         self._nodes = tuple(reversed(nodes))
-        self._outputs = tuple(sorted(graph._outputs.items()))
+        self._outputs = tuple(
+            (alias, target)
+            for alias, target in sorted(graph._outputs.items())
+            if target in active
+        )
 
     def apply(
         self, evaluation: Evaluation, outputs: Mapping[str, float]
@@ -73,8 +100,7 @@ class LiteralGradient:
             adjoints[name] = value
 
         for alias, target in self._outputs:
-            if target in self._active:
-                add(target, outputs[alias])
+            add(target, outputs[alias])
 
         for node in self._nodes:
             upstream = adjoints[node.name]
@@ -87,34 +113,12 @@ class LiteralGradient:
                     add(chosen, upstream)
                 continue
 
-            left, right = node.dependencies
-            operation = node.operation
-            if operation == "add":
-                if left in self._active:
-                    add(left, upstream)
-                if right in self._active:
-                    add(right, upstream)
-            elif operation == "subtract":
-                if left in self._active:
-                    add(left, upstream)
-                if right in self._active:
-                    add(right, -upstream)
-            elif operation == "multiply":
-                if left in self._active:
-                    add(left, upstream * _numeric(values[right]))
-                if right in self._active:
-                    add(right, upstream * _numeric(values[left]))
-            elif operation == "divide":
-                denominator = _numeric(values[right])
-                if left in self._active:
-                    add(left, upstream / denominator)
-                if right in self._active:
-                    result = _numeric(values[node.name])
-                    # Reuse x/y rather than forming y*y, which can underflow
-                    # even when both derivatives are representable.
-                    add(right, -(upstream / denominator) * result if result else 0.0)
-            else:
-                raise EvaluationError(
-                    f"operation {operation!r} cannot pass a numeric gradient"
-                )
+            for index, target in enumerate(node.dependencies):
+                if target in self._active:
+                    add(
+                        target,
+                        _binary_contribution(
+                            node, values, upstream, left_operand=index == 0
+                        ),
+                    )
         return {name: adjoints[name] for name in self.initial}

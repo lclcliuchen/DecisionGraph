@@ -92,9 +92,7 @@ class TestPolicy:
                 ("defer", 1 - allocate),
             ):
                 edge = spec["actions"][action]
-                outcomes = (
-                    edge["outcomes"] if "outcomes" in edge else [{**edge, "weight": 1}]
-                )
+                outcomes = edge.get("outcomes", [{**edge, "weight": 1}])
                 total = sum(item["weight"] for item in outcomes)
                 for item in outcomes:
                     yield from visit(
@@ -163,7 +161,7 @@ class TestPolicy:
             round(abs(value.gradients["w"] - rate * (2 * x / d - x * x / d**2)), 7) == 0
         )
         assert round(abs(value.gradients["two"] - -rate * x * x / d**2), 7) == 0
-        literal(declaration, "flag", False)
+        literal(declaration, "flag", value=False)
         shifted = single_step(declaration).objective(["w", "two"])
         expected = logistic(x - 2)
         assert round(abs(shifted.expected_return - expected), 7) == 0

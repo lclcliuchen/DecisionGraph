@@ -49,6 +49,39 @@ def reply(*calls, text=None, finish=None, refusal=None):
     }
 
 
+def test_evaluation_commands_write_and_verify_reports(tmp_path, capsys):
+    fixtures = str(EXAMPLES / "catalog.tool-reply-cache.json")
+    training = str(EXAMPLES / "catalog.training.tool-suite.json")
+    holdout = str(EXAMPLES / "catalog.holdout.tool-suite.json")
+    settings = str(EXAMPLES / "catalog.prompt-search.json")
+    evaluation = str(tmp_path / "evaluation.json")
+    search = str(tmp_path / "search.json")
+
+    def command(*args):
+        assert main(args) == 0
+        return json.loads(capsys.readouterr().out)
+
+    summary = command("tool-evaluate", training, fixtures, evaluation)
+    assert summary["cases"] == 2
+    assert summary["matches"] == 0
+    assert (
+        command("replay-tool-evaluation", training, evaluation, "--fixtures", fixtures)
+        == summary
+    )
+    chosen = command("prompt-search", settings, training, holdout, fixtures, search)
+    assert chosen["selected"] == "use-catalog"
+    assert (
+        command("replay-prompt-search", settings, training, holdout, search) == chosen
+    )
+
+    input_copy = tmp_path / "training.json"
+    original = Path(training).read_bytes()
+    input_copy.write_bytes(original)
+    assert main(("tool-evaluate", str(input_copy), fixtures, str(input_copy))) == 1
+    assert "output would overwrite input" in capsys.readouterr().err
+    assert input_copy.read_bytes() == original
+
+
 class Probe:
     def __init__(self, *replies):
         self.replies = iter(replies)
@@ -496,13 +529,15 @@ class TestChatCompletions:
                 ChatCompletionsTransport(url)
         with pytest.raises(FormatError):
             ChatCompletionsTransport("http://127.0.0.1/v1", api_key="invalid token\n")
-        with patch.dict("os.environ", {"OPENAI_API_KEY": "unused-dummy-token"}):
-            with server_with((200, envelope(reply(text="No bearer needed.")), {})) as (
+        with (
+            patch.dict("os.environ", {"OPENAI_API_KEY": "unused-dummy-token"}),
+            server_with((200, envelope(reply(text="No bearer needed.")), {})) as (
                 base,
                 observed,
-            ):
-                record = run_tool_episode(
-                    self.episode, ChatCompletionsTransport(base, timeout=2)
-                )
+            ),
+        ):
+            record = run_tool_episode(
+                self.episode, ChatCompletionsTransport(base, timeout=2)
+            )
         assert record.stop_reason == StopReason.COMPLETED
         assert observed[0][1] is None

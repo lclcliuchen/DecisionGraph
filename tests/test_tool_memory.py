@@ -360,7 +360,7 @@ def test_memory_cli_learns_searches_runs_and_replays(tmp_path, capsys):
     def command(*args):
         assert main(args) == 0
         result = capsys.readouterr()
-        assert result.err == ""
+        assert not result.err
         return json.loads(result.out)
 
     assert (

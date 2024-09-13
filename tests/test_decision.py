@@ -28,11 +28,13 @@ class TestDecisionGraph:
 
     def test_detects_unknown_nodes_and_cycles_before_evaluation(self, subtests):
         for dependency, message in (("missing", "unknown node"), ("result", "cycle")):
-            with subtests.test(dependency=dependency):
-                with pytest.raises(FormatError, match=message):
-                    DecisionGraph.from_dict(
-                        spec([{"id": "result", "op": "negate", "args": [dependency]}])
-                    )
+            with (
+                subtests.test(dependency=dependency),
+                pytest.raises(FormatError, match=message),
+            ):
+                DecisionGraph.from_dict(
+                    spec([{"id": "result", "op": "negate", "args": [dependency]}])
+                )
 
     def test_generic_operations_require_equal_branch_types(self):
         nodes = [
@@ -58,9 +60,11 @@ class TestDecisionGraph:
             ({"x": True}, "expects number"),
             ({"x": 1}, "node 'result' failed"),
         ):
-            with subtests.test(case=case):
-                with pytest.raises(EvaluationError, match=message):
-                    graph.evaluate(case)
+            with (
+                subtests.test(case=case),
+                pytest.raises(EvaluationError, match=message),
+            ):
+                graph.evaluate(case)
         with pytest.raises(FormatError, match="finite"):
             graph.evaluate({"x": math.inf})
 
@@ -72,8 +76,10 @@ class TestDecisionGraph:
 
     def test_deep_graph_is_compiled_and_evaluated_iteratively(self):
         nodes = [{"id": "n0", "op": "literal", "value": False}]
-        for index in range(1, 2_001):
-            nodes.append({"id": f"n{index}", "op": "negate", "args": [f"n{index - 1}"]})
+        nodes.extend(
+            {"id": f"n{index}", "op": "negate", "args": [f"n{index - 1}"]}
+            for index in range(1, 2_001)
+        )
         graph = DecisionGraph.from_dict(spec(list(reversed(nodes)), output="n2000"))
         result = graph.evaluate({})
         assert result.outputs["value"] is False

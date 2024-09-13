@@ -77,26 +77,7 @@ class PolicyEnvironment:
             identifier(name, "environment state ID"): _parse_state(raw_state, name)
             for name, raw_state in raw_states.items()
         }
-        if initial not in states:
-            raise FormatError(f"initial state {initial!r} is not declared")
-        actions = tuple(sorted(states[initial].actions))
-        transitions = 0
-        for name, state in states.items():
-            if state.actions.keys() != states[initial].actions.keys():
-                raise FormatError(
-                    f"state {name!r} has a different action set from {initial!r}"
-                )
-            for action, outcomes in state.actions.items():
-                transitions += len(outcomes)
-                for edge in outcomes:
-                    if edge.next_state is not None and edge.next_state not in states:
-                        raise FormatError(
-                            f"state {name!r} action {action!r} targets unknown state {edge.next_state!r}"
-                        )
-        if transitions * horizon > _MAX_BELLMAN_TERMS:
-            raise FormatError(
-                f"environment exceeds {_MAX_BELLMAN_TERMS:,} transition-time terms"
-            )
+        actions = _validate_transitions(states, initial, horizon)
         ordered = MappingProxyType(dict(sorted(states.items())))
         normalized = {
             "schema": _ENVIRONMENT_SCHEMA,
@@ -123,6 +104,32 @@ class PolicyEnvironment:
         }
         fingerprint = hashlib.sha256(encode(normalized).encode("ascii")).hexdigest()
         return cls(fingerprint, initial, horizon, discount, ordered, actions)
+
+
+def _validate_transitions(
+    states: Mapping[str, PolicyState], initial: str, horizon: int
+) -> tuple[str, ...]:
+    if initial not in states:
+        raise FormatError(f"initial state {initial!r} is not declared")
+    actions = states[initial].actions.keys()
+    transitions = 0
+    for name, state in states.items():
+        if state.actions.keys() != actions:
+            raise FormatError(
+                f"state {name!r} has a different action set from {initial!r}"
+            )
+        for action, outcomes in state.actions.items():
+            transitions += len(outcomes)
+            for edge in outcomes:
+                if edge.next_state is not None and edge.next_state not in states:
+                    raise FormatError(
+                        f"state {name!r} action {action!r} targets unknown state {edge.next_state!r}"
+                    )
+    if transitions * horizon > _MAX_BELLMAN_TERMS:
+        raise FormatError(
+            f"environment exceeds {_MAX_BELLMAN_TERMS:,} transition-time terms"
+        )
+    return tuple(sorted(actions))
 
 
 def _parse_state(raw: object, name: str) -> PolicyState:

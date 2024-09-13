@@ -1,0 +1,88 @@
+{
+  "schema": "ldp.tool-suite.v2",
+  "id": "catalog-training",
+  "cases": [
+    {
+      "episode": {
+        "schema": "ldp.tool-episode.v2",
+        "id": "catalog-four",
+        "model": "fixture-catalog",
+        "messages": [
+          {
+            "role": "system",
+            "content": "Return a concise total from available information."
+          },
+          {
+            "role": "user",
+            "content": "What is the total for 4 starter kits?"
+          }
+        ],
+        "tools": [
+          {
+            "name": "unit_price",
+            "operation": "lookup",
+            "entries": {
+              "starter-kit": 12
+            }
+          },
+          {
+            "name": "multiply",
+            "operation": "multiply"
+          }
+        ],
+        "limits": {
+          "model_turns": 4,
+          "tool_calls": 4,
+          "model_retries": 0,
+          "tool_errors": 2
+        }
+      },
+      "expected_final": "The total is 48.",
+      "expected_tools": [
+        "unit_price",
+        "multiply"
+      ]
+    },
+    {
+      "episode": {
+        "schema": "ldp.tool-episode.v2",
+        "id": "catalog-twelve",
+        "model": "fixture-catalog",
+        "messages": [
+          {
+            "role": "system",
+            "content": "Return a concise total from available information."
+          },
+          {
+            "role": "user",
+            "content": "What is the total for 12 starter kits?"
+          }
+        ],
+        "tools": [
+          {
+            "name": "unit_price",
+            "operation": "lookup",
+            "entries": {
+              "starter-kit": 7
+            }
+          },
+          {
+            "name": "multiply",
+            "operation": "multiply"
+          }
+        ],
+        "limits": {
+          "model_turns": 4,
+          "tool_calls": 4,
+          "model_retries": 0,
+          "tool_errors": 2
+        }
+      },
+      "expected_final": "The total is 84.",
+      "expected_tools": [
+        "unit_price",
+        "multiply"
+      ]
+    }
+  ]
+}

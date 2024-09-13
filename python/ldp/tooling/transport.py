@@ -6,6 +6,7 @@ import http.client as http
 import ipaddress
 import re
 from dataclasses import dataclass
+from http import HTTPStatus
 from urllib.parse import urlsplit
 
 from ldp.formats import decode, fields
@@ -24,6 +25,7 @@ from .protocol import (
 
 _FIXTURE_SCHEMA = "ldp.tool-fixture.v2"
 _CONTENT_LENGTH = re.compile(r"[0-9]{1,19}")
+_MAX_SOCKET_TIMEOUT = 120
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,12 +93,11 @@ def _base_endpoint(base_url: str) -> tuple[bool, str, int | None, str]:
     except ValueError as error:
         raise FormatError("invalid Chat Completions base URL") from error
     if (
-        parsed.scheme not in ("https", "http")
+        parsed.scheme not in {"https", "http"}
         or host is None
         or port == 0
         or parsed.username is not None
-        or "?" in base_url
-        or "#" in base_url
+        or any(marker in base_url for marker in "?#")
     ):
         raise FormatError(
             "base URL requires a host and a path without credentials, query, or fragment"
@@ -115,9 +116,9 @@ def _base_endpoint(base_url: str) -> tuple[bool, str, int | None, str]:
 
 
 def _read_body(response: http.HTTPResponse) -> bytes:
-    if 300 <= response.status < 400:
+    if HTTPStatus.MULTIPLE_CHOICES <= response.status < HTTPStatus.BAD_REQUEST:
         raise ModelError(ModelErrorCode.REDIRECT)
-    if response.status != 200:
+    if response.status != HTTPStatus.OK:
         raise ModelError(ModelErrorCode.HTTP)
     media = response.getheader("Content-Type", "").partition(";")[0].strip().lower()
     coding = response.getheader("Content-Encoding", "identity").strip().lower()
@@ -146,50 +147,54 @@ def _read_body(response: http.HTTPResponse) -> bytes:
     return body
 
 
+def _decode_response(body: bytes) -> object:
+    document = decode(body)
+    if (
+        not isinstance(document, dict)
+        or document.get("error") is not None
+        or document.get("object", "chat.completion") != "chat.completion"
+    ):
+        raise FormatError("expected a completed chat response")
+    choices = document.get("choices")
+    if (
+        not isinstance(choices, list)
+        or len(choices) != 1
+        or not isinstance(choices[0], dict)
+    ):
+        raise FormatError("expected one chat choice")
+    value = choices[0]
+    if type(value.get("index")) is not int or value["index"] != 0:
+        raise FormatError("expected choice index zero")
+    message = fields(
+        value.get("message"),
+        "assistant message",
+        required={"role"},
+        optional={
+            "content",
+            "tool_calls",
+            "refusal",
+            "annotations",
+            "audio",
+            "function_call",
+        },
+    )
+    if message.get("audio") is not None or message.get("function_call") is not None:
+        raise FormatError("expected a text message with modern function tools")
+    normalized = {
+        key: item
+        for key, item in message.items()
+        if key in {"role", "content", "tool_calls", "refusal"}
+        and not (key == "tool_calls" and item is None)
+    }
+    return AssistantReply.from_dict({
+        "finish_reason": value.get("finish_reason"),
+        "message": normalized,
+    }).to_dict()
+
+
 def _choice(body: bytes) -> object:
     try:
-        document = decode(body)
-        if (
-            not isinstance(document, dict)
-            or document.get("error") is not None
-            or document.get("object", "chat.completion") != "chat.completion"
-        ):
-            raise FormatError("expected a completed chat response")
-        choices = document.get("choices")
-        if (
-            not isinstance(choices, list)
-            or len(choices) != 1
-            or not isinstance(choices[0], dict)
-        ):
-            raise FormatError("expected one chat choice")
-        value = choices[0]
-        if type(value.get("index")) is not int or value["index"] != 0:
-            raise FormatError("expected choice index zero")
-        message = fields(
-            value.get("message"),
-            "assistant message",
-            required={"role"},
-            optional={
-                "content",
-                "tool_calls",
-                "refusal",
-                "annotations",
-                "audio",
-                "function_call",
-            },
-        )
-        if message.get("audio") is not None or message.get("function_call") is not None:
-            raise FormatError("expected a text message with modern function tools")
-        normalized = {
-            key: item
-            for key, item in message.items()
-            if key in ("role", "content", "tool_calls", "refusal")
-            and not (key == "tool_calls" and item is None)
-        }
-        return AssistantReply.from_dict({
-            "finish_reason": value.get("finish_reason"),
-            "message": normalized,
-        }).to_dict()
+        return _decode_response(body)
     except FormatError as error:
         raise ModelError(ModelErrorCode.INVALID_REPLY) from error
 
@@ -202,8 +207,10 @@ class ChatCompletionsTransport:
     ):
         self._tls, self._host, self._port, self._path = _base_endpoint(base_url)
         self._timeout = number(timeout, "model timeout")
-        if not 0 < self._timeout <= 120:
-            raise FormatError("model timeout must be positive and at most 120 seconds")
+        if not 0 < self._timeout <= _MAX_SOCKET_TIMEOUT:
+            raise FormatError(
+                f"model timeout must be positive and at most {_MAX_SOCKET_TIMEOUT} seconds"
+            )
         self._key = (
             token(api_key, "bearer token", 4096) if api_key is not None else None
         )

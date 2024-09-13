@@ -327,6 +327,54 @@ hash. `replay-tools` reconstructs the model requests from that evidence even
 after the memory database changes. Supplying `--memory` during replay also
 checks whether the original selection can be reproduced from that database.
 
+### Evaluate and search prompts offline
+
+Use cached model replies to measure a suite and compare alternate instructions.
+The catalog example trains on quantities 4 and 12 and reserves quantities 8
+and 3 for evaluation of the frozen baseline and winning instruction.
+
+```sh
+ldp tool-evaluate examples/catalog.training.tool-suite.json \
+  examples/catalog.tool-reply-cache.json baseline.report.json
+ldp replay-tool-evaluation examples/catalog.training.tool-suite.json baseline.report.json \
+  --fixtures examples/catalog.tool-reply-cache.json
+ldp prompt-search examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
+  examples/catalog.holdout.tool-suite.json examples/catalog.tool-reply-cache.json search.report.json
+ldp replay-prompt-search examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
+  examples/catalog.holdout.tool-suite.json search.report.json --fixtures examples/catalog.tool-reply-cache.json
+```
+
+The baseline completes both cases in each split but matches neither answer.
+The selected instruction, `use-catalog`, matches both cases in each split.
+The held-out answers are 120 and 33, each produced by a lookup, a multiplication,
+and a final reply. These results measure the recorded responses for each instruction.
+
+An `ldp.tool-suite.v2` document contains 1 to 32 cases with unique episode IDs.
+Each case provides a tool episode and its expected final string. A match
+requires completion and exact text equality. Use `expected_tools` to also
+require an exact sequence of successful tool calls. A specified empty list
+requires a conversation without tool calls. The report records model attempts,
+model errors, dispatched tools, tool errors, and each stopping reason. Every
+case contributes to the accuracy denominator, including exhausted budgets.
+
+The `ldp.tool-reply-cache.v2` file maps effective episode hashes to fixture
+tapes. All attempts in each tape carry the expected request hash. The tape
+includes recorded errors and keeps failed attempts in order when requests repeat.
+The evaluator requires a complete matching tape for every measured episode.
+A tape can be empty for an episode whose initial request exceeds its size limit.
+Replay reconstructs requests and reruns local tools. Adding `--fixtures` also
+compares recorded model replies with the bound cache.
+
+Search settings list up to eight candidate instructions. Each replaces the
+leading instruction or adds a system instruction within the episode's message
+limit. Training and held-out suites must have distinct episode IDs and normalized
+user inputs. Candidates rank by matches, then completions, then fewer model
+errors, tool errors, model turns, and tool calls in that order. Ties keep the
+earlier trial, with the baseline first. Search reserves the training caps and
+room for two held-out evaluations before running. It evaluates only the baseline
+and winner on holdout, or one prompt when the baseline wins. Reports show the
+reserved budgets and actual logical model turns and tool calls.
+
 ### Use a Chat Completions server
 
 For a caller-selected server that supports text messages and function tools,
@@ -397,6 +445,13 @@ Use `MemoryStore(path).learn(episode, trace, MemoryFeedback.from_dict(label))`
 to record labelled evidence. Pass `memory=store.select(next_episode)` to
 `run_tool_episode` to augment the next request. `store.verify_selection` checks
 a recorded selection against the original database contents.
+
+Use `ToolSuite`, `ToolReplyCache`, and `PromptSearchSettings` from
+`ldp.tooling.evaluation` to load the offline evaluation inputs. Call
+`evaluate_tools(suite, fixtures)` for a baseline or
+`search_tool_prompts(settings, training, holdout, fixtures)` to rank prompts.
+Pass the report's serialized document to `verify_tool_evaluation` or
+`verify_tool_prompt_search` with the corresponding input declarations.
 
 ## Version boundary
 

@@ -14,8 +14,12 @@ from ldp.values import FormatError
 MAX_MESSAGE_BYTES = 16 * 1024
 MAX_ARGUMENT_BYTES = 8 * 1024
 MAX_CALLS_PER_REPLY = 32
+MAX_EPISODE_TOOL_CALLS = 128
+MAX_INITIAL_MESSAGES = 8
 MAX_REQUEST_BYTES = 512 * 1024
 MAX_RESPONSE_BYTES = 512 * 1024
+_FIRST_TOKEN_CHARACTER = ord("!")
+_LAST_TOKEN_CHARACTER = ord("~")
 _FUNCTION_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
 
@@ -38,7 +42,10 @@ def token(value: object, where: str, limit: int = 128) -> str:
     if (
         not isinstance(value, str)
         or not 1 <= len(value) <= limit
-        or any(not 33 <= ord(character) <= 126 for character in value)
+        or any(
+            not _FIRST_TOKEN_CHARACTER <= ord(character) <= _LAST_TOKEN_CHARACTER
+            for character in value
+        )
     ):
         raise FormatError(
             f"{where} must be a printable ASCII token, up to {limit} bytes"
@@ -94,7 +101,7 @@ class PromptMessage:
     def from_dict(cls, raw: object) -> PromptMessage:
         value = fields(raw, "initial message", required={"role", "content"})
         role = value["role"]
-        if role not in ("system", "developer", "user"):
+        if not isinstance(role, str) or role not in {"system", "developer", "user"}:
             raise FormatError(
                 "initial message roles must be system, developer, or user"
             )
@@ -137,6 +144,28 @@ class ToolCall:
         }
 
 
+def _reply_calls(
+    raw_calls: object, finish: FinishReason, content: str | None, refusal: str | None
+) -> tuple[ToolCall, ...]:
+    if not isinstance(raw_calls, list) or len(raw_calls) > MAX_CALLS_PER_REPLY:
+        raise FormatError(
+            f"tool_calls must be an array of at most {MAX_CALLS_PER_REPLY} entries"
+        )
+    if finish in {FinishReason.LENGTH, FinishReason.FILTERED}:
+        # Interrupted replies may contain partial arguments that cannot run.
+        return ()
+    if finish is FinishReason.STOP:
+        if raw_calls or not (refusal or (content and content.strip())):
+            raise FormatError("stop requires text or a refusal without tool calls")
+        return ()
+    if refusal is not None or not raw_calls:
+        raise FormatError("tool_calls finish requires calls without a refusal")
+    calls = tuple(ToolCall.from_dict(raw_call) for raw_call in raw_calls)
+    if len({call.id for call in calls}) != len(calls):
+        raise FormatError("tool call IDs must be unique")
+    return calls
+
+
 @dataclass(frozen=True, slots=True)
 class AssistantReply:
     finish_reason: FinishReason
@@ -167,25 +196,8 @@ class AssistantReply:
             refusal = bounded_text(
                 refusal, "assistant refusal", MAX_MESSAGE_BYTES, nonempty=True
             )
-        raw_calls = message.get("tool_calls", [])
-        if not isinstance(raw_calls, list) or len(raw_calls) > MAX_CALLS_PER_REPLY:
-            raise FormatError(
-                f"tool_calls must be an array of at most {MAX_CALLS_PER_REPLY} entries"
-            )
-        if finish in (FinishReason.LENGTH, FinishReason.FILTERED):
-            # An interrupted reply may contain partial arguments. These are
-            # deliberately excluded from the normalized terminal reply.
-            return cls(finish, content, refusal, ())
-        if finish is FinishReason.STOP:
-            if raw_calls or not (refusal or (content and content.strip())):
-                raise FormatError("stop requires text or a refusal without tool calls")
-            return cls(finish, content, refusal, ())
-        if refusal is not None or not raw_calls:
-            raise FormatError("tool_calls finish requires calls without a refusal")
-        calls = tuple(ToolCall.from_dict(raw_call) for raw_call in raw_calls)
-        if len({call.id for call in calls}) != len(calls):
-            raise FormatError("tool call IDs must be unique")
-        return cls(finish, content, None, calls)
+        calls = _reply_calls(message.get("tool_calls", []), finish, content, refusal)
+        return cls(finish, content, refusal, calls)
 
     def message(self) -> dict[str, object]:
         result: dict[str, object] = {"role": "assistant", "content": self.content}

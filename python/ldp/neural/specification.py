@@ -15,6 +15,8 @@ _ACTOR_SCHEMA = "ldp.neural-actor.v2"
 _TRAINER_SCHEMA = "ldp.neural-trainer.v2"
 _MAX_FEATURE_WIDTH = 256
 _MAX_PARAMETERS = 65_536
+_MAX_ACTIONS = 128
+_MAX_HIDDEN_LAYERS = 4
 MAX_ENVIRONMENTS = 256
 
 
@@ -130,10 +132,12 @@ class ActorSpec:
             raise FormatError(
                 f"actor.features must have 1 to {_MAX_FEATURE_WIDTH} entries"
             )
-        if not isinstance(actions, list) or not 1 <= len(actions) <= 128:
-            raise FormatError("actor.actions must have 1 to 128 names")
-        if not isinstance(hidden, list) or not 1 <= len(hidden) <= 4:
-            raise FormatError("actor.hidden must have 1 to 4 layer widths")
+        if not isinstance(actions, list) or not 1 <= len(actions) <= _MAX_ACTIONS:
+            raise FormatError(f"actor.actions must have 1 to {_MAX_ACTIONS} names")
+        if not isinstance(hidden, list) or not 1 <= len(hidden) <= _MAX_HIDDEN_LAYERS:
+            raise FormatError(
+                f"actor.hidden must have 1 to {_MAX_HIDDEN_LAYERS} layer widths"
+            )
         spec = cls(
             tuple(Feature.from_dict(item) for item in features),
             tuple(identifier(action, "actor action") for action in actions),

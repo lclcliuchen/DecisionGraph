@@ -28,6 +28,7 @@ from .memory import (
 _APPLICATION_ID = 0x4C44504D
 _VERSION = 1
 _MAX_ENTRIES = 512
+_DEFAULT_LIMITS = RetrievalLimits()
 
 
 def _demonstration(episode: ToolEpisode, transcript: ToolTranscript) -> Demonstration:
@@ -35,7 +36,8 @@ def _demonstration(episode: ToolEpisode, transcript: ToolTranscript) -> Demonstr
     if transcript.stop_reason is not StopReason.COMPLETED:
         raise FormatError("memory learning requires a completed tool episode")
     final = transcript.attempts[-1].reply
-    assert final is not None and final.content is not None
+    assert final is not None
+    assert final.content is not None
     operations = {tool.name: tool.operation for tool in episode.tools}
     calls: list[DemonstratedCall] = []
     for attempt in transcript.attempts:
@@ -239,7 +241,7 @@ class MemoryStore:
         return tuple(entries), fingerprint
 
     def select(
-        self, episode: ToolEpisode, limits: RetrievalLimits = RetrievalLimits()
+        self, episode: ToolEpisode, limits: RetrievalLimits = _DEFAULT_LIMITS
     ) -> MemorySelection:
         """Rank similar positive demonstrations within the match and context limits."""
         entries, fingerprint = self._snapshot()

@@ -8,12 +8,20 @@ import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from ldp.formats import decode, encode, fields
 from ldp.values import FormatError, integer, number
 
-from .protocol import MAX_MESSAGE_BYTES, ToolCall, bounded_text, digest
+from .protocol import (
+    MAX_EPISODE_TOOL_CALLS,
+    MAX_INITIAL_MESSAGES,
+    MAX_MESSAGE_BYTES,
+    ToolCall,
+    bounded_text,
+    digest,
+)
 from .tools import Operation, ToolResult, ToolSpec
 
 if TYPE_CHECKING:
@@ -32,6 +40,7 @@ _NOTE = (
 )
 _HAN = re.compile(r"([\u3400-\u9fff\U00020000-\U000323af]+)")
 _WORD = re.compile(r"[^\W_]+")
+_RATIO_COMPONENTS = 2
 
 
 def document_hash(document: object) -> str:
@@ -42,7 +51,7 @@ def _reward(raw: object) -> float:
     value = number(raw, "feedback reward")
     if not -1 <= value <= 1:
         raise FormatError("feedback reward must be between -1 and 1")
-    return value if value else 0.0
+    return value or 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,10 +192,14 @@ class Demonstration:
             },
         )
         inputs, calls = value["inputs"], value["calls"]
-        if not isinstance(inputs, list) or not 1 <= len(inputs) <= 8:
-            raise FormatError("demonstration inputs must have 1 to 8 user messages")
-        if not isinstance(calls, list) or len(calls) > 128:
-            raise FormatError("demonstration cannot contain more than 128 tool calls")
+        if not isinstance(inputs, list) or not 1 <= len(inputs) <= MAX_INITIAL_MESSAGES:
+            raise FormatError(
+                f"demonstration inputs must have 1 to {MAX_INITIAL_MESSAGES} user messages"
+            )
+        if not isinstance(calls, list) or len(calls) > MAX_EPISODE_TOOL_CALLS:
+            raise FormatError(
+                f"demonstration cannot contain more than {MAX_EPISODE_TOOL_CALLS} tool calls"
+            )
         result = cls(
             digest(value["episode_sha256"], "source episode SHA-256"),
             digest(value["transcript_sha256"], "source transcript SHA-256"),
@@ -281,10 +294,7 @@ def _terms(inputs: Iterable[str]) -> frozenset[str]:
         for index, segment in enumerate(_HAN.split(normalized)):
             if index % 2:
                 terms.update(f"han:{character}" for character in segment)
-                terms.update(
-                    f"han:{left}{right}"
-                    for left, right in zip(segment, segment[1:], strict=False)
-                )
+                terms.update(f"han:{left}{right}" for left, right in pairwise(segment))
             else:
                 terms.update(_WORD.findall(segment))
     return frozenset(terms)
@@ -299,7 +309,7 @@ class MemoryMatch:
     def from_dict(cls, raw: object) -> MemoryMatch:
         value = fields(raw, "memory match", required={"entry", "similarity"})
         ratio = value["similarity"]
-        if not isinstance(ratio, list) or len(ratio) != 2:
+        if not isinstance(ratio, list) or len(ratio) != _RATIO_COMPONENTS:
             raise FormatError("memory similarity must be a numerator and denominator")
         denominator = integer(ratio[1], "similarity denominator", 1, 1_000_000)
         numerator = integer(ratio[0], "similarity numerator", 1, denominator)

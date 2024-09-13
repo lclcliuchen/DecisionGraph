@@ -118,11 +118,7 @@ class TestNeuralPolicy:
             contributions = []
             for index, name in enumerate(("allocate", "defer")):
                 action = specification["actions"][name]
-                outcomes = (
-                    action["outcomes"]
-                    if "outcomes" in action
-                    else [{**action, "weight": 1}]
-                )
+                outcomes = action.get("outcomes", [{**action, "weight": 1}])
                 total = sum(outcome["weight"] for outcome in outcomes)
                 for outcome in outcomes:
                     reward = outcome["reward"] + document["discount"] * enumerate_paths(

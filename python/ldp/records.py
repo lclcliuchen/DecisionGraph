@@ -131,12 +131,14 @@ def read_records(
             try:
                 row = parser(decode(line))
                 identity = row.id
-                if identity in identities:
-                    raise FormatError(f"duplicate {id_label} ID {identity!r}")
-                identities.add(identity)
-                yield line_number, row
             except FormatError as error:
                 raise FormatError(f"{path}:{line_number}: {error}") from error
+            if identity in identities:
+                raise FormatError(
+                    f"{path}:{line_number}: duplicate {id_label} ID {identity!r}"
+                )
+            identities.add(identity)
+            yield line_number, row
 
 
 def write_traces(path: str | Path, records: Iterable[_TraceDocument]) -> int:
