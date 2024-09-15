@@ -176,6 +176,48 @@ return. `replay-policy` recomputes the trajectory and checks each recorded
 value. A sampled return describes one path. Optimization uses the value
 table over the entire model of the environment.
 
+### Search action sequences
+
+Use a finite environment to plan a sequence of actions by expected discounted
+return. The same action at each step applies to every state the sequence can
+still reach. The search averages weighted outcomes, combines probability mass
+at shared successor states, and retains rewards earned on terminal outcomes.
+
+```sh
+ldp policy-search examples/service.policy.environment.json \
+  examples/service.policy.search.json service.search.json
+ldp replay-policy-search examples/service.policy.environment.json \
+  examples/service.policy.search.json service.search.json
+ldp policy-search examples/service.policy.environment.json \
+  examples/service.policy.narrow-search.json service.narrow-search.json
+```
+
+Width two finds `allocate`, then `defer`, for expected return 1.4. Width one
+retains the stronger immediate prefix `defer`, then chooses `allocate` for
+0.8. Beam pruning can discard an action sequence with a better later return.
+
+An `ldp.policy-search.v2` document gives a beam `width` from 1 to 128,
+`max_depth` from 1 to 1,024, `max_expansions` from 1 to 4,096, and
+`max_transition_terms` from 1 to 1,000,000. Effective depth is the smaller of
+the requested depth and the environment's horizon. Each expansion applies
+one action to a reachable state distribution and counts every declared
+outcome inspected. Expansion and transition limits stop before a candidate
+that would exceed the budget.
+
+Each layer keeps up to `width` live prefixes with the highest accrued expected
+return. Ties use the alphabetical order of the complete action sequence.
+Completed candidates include terminal paths and paths at the depth limit.
+When a budget interrupts the search before any candidate completes, the report
+returns the best live prefix at the deepest explored layer. An empty action
+sequence represents the initial state when no candidate fits the budget.
+
+The report binds the environment and settings, records every expanded action
+and its parent, return, state probability hash and status, and records the
+retained frontier per layer. Replay recomputes these expansions and verifies
+the chosen sequence and stopping reason. The search uses a fixed decimal
+context internally and reports binary64 values. A tiny live probability can
+round to zero in the report while its state remains eligible for expansion.
+
 ## Train a neural policy
 
 Install the optional PyTorch backend to replace the scalar policy graph with
@@ -239,6 +281,51 @@ configuration fixed. [PyTorch reproducibility notes](https://docs.pytorch.org/do
 `neural-sample` and `replay-neural` use the same seeded policy JSONL format as
 scalar policies. The trace's `graph_sha256` identifies the actor architecture
 and weights. Resume state and optimizer settings are kept in the checkpoint.
+
+### Train from recorded experience
+
+Create a behavior checkpoint and log its sampled decisions on the two-step
+example. The replay buffer verifies the environment and behavior fingerprint,
+then checks each saved action, probability, transition draw and reward.
+
+```sh
+ldp neural-train examples/service.neural.trainer.json behavior.json \
+  examples/service.replay.environment.json --steps 1
+ldp neural-sample behavior.json examples/service.replay.environment.json \
+  behavior.trace.jsonl --count 16 --seed 20
+ldp replay-buffer-init replay.sqlite3 --capacity 16
+ldp replay-buffer-add replay.sqlite3 behavior.json \
+  examples/service.replay.environment.json behavior.trace.jsonl
+ldp replay-buffer-status replay.sqlite3
+ldp neural-replay-train examples/service.neural.trainer.json replay.sqlite3 \
+  offline.json examples/service.replay.environment.json --steps 8 --priority-alpha 0.6
+ldp neural-replay-evaluate offline.json examples/service.replay.environment.json
+ldp neural-replay-train examples/service.neural.trainer.json replay.sqlite3 \
+  resumed.json examples/service.replay.environment.json --steps 4 --resume offline.json
+```
+
+The local SQLite buffer retains the newest entries up to its declared
+capacity. Actor fingerprint, environment fingerprint and seed identify an
+experience. An append commits as a single transaction. The buffer keeps the
+behavior checkpoints needed to verify retained trajectories again before
+training. Behavior policies must assign positive probability to each action
+of the recorded environment.
+
+Replay updates maximize a discounted return estimate. Each logged reward
+is weighted by the product of the target-to-behavior action probabilities
+through that step. With a positive `--priority-alpha`, a partial batch favors
+episodes whose recorded return differs more from their behavior policy's
+expected return. A uniform portion of sampling preserves coverage of every
+entry. Training corrects each sampled episode by its selection probability.
+Replay training uses a zero `entropy_weight` setting.
+
+An `ldp.neural-replay-checkpoint.v2` records the buffer fingerprint, sampler
+configuration and optimizer state. Resume requires the same ordered buffer
+snapshot and environment identities. A resumed run inherits the saved
+priority setting unless given the same value explicitly. Sampling is
+derived from the saved update count, so a split run reproduces the sequence
+of minibatches. `neural-replay-evaluate` calculates exact rewards for the
+specified finite environments.
 
 ## Run a text and tool episode
 

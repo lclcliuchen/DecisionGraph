@@ -1,0 +1,7 @@
+{
+  "schema": "ldp.policy-search.v2",
+  "width": 1,
+  "max_depth": 2,
+  "max_expansions": 16,
+  "max_transition_terms": 64
+}

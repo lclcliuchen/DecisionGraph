@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import torch
@@ -191,8 +191,7 @@ class PolicyTrainer:
         self._first, self._second = first, second
         self._completed_steps = step
 
-    def step(self) -> float:
-        """Apply one gradient-ascent update and return the pre-update minibatch objective."""
+    def _train_step(self, objective: Callable[[], torch.Tensor]) -> float:
         if self.completed_steps >= MAX_CHECKPOINT_STEPS:
             raise FormatError(
                 f"trainer reached the {MAX_CHECKPOINT_STEPS:,} step limit"
@@ -200,10 +199,7 @@ class PolicyTrainer:
         self.actor.zero_grad(set_to_none=True)
         try:
             with torch.enable_grad():
-                returns = self._batch().returns(
-                    self.actor, entropy_weight=self.spec.entropy_weight
-                )
-                mean = (returns / returns.numel()).sum()
+                mean = objective()
                 value = mean.item()
                 if not math.isfinite(value):
                     raise EvaluationError("minibatch objective is not finite")
@@ -218,6 +214,16 @@ class PolicyTrainer:
             return value
         finally:
             self.actor.zero_grad(set_to_none=True)
+
+    def _bellman_objective(self) -> torch.Tensor:
+        returns = self._batch().returns(
+            self.actor, entropy_weight=self.spec.entropy_weight
+        )
+        return (returns / returns.numel()).sum()
+
+    def step(self) -> float:
+        """Apply one gradient-ascent update and return the pre-update minibatch objective."""
+        return self._train_step(self._bellman_objective)
 
     def fit(self, steps: int) -> tuple[float, ...]:
         maximum = min(MAX_TRAIN_CALL_STEPS, MAX_CHECKPOINT_STEPS - self.completed_steps)

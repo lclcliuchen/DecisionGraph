@@ -1,0 +1,22 @@
+{
+  "schema": "ldp.policy-environment.v2",
+  "initial": "first",
+  "horizon": 2,
+  "discount": 0.5,
+  "states": {
+    "first": {
+      "inputs": {"load": 1},
+      "actions": {
+        "allocate": {"reward": 2, "next": "last"},
+        "defer": {"reward": 1, "next": "last"}
+      }
+    },
+    "last": {
+      "inputs": {"load": 2},
+      "actions": {
+        "allocate": {"reward": -3, "next": null},
+        "defer": {"reward": 5, "next": null}
+      }
+    }
+  }
+}

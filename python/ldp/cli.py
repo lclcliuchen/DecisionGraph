@@ -25,6 +25,7 @@ from .rollout import (
     score_episodes,
     verify_episode,
 )
+from .search import BeamSearchSettings, search_policy_environment, verify_policy_search
 from .tooling import (
     ChatCompletionsTransport,
     FixtureTransport,
@@ -63,6 +64,7 @@ def _parser() -> argparse.ArgumentParser:
     _rollout_parsers(commands.add_parser)
     _policy_parsers(commands.add_parser)
     _neural_parsers(commands.add_parser)
+    _replay_buffer_parsers(commands.add_parser)
     _tool_parsers(commands.add_parser)
     _evaluation_parsers(commands.add_parser)
     return parser
@@ -137,6 +139,17 @@ def _policy_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     policy_optimize.set_defaults(handler=_policy)
     policy_sample.set_defaults(handler=_policy)
     replay_policy.set_defaults(handler=_policy)
+    search = add_parser(
+        "policy-search", help="search action prefixes in a local environment"
+    )
+    replay_search = add_parser(
+        "replay-policy-search", help="verify a recorded search frontier"
+    )
+    for command in (search, replay_search):
+        command.add_argument("environment", type=Path)
+        command.add_argument("settings", type=Path)
+        command.add_argument("report", type=Path)
+        command.set_defaults(handler=_policy_search)
 
 
 def _neural_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -168,6 +181,43 @@ def _neural_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     neural_evaluate.set_defaults(handler=_neural)
     neural_sample.set_defaults(handler=_neural)
     replay_neural.set_defaults(handler=_neural)
+
+
+def _replay_buffer_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    initialize = add_parser(
+        "replay-buffer-init", help="create a bounded experience buffer"
+    )
+    initialize.add_argument("buffer", type=Path)
+    initialize.add_argument("--capacity", type=int, required=True)
+    append = add_parser("replay-buffer-add", help="verify and append seeded episodes")
+    append.add_argument("buffer", type=Path)
+    append.add_argument("behavior", type=Path)
+    append.add_argument("environment", type=Path)
+    append.add_argument("trace", type=Path)
+    status = add_parser(
+        "replay-buffer-status", help="verify and summarize an experience buffer"
+    )
+    status.add_argument("buffer", type=Path)
+    for command in (initialize, append, status):
+        command.set_defaults(handler=_replay_buffer)
+
+    train = add_parser(
+        "neural-replay-train", help="train a PyTorch policy on recorded experience"
+    )
+    train.add_argument("settings", type=Path)
+    train.add_argument("buffer", type=Path)
+    train.add_argument("checkpoint", type=Path)
+    train.add_argument("environments", nargs="+", type=Path)
+    train.add_argument("--steps", type=int, required=True)
+    train.add_argument("--resume", type=Path)
+    train.add_argument("--priority-alpha", type=float)
+    train.set_defaults(handler=_train_from_replay)
+    evaluate = add_parser(
+        "neural-replay-evaluate", help="score a frozen replay-trained policy"
+    )
+    evaluate.add_argument("checkpoint", type=Path)
+    evaluate.add_argument("environments", nargs="+", type=Path)
+    evaluate.set_defaults(handler=_evaluate_replay_checkpoint)
 
 
 def _tool_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -362,6 +412,18 @@ def _policy_records(
     return {"verified": verified}
 
 
+def _policy_search(command: argparse.Namespace) -> dict[str, object]:
+    environment = PolicyEnvironment.from_dict(_read_json(command.environment))
+    settings = BeamSearchSettings.from_dict(_read_json(command.settings))
+    if command.command == "policy-search":
+        _protect_inputs(command.report, command.environment, command.settings)
+        report = search_policy_environment(environment, settings)
+        write_traces(command.report, (report,))
+        return report.summary()
+    document = _read_bounded_json(command.report, label="policy search report")
+    return verify_policy_search(environment, settings, document).summary()
+
+
 def _neural(command: argparse.Namespace) -> dict[str, object]:
     try:
         from .neural import NeuralCheckpoint, PolicyTrainer, TrainerSpec, evaluate_actor
@@ -431,17 +493,99 @@ def _environments(paths: Sequence[Path]) -> list[PolicyEnvironment]:
     return environments
 
 
-def _read_tool_json(path: Path) -> object:
+def _replay_buffer(command: argparse.Namespace) -> dict[str, object]:
+    try:
+        from .neural import NeuralCheckpoint, ReplayBuffer
+    except ModuleNotFoundError as error:
+        if error.name != "torch":
+            raise
+        raise FormatError(
+            "experience replay requires PyTorch. Install ldp[neural]."
+        ) from error
+
+    if command.command == "replay-buffer-init":
+        return ReplayBuffer.create(command.buffer, capacity=command.capacity).summary()
+    buffer = ReplayBuffer(command.buffer)
+    if command.command == "replay-buffer-status":
+        return buffer.summary()
+    _protect_inputs(
+        command.buffer, command.behavior, command.environment, command.trace
+    )
+    checkpoint = NeuralCheckpoint.load(command.behavior)
+    environment = PolicyEnvironment.from_dict(_read_json(command.environment))
+    episodes = (
+        record
+        for _, record in read_records(
+            command.trace, PolicyEpisode.from_dict, id_label="episode"
+        )
+    )
+    inserted = buffer.append(checkpoint, environment, episodes)
+    return {**buffer.summary(), "inserted": inserted}
+
+
+def _train_from_replay(command: argparse.Namespace) -> dict[str, object]:
+    try:
+        from .neural import ReplayBuffer, ReplayCheckpoint, ReplayTrainer, TrainerSpec
+    except ModuleNotFoundError as error:
+        if error.name != "torch":
+            raise
+        raise FormatError(
+            "experience replay requires PyTorch. Install ldp[neural]."
+        ) from error
+
+    _protect_inputs(
+        command.checkpoint, command.settings, command.buffer, *command.environments
+    )
+    original = (
+        ReplayCheckpoint.load(command.resume) if command.resume is not None else None
+    )
+    trainer = ReplayTrainer(
+        TrainerSpec.from_dict(_read_json(command.settings)),
+        _environments(command.environments),
+        ReplayBuffer(command.buffer),
+        checkpoint=original,
+        priority_alpha=command.priority_alpha,
+    )
+    before = trainer.evaluate()
+    updates = trainer.fit(command.steps)
+    after = trainer.evaluate()
+    trainer.checkpoint().save(command.checkpoint)
+    return {
+        "buffer_sha256": trainer.buffer_fingerprint,
+        "completed_steps": trainer.completed_steps,
+        "updates": len(updates),
+        "baseline": before.to_dict(),
+        "final": after.to_dict(),
+    }
+
+
+def _evaluate_replay_checkpoint(command: argparse.Namespace) -> dict[str, object]:
+    try:
+        from .neural import ReplayCheckpoint, evaluate_actor
+    except ModuleNotFoundError as error:
+        if error.name != "torch":
+            raise
+        raise FormatError(
+            "experience replay requires PyTorch. Install ldp[neural]."
+        ) from error
+
+    actor = ReplayCheckpoint.load(command.checkpoint).actor()
+    return evaluate_actor(actor, _environments(command.environments)).to_dict()
+
+
+def _read_bounded_json(path: Path, *, label: str) -> object:
     with path.open("rb") as handle:
         payload = handle.read(_MAX_TOOL_DOCUMENT_BYTES + 1)
     if len(payload) > _MAX_TOOL_DOCUMENT_BYTES:
-        raise FormatError(
-            f"{path}: tool document exceeds {_MAX_TOOL_DOCUMENT_BYTES:,} bytes"
-        )
+        raise FormatError(f"{path}: {label} exceeds {_MAX_TOOL_DOCUMENT_BYTES:,} bytes")
     try:
         return decode(payload)
     except FormatError as error:
         raise FormatError(f"{path}: {error}") from error
+
+
+def _read_tool_json(path: Path) -> object:
+    return _read_bounded_json(path, label="tool document")
 
 
 def _tool_evaluation(command: argparse.Namespace) -> dict[str, object]:
