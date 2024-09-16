@@ -142,6 +142,15 @@ def read_records(
 
 
 def write_traces(path: str | Path, records: Iterable[_TraceDocument]) -> int:
+    return _write_documents(path, (record.to_dict() for record in records))
+
+
+def write_document(path: str | Path, document: dict[str, object]) -> None:
+    """Atomically write a single JSON document."""
+    _write_documents(path, (document,))
+
+
+def _write_documents(path: str | Path, documents: Iterable[dict[str, object]]) -> int:
     destination = Path(path)
     temporary: Path | None = None
     count = 0
@@ -155,8 +164,8 @@ def write_traces(path: str | Path, records: Iterable[_TraceDocument]) -> int:
             delete=False,
         ) as output:
             temporary = Path(output.name)
-            for record in records:
-                output.write(encode(record.to_dict()) + "\n")
+            for document in documents:
+                output.write(encode(document) + "\n")
                 count += 1
             output.flush()
             os.fsync(output.fileno())

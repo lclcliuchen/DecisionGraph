@@ -44,6 +44,24 @@ The operations above reference their arguments using an `args` array of node IDs
 
 Each line of a trace uses `ldp.trace.v2` and stores the graph's SHA-256 identifier, the case, typed outputs, and node values. The fingerprint is calculated from a sorted-key JSON encoding of the graph declaration. Declaration order within arrays contributes to the identity. The formats reject duplicate JSON keys and repeated case IDs within one file.
 
+### Compose typed graph modules
+
+Use `ldp.modules.v2` to describe modules with typed inputs, named outputs,
+local nodes, and reusable calls. The compiler validates the call graph and
+expands the chosen entry into an ordinary `ldp.graph.v2` document. All calls to
+the same module share its declared parameters. Expanded nodes retain their
+call path and source node in the Python provenance map.
+
+```sh
+ldp compile-modules examples/shared.modules.json shared.graph.json
+ldp inspect shared.graph.json
+```
+
+The compile command prints both graph fingerprints and maps qualified parameter
+names to literal nodes. Use those IDs with graph differentiation and policy
+optimization. In Python, `ModuleGraph.load(path)` exposes the linked graph,
+qualified parameters, provenance, and output gradients.
+
 ## Tune graph literals
 
 Evaluate alternative settings for a graph without changing its inputs, outputs,
@@ -217,6 +235,41 @@ retained frontier per layer. Replay recomputes these expansions and verifies
 the chosen sequence and stopping reason. The search uses a fixed decimal
 context internally and reports binary64 values. A tiny live probability can
 round to zero in the report while its state remains eligible for expansion.
+
+### Solve state-adaptive policies
+
+Use the same environment format to choose an action for each observed state
+and decision step. The solver computes the best expected discounted return
+within the finite horizon. It combines weighted rewards with the optimal
+continuation value at each possible successor.
+
+```sh
+ldp policy-solve examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json
+ldp replay-policy-solve examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json
+```
+
+The weighted service example chooses `allocate` first. At the next step it
+chooses `defer` if the observed state is `served` and `allocate` if it is
+`waiting`. The resulting expected return is 0.94. On the same environment,
+the best fixed action sequence returns 0.8.
+
+An `ldp.adaptive-policy.v2` document sets `max_depth`, `max_state_steps`,
+and `max_transition_terms`. Depth is capped at the environment's horizon.
+The solver visits each reachable state and step once, pooling repeated
+arrivals. It includes transitions under every declared action, with at most
+16,384 state-step pairs and 1,000,000 outcome terms. Exceeding a configured
+budget raises an error before the value calculations.
+
+The report records each action's expected return, probability of termination,
+and probability of reaching the horizon with a live state. The score uses
+immediate rewards through termination or the horizon. Alphabetical action
+order resolves ties in `comparison_value`, the decimal value used to choose
+an action. A SHA-256 seal binds the policy and its inputs. Replay checks the
+seal and recomputes the decisions. From Python, use `solve_adaptive_policy`
+and `verify_adaptive_policy` in `ldp.adaptive`, then call `policy.action(state,
+step)` with an observed state and zero-based step.
 
 ## Train a neural policy
 

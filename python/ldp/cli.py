@@ -10,13 +10,19 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
+from .adaptive import (
+    AdaptivePolicySettings,
+    solve_adaptive_policy,
+    verify_adaptive_policy,
+)
+from .composition import ModuleGraph
 from .decision import DecisionGraph
 from .experiment import run_case, score_traces, verify_trace
 from .formats import decode, encode
 from .policy import CategoricalPolicy, PolicyEnvironment
 from .policy_optimizer import optimize_policy
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode
-from .records import Case, Trace, read_records, write_traces
+from .records import Case, Trace, read_records, write_document, write_traces
 from .rollout import (
     Episode,
     EpisodeTrace,
@@ -73,6 +79,10 @@ def _parser() -> argparse.ArgumentParser:
 def _decision_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     inspect = add_parser("inspect", help="show graph fingerprints and scalar types")
     inspect.add_argument("graph", type=Path)
+    modules = add_parser("compile-modules", help="link typed modules into a graph")
+    modules.add_argument("manifest", type=Path)
+    modules.add_argument("graph", type=Path)
+    modules.set_defaults(handler=_compile_modules)
     run = add_parser("run", help="generate an atomic trace from JSONL cases")
     run.add_argument("graph", type=Path)
     run.add_argument("cases", type=Path)
@@ -150,6 +160,15 @@ def _policy_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
         command.add_argument("settings", type=Path)
         command.add_argument("report", type=Path)
         command.set_defaults(handler=_policy_search)
+    solve = add_parser("policy-solve", help="solve a finite state-adaptive policy")
+    replay_solve = add_parser(
+        "replay-policy-solve", help="recompute a sealed state-adaptive policy"
+    )
+    for command in (solve, replay_solve):
+        command.add_argument("environment", type=Path)
+        command.add_argument("settings", type=Path)
+        command.add_argument("report", type=Path)
+        command.set_defaults(handler=_policy_solve)
 
 
 def _neural_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -422,6 +441,18 @@ def _policy_search(command: argparse.Namespace) -> dict[str, object]:
         return report.summary()
     document = _read_bounded_json(command.report, label="policy search report")
     return verify_policy_search(environment, settings, document).summary()
+
+
+def _policy_solve(command: argparse.Namespace) -> dict[str, object]:
+    environment = PolicyEnvironment.from_dict(_read_json(command.environment))
+    settings = AdaptivePolicySettings.from_dict(_read_json(command.settings))
+    if command.command == "policy-solve":
+        _protect_inputs(command.report, command.environment, command.settings)
+        report = solve_adaptive_policy(environment, settings)
+        write_document(command.report, report.to_dict())
+        return report.summary()
+    document = _read_bounded_json(command.report, label="adaptive policy report")
+    return verify_adaptive_policy(environment, settings, document).summary()
 
 
 def _neural(command: argparse.Namespace) -> dict[str, object]:
@@ -722,6 +753,18 @@ def _graph_inspect(command: argparse.Namespace) -> dict[str, object]:
         "graph_sha256": graph.fingerprint,
         "inputs": dict(graph.input_kinds),
         "outputs": dict(graph.output_kinds),
+    }
+
+
+def _compile_modules(command: argparse.Namespace) -> dict[str, object]:
+    _protect_inputs(command.graph, command.manifest)
+    modules = ModuleGraph.load(command.manifest)
+    write_document(command.graph, modules.to_graph_dict())
+    return {
+        "entry": modules.entry,
+        "module_graph_sha256": modules.fingerprint,
+        "graph_sha256": modules.graph.fingerprint,
+        "parameters": dict(modules.parameters),
     }
 
 

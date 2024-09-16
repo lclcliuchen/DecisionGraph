@@ -1,0 +1,41 @@
+{
+  "schema": "ldp.modules.v2",
+  "entry": "score",
+  "modules": {
+    "affine": {
+      "inputs": {"x": "number"},
+      "parameters": {"scale": 2, "offset": 1},
+      "nodes": [
+        {"id": "scaled", "op": "multiply", "args": ["x", "scale"]},
+        {"id": "shifted", "op": "add", "args": ["scaled", "offset"]}
+      ],
+      "outputs": {"value": "shifted"}
+    },
+    "pair": {
+      "inputs": {"left": "number", "right": "number"},
+      "calls": [
+        {"id": "left_side", "module": "affine", "inputs": {"x": "left"}},
+        {"id": "right_side", "module": "affine", "inputs": {"x": "right"}}
+      ],
+      "nodes": [
+        {
+          "id": "product",
+          "op": "multiply",
+          "args": [{"call": "left_side", "output": "value"}, {"call": "right_side", "output": "value"}]
+        }
+      ],
+      "outputs": {"value": "product"}
+    },
+    "score": {
+      "inputs": {"x": "number", "y": "number"},
+      "calls": [
+        {"id": "decorate", "module": "affine", "inputs": {"x": {"call": "pairing", "output": "value"}}},
+        {"id": "pairing", "module": "pair", "inputs": {"left": "x", "right": "y"}}
+      ],
+      "outputs": {
+        "score": {"call": "decorate", "output": "value"},
+        "pair_score": {"call": "pairing", "output": "value"}
+      }
+    }
+  }
+}
