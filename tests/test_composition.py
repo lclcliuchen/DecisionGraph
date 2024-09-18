@@ -54,6 +54,55 @@ def test_cli_compiles_directly_into_a_readable_graph(tmp_path, capsys):
     assert graph.evaluate({"x": 3, "y": 4}).outputs["score"] == 127
 
 
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"schema": "ldp.modules.v1"}, "schema must"),
+        ({"modules": {}}, "requires 1 to"),
+        ({"modules": []}, "module graph names must be an object"),
+        ({"entry": "undeclared"}, "entry module .* is not declared"),
+    ],
+)
+def test_manifest_rejects_invalid_top_level_contract(declaration, change, message):
+    with pytest.raises(FormatError, match=message):
+        ModuleGraph.from_dict({**declaration, **change})
+
+
+def test_module_loader_reports_the_invalid_source_path(tmp_path, declaration):
+    path = tmp_path / "broken.json"
+    declaration["modules"]["pair"]["calls"][0]["module"] = "missing"
+    path.write_text(json.dumps(declaration), encoding="utf-8")
+    with pytest.raises(
+        FormatError, match=r"broken.json: .*undeclared module 'missing'"
+    ):
+        ModuleGraph.load(path)
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement", "message"),
+    [
+        ("nodes", {"not": "an array"}, "nodes must be an array"),
+        ("nodes", [None], "node must be an object"),
+        ("nodes", [{"id": "ghost", "op": "input"}], "declare inputs"),
+        (
+            "nodes",
+            [{"id": "scaled", "op": "multiply", "args": {}}],
+            "args must be an array",
+        ),
+        ("inputs", {"x": 1}, "unknown type"),
+        ("inputs", {"x": "complex"}, "unknown type"),
+        ("outputs", {}, "at least one output"),
+        ("outputs", {"value": "unknown"}, "references unknown value or call"),
+    ],
+)
+def test_module_declarations_preserve_typed_graph_constraints(
+    declaration, field, replacement, message
+):
+    declaration["modules"]["affine"][field] = replacement
+    with pytest.raises(FormatError, match=message):
+        ModuleGraph.from_dict(declaration)
+
+
 def test_shared_parameter_gradients_match_closed_form_and_finite_difference(
     declaration,
 ):

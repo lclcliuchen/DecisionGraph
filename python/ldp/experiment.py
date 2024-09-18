@@ -11,8 +11,11 @@ from .records import Case, Trace, validate_expectations
 from .values import FormatError, Value, kind_of
 
 
-class ReplayMismatch(ValueError):
+class ReplayMismatchError(ValueError):
     """A saved trace differs from its graph's deterministic evaluation."""
+
+
+ReplayMismatch = ReplayMismatchError
 
 
 def run_case(graph: DecisionGraph, case: Case) -> Trace:

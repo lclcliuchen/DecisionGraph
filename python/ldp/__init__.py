@@ -8,7 +8,14 @@ from .adaptive import (
 )
 from .composition import ModuleGraph, ModuleOrigin
 from .decision import DecisionGraph, Evaluation, EvaluationError, Step
-from .experiment import ReplayMismatch, Score, run_case, score_traces, verify_trace
+from .experiment import (
+    ReplayMismatch,
+    ReplayMismatchError,
+    Score,
+    run_case,
+    score_traces,
+    verify_trace,
+)
 from .policy import CategoricalPolicy, PolicyEnvironment, PolicyObjective
 from .policy_optimizer import PolicyOptimization, PolicyUpdate, optimize_policy
 from .policy_records import PolicyEpisode, PolicyStep
@@ -47,6 +54,7 @@ __all__ = [
     "PolicyStep",
     "PolicyUpdate",
     "ReplayMismatch",
+    "ReplayMismatchError",
     "RolloutPlan",
     "RolloutScore",
     "Score",
