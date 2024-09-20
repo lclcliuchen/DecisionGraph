@@ -16,6 +16,13 @@ from .experiment import (
     score_traces,
     verify_trace,
 )
+from .gradients import directional_derivatives
+from .off_policy import (
+    OffPolicyReport,
+    OffPolicySettings,
+    evaluate_off_policy,
+    verify_off_policy,
+)
 from .policy import CategoricalPolicy, PolicyEnvironment, PolicyObjective
 from .policy_optimizer import PolicyOptimization, PolicyUpdate, optimize_policy
 from .policy_records import PolicyEpisode, PolicyStep
@@ -47,6 +54,8 @@ __all__ = [
     "Kind",
     "ModuleGraph",
     "ModuleOrigin",
+    "OffPolicyReport",
+    "OffPolicySettings",
     "PolicyEnvironment",
     "PolicyEpisode",
     "PolicyObjective",
@@ -63,6 +72,8 @@ __all__ = [
     "Trace",
     "Trial",
     "Value",
+    "directional_derivatives",
+    "evaluate_off_policy",
     "optimize_policy",
     "run_case",
     "run_episode",
@@ -72,5 +83,6 @@ __all__ = [
     "tune_literals",
     "verify_adaptive_policy",
     "verify_episode",
+    "verify_off_policy",
     "verify_trace",
 ]

@@ -1,0 +1,7 @@
+{
+  "schema": "ldp.off-policy-settings.v2",
+  "max_episodes": 2048,
+  "max_steps": 4096,
+  "max_support_terms": 256,
+  "model_reference": true
+}

@@ -1,0 +1,11 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {"id": "load", "op": "input", "name": "load", "type": "number"},
+    {"id": "zero", "op": "literal", "value": 0},
+    {"id": "log-odds", "op": "literal", "value": -1.0986122886681098},
+    {"id": "neutral", "op": "multiply", "args": ["load", "zero"]},
+    {"id": "allocate", "op": "add", "args": ["neutral", "log-odds"]}
+  ],
+  "outputs": {"allocate": "allocate", "defer": "neutral"}
+}

@@ -19,6 +19,7 @@ from .composition import ModuleGraph
 from .decision import DecisionGraph
 from .experiment import run_case, score_traces, verify_trace
 from .formats import decode, encode
+from .off_policy import OffPolicySettings, evaluate_off_policy, verify_off_policy
 from .policy import CategoricalPolicy, PolicyEnvironment
 from .policy_optimizer import optimize_policy
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode
@@ -169,6 +170,21 @@ def _policy_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
         command.add_argument("settings", type=Path)
         command.add_argument("report", type=Path)
         command.set_defaults(handler=_policy_solve)
+    off_policy = add_parser(
+        "policy-off-policy",
+        help="estimate a target policy from verified behavior traces",
+    )
+    replay_off_policy = add_parser(
+        "replay-policy-off-policy", help="recompute a sealed off-policy evaluation"
+    )
+    for command in (off_policy, replay_off_policy):
+        command.add_argument("behavior", type=Path)
+        command.add_argument("target", type=Path)
+        command.add_argument("environment", type=Path)
+        command.add_argument("trace", type=Path)
+        command.add_argument("settings", type=Path)
+        command.add_argument("report", type=Path)
+        command.set_defaults(handler=_off_policy)
 
 
 def _neural_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -453,6 +469,33 @@ def _policy_solve(command: argparse.Namespace) -> dict[str, object]:
         return report.summary()
     document = _read_bounded_json(command.report, label="adaptive policy report")
     return verify_adaptive_policy(environment, settings, document).summary()
+
+
+def _off_policy(command: argparse.Namespace) -> dict[str, object]:
+    environment = PolicyEnvironment.from_dict(_read_json(command.environment))
+    behavior = CategoricalPolicy(DecisionGraph.load(command.behavior), environment)
+    target = CategoricalPolicy(DecisionGraph.load(command.target), environment)
+    settings = OffPolicySettings.from_dict(_read_json(command.settings))
+    episodes = (
+        episode
+        for _, episode in read_records(
+            command.trace, PolicyEpisode.from_dict, id_label="episode"
+        )
+    )
+    if command.command == "policy-off-policy":
+        _protect_inputs(
+            command.report,
+            command.behavior,
+            command.target,
+            command.environment,
+            command.trace,
+            command.settings,
+        )
+        report = evaluate_off_policy(behavior, target, episodes, settings)
+        write_document(command.report, report.to_dict())
+        return report.summary()
+    document = _read_bounded_json(command.report, label="off-policy report")
+    return verify_off_policy(behavior, target, episodes, settings, document).summary()
 
 
 def _neural(command: argparse.Namespace) -> dict[str, object]:

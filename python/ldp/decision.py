@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import operator
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -11,6 +12,7 @@ from itertools import starmap
 from pathlib import Path
 from types import MappingProxyType
 
+from . import scalar_operations as numeric
 from .formats import decode, encode, fields
 from .values import FormatError, Kind, Value, identifier, kind_of, scalar, scalar_fields
 
@@ -39,6 +41,8 @@ class _Rule:
     parameters: tuple[Kind | None, ...]
     returns: Kind | None
     apply: Callable[..., Value]
+    pullback: numeric.Pullback | None = None
+    selector: Callable[[Value], int] | None = None
 
     def result_kind(self, actual: tuple[Kind, ...], where: str) -> Kind:
         if len(actual) != len(self.parameters):
@@ -60,22 +64,40 @@ class _Rule:
         return result
 
 
+def _numeric_rule(
+    arity: int, apply: Callable[..., float], pullback: numeric.Pullback
+) -> _Rule:
+    return _Rule((Kind.NUMBER,) * arity, Kind.NUMBER, apply, pullback=pullback)
+
+
+def _select_index(test: Value) -> int:
+    return 1 if test else 2
+
+
+def _select(test: Value, yes: Value, no: Value) -> Value:
+    return (test, yes, no)[_select_index(test)]
+
+
 _NUMBERS = (Kind.NUMBER, Kind.NUMBER)
 _BOOLEANS = (Kind.BOOLEAN, Kind.BOOLEAN)
 _RULES = {
-    "add": _Rule(_NUMBERS, Kind.NUMBER, operator.add),
-    "subtract": _Rule(_NUMBERS, Kind.NUMBER, operator.sub),
-    "multiply": _Rule(_NUMBERS, Kind.NUMBER, operator.mul),
-    "divide": _Rule(_NUMBERS, Kind.NUMBER, operator.truediv),
+    "add": _numeric_rule(2, operator.add, numeric.add_pullback),
+    "subtract": _numeric_rule(2, operator.sub, numeric.subtract_pullback),
+    "multiply": _numeric_rule(2, operator.mul, numeric.multiply_pullback),
+    "divide": _numeric_rule(2, operator.truediv, numeric.divide_pullback),
+    "exp": _numeric_rule(1, math.exp, numeric.exp_pullback),
+    "log": _numeric_rule(1, numeric.log, numeric.log_pullback),
+    "sigmoid": _numeric_rule(1, numeric.sigmoid, numeric.sigmoid_pullback),
+    "softplus": _numeric_rule(1, numeric.softplus, numeric.softplus_pullback),
+    "tanh": _numeric_rule(1, math.tanh, numeric.tanh_pullback),
+    "sqrt": _numeric_rule(1, numeric.sqrt, numeric.sqrt_pullback),
     "less_than": _Rule(_NUMBERS, Kind.BOOLEAN, operator.lt),
     "at_least": _Rule(_NUMBERS, Kind.BOOLEAN, operator.ge),
     "equals": _Rule((None, None), Kind.BOOLEAN, operator.eq),
     "both": _Rule(_BOOLEANS, Kind.BOOLEAN, operator.and_),
     "either": _Rule(_BOOLEANS, Kind.BOOLEAN, operator.or_),
     "negate": _Rule((Kind.BOOLEAN,), Kind.BOOLEAN, operator.not_),
-    "select": _Rule(
-        (Kind.BOOLEAN, None, None), None, lambda test, yes, no: yes if test else no
-    ),
+    "select": _Rule((Kind.BOOLEAN, None, None), None, _select, selector=_select_index),
 }
 
 

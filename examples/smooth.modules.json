@@ -1,0 +1,35 @@
+{
+  "schema": "ldp.modules.v2",
+  "entry": "pair_score",
+  "modules": {
+    "smooth": {
+      "inputs": {"x": "number"},
+      "parameters": {"gain": 2, "bias": 0.3},
+      "nodes": [
+        {"id": "scaled", "op": "multiply", "args": ["gain", "x"]},
+        {"id": "affine", "op": "add", "args": ["scaled", "bias"]},
+        {"id": "activation", "op": "softplus", "args": ["affine"]}
+      ],
+      "outputs": {"value": "activation"}
+    },
+    "pair_score": {
+      "inputs": {"left": "number", "right": "number"},
+      "calls": [
+        {"id": "left_call", "module": "smooth", "inputs": {"x": "left"}},
+        {"id": "right_call", "module": "smooth", "inputs": {"x": "right"}}
+      ],
+      "nodes": [
+        {
+          "id": "total",
+          "op": "add",
+          "args": [
+            {"call": "left_call", "output": "value"},
+            {"call": "right_call", "output": "value"}
+          ]
+        },
+        {"id": "score", "op": "tanh", "args": ["total"]}
+      ],
+      "outputs": {"score": "score", "total": "total"}
+    }
+  }
+}

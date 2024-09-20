@@ -13,7 +13,7 @@ from typing import Any
 
 from .decision import GRAPH_SCHEMA, DecisionGraph, Evaluation
 from .formats import decode, encode, fields
-from .gradients import LiteralGradient
+from .gradients import LiteralGradient, directional_derivatives
 from .values import FormatError, Kind, identifier, number, scalar
 
 MODULE_SCHEMA = "ldp.modules.v2"
@@ -549,3 +549,27 @@ class ModuleGraph:
         )
         result = derivative.apply(self.evaluate(inputs), cotangents)
         return {name: result[self.parameters[name]] for name in names}
+
+    def directional_derivatives(
+        self,
+        inputs: Mapping[str, object],
+        *,
+        input_directions: Mapping[str, object] | None = None,
+        parameter_directions: Mapping[str, object] | None = None,
+        outputs: Iterable[str] | None = None,
+    ) -> dict[str, float]:
+        literals = {}
+        if parameter_directions is not None:
+            if not isinstance(parameter_directions, Mapping):
+                raise FormatError("module parameter directions must be an object")
+            for name, value in parameter_directions.items():
+                if not isinstance(name, str) or name not in self.parameters:
+                    raise FormatError(f"unknown module parameter {name!r}")
+                literals[self.parameters[name]] = value
+        return directional_derivatives(
+            self.graph,
+            inputs,
+            input_directions=input_directions,
+            literal_directions=literals,
+            outputs=outputs,
+        )

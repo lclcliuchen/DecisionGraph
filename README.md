@@ -30,6 +30,9 @@ A graph object uses the `ldp.graph.v2` schema. It contains a `nodes` array and a
 | `input` | A case field named by `name`, with `type` of `number`, `boolean`, or `label` | That typed value |
 | `literal` | A scalar `value` | That typed constant |
 | `add`, `subtract`, `multiply`, `divide` | Two numbers | A number |
+| `exp`, `sigmoid`, `softplus`, `tanh` | One number | A number |
+| `log` | One positive number | A number |
+| `sqrt` | One nonnegative number | A number |
 | `less_than`, `at_least` | Two numbers | A boolean |
 | `equals` | Two values with the same type | A boolean |
 | `both`, `either` | Two booleans | A boolean |
@@ -61,6 +64,20 @@ The compile command prints both graph fingerprints and maps qualified parameter
 names to literal nodes. Use those IDs with graph differentiation and policy
 optimization. In Python, `ModuleGraph.load(path)` exposes the linked graph,
 qualified parameters, provenance, and output gradients.
+
+### Compute directional derivatives
+
+Use `directional_derivatives(graph, inputs, input_directions=...,
+literal_directions=...)` to propagate a combined perturbation through a graph.
+Directions are finite scalars indexed by input name and literal ID. Choose
+numeric outputs with `outputs=[...]`. Module graphs expose the same operation
+through `ModuleGraph.directional_derivatives`, with `parameter_directions`
+indexed by qualified module parameters.
+
+The derivative follows the selected branch when its condition is independent
+of the supplied directions. Graph evaluation requires finite outputs and checks
+the domain of each operation. Square root at zero is valid for evaluation and
+has no finite derivative for an active nonzero direction.
 
 ## Tune graph literals
 
@@ -193,6 +210,28 @@ outcomes, their draws and probabilities, the transitions, and the discounted
 return. `replay-policy` recomputes the trajectory and checks each recorded
 value. A sampled return describes one path. Optimization uses the value
 table over the entire model of the environment.
+
+### Evaluate a target policy from recorded experience
+
+Sample episodes with the behavior graph, then evaluate a separate target
+graph against the same environment. The estimator replays every behavior
+episode before using its recorded probabilities and rewards.
+
+```sh
+ldp policy-sample examples/service.policy.graph.json examples/service.neural.uncertain.json \
+  behavior.jsonl --count 256 --seed 50
+ldp policy-off-policy examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+  examples/service.neural.uncertain.json behavior.jsonl examples/service.off-policy.json off-policy.json
+ldp replay-policy-off-policy examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+  examples/service.neural.uncertain.json behavior.jsonl examples/service.off-policy.json off-policy.json
+```
+
+The report includes ordinary, per-decision, and normalized importance-weighted
+estimates, along with effective sample sizes and support diagnostics. Episodes
+that end early contribute zero future rewards while retaining their last
+prefix weight for normalization. A structural support gap makes the estimates
+unavailable. An empty empirical weight makes the normalized estimate undefined.
+Enable `model_reference` for a separately computed exact-return reference.
 
 ### Search action sequences
 
