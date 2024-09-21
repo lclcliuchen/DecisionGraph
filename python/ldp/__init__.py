@@ -8,6 +8,12 @@ from .adaptive import (
 )
 from .composition import ModuleGraph, ModuleOrigin
 from .decision import DecisionGraph, Evaluation, EvaluationError, Step
+from .doubly_robust import (
+    DoublyRobustReport,
+    DoublyRobustSettings,
+    evaluate_doubly_robust,
+    verify_doubly_robust,
+)
 from .experiment import (
     ReplayMismatch,
     ReplayMismatchError,
@@ -36,6 +42,14 @@ from .rollout import (
     score_episodes,
     verify_episode,
 )
+from .trust_region import (
+    PolicyFisher,
+    TrustRegionReport,
+    TrustRegionSettings,
+    optimize_trust_region,
+    policy_fisher,
+    verify_trust_region,
+)
 from .tuning import HoldoutResult, SweepResult, Trial, tune_literals
 from .values import FormatError, Kind, Value
 
@@ -45,6 +59,8 @@ __all__ = [
     "Case",
     "CategoricalPolicy",
     "DecisionGraph",
+    "DoublyRobustReport",
+    "DoublyRobustSettings",
     "Episode",
     "EpisodeTrace",
     "Evaluation",
@@ -58,6 +74,7 @@ __all__ = [
     "OffPolicySettings",
     "PolicyEnvironment",
     "PolicyEpisode",
+    "PolicyFisher",
     "PolicyObjective",
     "PolicyOptimization",
     "PolicyStep",
@@ -71,10 +88,15 @@ __all__ = [
     "SweepResult",
     "Trace",
     "Trial",
+    "TrustRegionReport",
+    "TrustRegionSettings",
     "Value",
     "directional_derivatives",
+    "evaluate_doubly_robust",
     "evaluate_off_policy",
     "optimize_policy",
+    "optimize_trust_region",
+    "policy_fisher",
     "run_case",
     "run_episode",
     "score_episodes",
@@ -82,7 +104,9 @@ __all__ = [
     "solve_adaptive_policy",
     "tune_literals",
     "verify_adaptive_policy",
+    "verify_doubly_robust",
     "verify_episode",
     "verify_off_policy",
     "verify_trace",
+    "verify_trust_region",
 ]

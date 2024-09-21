@@ -17,6 +17,11 @@ from .adaptive import (
 )
 from .composition import ModuleGraph
 from .decision import DecisionGraph
+from .doubly_robust import (
+    DoublyRobustSettings,
+    evaluate_doubly_robust,
+    verify_doubly_robust,
+)
 from .experiment import run_case, score_traces, verify_trace
 from .formats import decode, encode
 from .off_policy import OffPolicySettings, evaluate_off_policy, verify_off_policy
@@ -55,6 +60,7 @@ from .tooling.evaluation import (
     verify_tool_evaluation,
     verify_tool_prompt_search,
 )
+from .trust_region import optimize_trust_region, verify_trust_region
 from .tuning import tune_literals
 from .values import FormatError, integer
 
@@ -185,6 +191,36 @@ def _policy_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
         command.add_argument("settings", type=Path)
         command.add_argument("report", type=Path)
         command.set_defaults(handler=_off_policy)
+    doubly_robust = add_parser(
+        "policy-doubly-robust",
+        help="adjust a working policy model with verified logged residuals",
+    )
+    replay_doubly_robust = add_parser(
+        "replay-policy-doubly-robust", help="recompute a sealed doubly robust report"
+    )
+    for command in (doubly_robust, replay_doubly_robust):
+        for field in (
+            "behavior",
+            "target",
+            "environment",
+            "model",
+            "trace",
+            "settings",
+            "report",
+        ):
+            command.add_argument(field, type=Path)
+        command.set_defaults(handler=_doubly_robust)
+    trust = add_parser(
+        "policy-trust-region",
+        help="optimize literals within a weighted KL trust region",
+    )
+    replay_trust = add_parser(
+        "replay-policy-trust-region", help="verify a recorded trust-region optimization"
+    )
+    for command in (trust, replay_trust):
+        for field in ("graph", "environment", "settings", "report"):
+            command.add_argument(field, type=Path)
+        command.set_defaults(handler=_trust_region)
 
 
 def _neural_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -471,17 +507,22 @@ def _policy_solve(command: argparse.Namespace) -> dict[str, object]:
     return verify_adaptive_policy(environment, settings, document).summary()
 
 
-def _off_policy(command: argparse.Namespace) -> dict[str, object]:
+def _logged_policies(command: argparse.Namespace):
     environment = PolicyEnvironment.from_dict(_read_json(command.environment))
     behavior = CategoricalPolicy(DecisionGraph.load(command.behavior), environment)
     target = CategoricalPolicy(DecisionGraph.load(command.target), environment)
-    settings = OffPolicySettings.from_dict(_read_json(command.settings))
     episodes = (
         episode
         for _, episode in read_records(
             command.trace, PolicyEpisode.from_dict, id_label="episode"
         )
     )
+    return behavior, target, episodes
+
+
+def _off_policy(command: argparse.Namespace) -> dict[str, object]:
+    behavior, target, episodes = _logged_policies(command)
+    settings = OffPolicySettings.from_dict(_read_json(command.settings))
     if command.command == "policy-off-policy":
         _protect_inputs(
             command.report,
@@ -496,6 +537,51 @@ def _off_policy(command: argparse.Namespace) -> dict[str, object]:
         return report.summary()
     document = _read_bounded_json(command.report, label="off-policy report")
     return verify_off_policy(behavior, target, episodes, settings, document).summary()
+
+
+def _doubly_robust(command: argparse.Namespace) -> dict[str, object]:
+    behavior, target, episodes = _logged_policies(command)
+    model = PolicyEnvironment.from_dict(_read_json(command.model))
+    settings = DoublyRobustSettings.from_dict(_read_json(command.settings))
+    if command.command == "policy-doubly-robust":
+        _protect_inputs(
+            command.report,
+            command.behavior,
+            command.target,
+            command.environment,
+            command.model,
+            command.trace,
+            command.settings,
+        )
+        report = evaluate_doubly_robust(behavior, target, model, episodes, settings)
+        write_document(command.report, report.to_dict())
+        return report.summary()
+    document = _read_bounded_json(command.report, label="doubly robust policy report")
+    return verify_doubly_robust(
+        behavior, target, model, episodes, settings, document
+    ).summary()
+
+
+def _trust_region(command: argparse.Namespace) -> dict[str, object]:
+    graph = _read_json(command.graph)
+    environment = PolicyEnvironment.from_dict(_read_json(command.environment))
+    settings = _read_json(command.settings)
+    if command.command == "policy-trust-region":
+        _protect_inputs(
+            command.report, command.graph, command.environment, command.settings
+        )
+        report = optimize_trust_region(graph, environment, settings)
+        write_document(command.report, report.to_dict())
+    else:
+        document = _read_bounded_json(
+            command.report, label="policy trust-region report"
+        )
+        report = verify_trust_region(graph, environment, settings, document)
+    return {
+        "accepted_updates": len(report.updates),
+        "selected": report.selected.to_dict(),
+        "stop_reason": report.stop_reason,
+    }
 
 
 def _neural(command: argparse.Namespace) -> dict[str, object]:

@@ -172,6 +172,23 @@ Sixty accepted updates raise it to about 1.382 on the declared environment.
 The exported graph can run in `policy-evaluate`, `policy-sample`, or the
 ordinary `run` command with suitable cases.
 
+### Optimize in a KL trust region
+
+```sh
+ldp policy-trust-region examples/service.policy.graph.json examples/service.policy.environment.json \
+  examples/service.policy.trust-region.json service.trust.json
+ldp replay-policy-trust-region examples/service.policy.graph.json examples/service.policy.environment.json \
+  examples/service.policy.trust-region.json service.trust.json
+```
+
+The optimizer uses a damped Fisher matrix to propose a literal update. It
+weights each state by the current policy's normalized discounted occupancy
+and accepts an update only if its measured expected KL stays within the
+specified radius and exact expected return improves. The report includes
+accepted returns and KL values, backtracking fractions, the stop reason, and
+the selected graph. The same report can be verified through `verify_trust_region`.
+Use `policy_fisher` to inspect the geometry without training.
+
 ### Environment and objective
 
 The `ldp.policy-environment.v2` document declares an initial state, a horizon
@@ -232,6 +249,25 @@ that end early contribute zero future rewards while retaining their last
 prefix weight for normalization. A structural support gap makes the estimates
 unavailable. An empty empirical weight makes the normalized estimate undefined.
 Enable `model_reference` for a separately computed exact-return reference.
+
+### Correct a working model with observed residuals
+
+```sh
+ldp policy-doubly-robust examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+  examples/service.neural.uncertain.json examples/service.doubly-robust.model.json \
+  behavior.jsonl examples/service.doubly-robust.json doubly-robust.json
+ldp replay-policy-doubly-robust examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+  examples/service.neural.uncertain.json examples/service.doubly-robust.model.json \
+  behavior.jsonl examples/service.doubly-robust.json doubly-robust.json
+```
+
+Use behavior traces from the preceding example. The working model shares the
+same state, action, observation, and horizon contracts. Its reward and transition
+values can differ. The report separates the working model's predicted return
+from the importance-weighted Bellman residuals observed in the trajectories.
+It includes the ordinary estimate, effective sample sizes, and coverage of
+target actions. A structural support gap makes the estimates unavailable.
+The report also labels steps for which no sampled prefix has positive weight.
 
 ### Search action sequences
 
