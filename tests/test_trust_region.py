@@ -13,6 +13,7 @@ from ldp import (
     PolicyEnvironment,
     ReplayMismatch,
 )
+from ldp.cli import main
 from ldp.trust_region import (
     discounted_occupancy,
     expected_policy_kl,
@@ -30,6 +31,27 @@ def service():
         json.loads((EXAMPLES / f"service.policy.{suffix}.json").read_text())
         for suffix in ("graph", "environment", "trust-region")
     )
+
+
+def test_cli_replays_a_trust_region_receipt_and_rejects_altered_metrics(
+    tmp_path, capsys
+):
+    arguments = [
+        str(EXAMPLES / f"service.policy.{kind}.json")
+        for kind in ("graph", "environment", "trust-region")
+    ]
+    report = tmp_path / "trust-region.json"
+    assert main(["policy-trust-region", *arguments, str(report)]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["accepted_updates"] > 0
+    assert main(["replay-policy-trust-region", *arguments, str(report)]) == 0
+    assert json.loads(capsys.readouterr().out) == summary
+
+    document = json.loads(report.read_bytes())
+    document["stop_reason"] = "altered"
+    report.write_text(json.dumps(document), encoding="utf-8")
+    assert main(["replay-policy-trust-region", *arguments, str(report)]) == 1
+    assert "trust-region report differs" in capsys.readouterr().err
 
 
 def with_parameters(document, **parameters):

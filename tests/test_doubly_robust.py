@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.decision import DecisionGraph
 from ldp.doubly_robust import (
     DoublyRobustSettings,
@@ -27,6 +28,37 @@ _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 def _read(name):
     return json.loads((_EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+def test_cli_verifies_report_and_protects_the_behavior_log(tmp_path, capsys):
+    behavior = _EXAMPLES / "service.policy.graph.json"
+    target = _EXAMPLES / "service.off-policy.target.graph.json"
+    environment = _EXAMPLES / "service.neural.uncertain.json"
+    model = _EXAMPLES / "service.doubly-robust.model.json"
+    settings = _EXAMPLES / "service.doubly-robust.json"
+    trace = tmp_path / "behavior.jsonl"
+    report = tmp_path / "evaluation.json"
+    sample = list(map(str, (behavior, environment, trace)))
+    arguments = list(map(str, (behavior, target, environment, model, trace, settings)))
+
+    assert main(["policy-sample", *sample, "--count", "8", "--seed", "50"]) == 0
+    capsys.readouterr()
+    original_trace = trace.read_bytes()
+    assert main(["policy-doubly-robust", *arguments, str(trace)]) == 1
+    assert "output would overwrite input" in capsys.readouterr().err
+    assert trace.read_bytes() == original_trace
+
+    assert main(["policy-doubly-robust", *arguments, str(report)]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    recorded = json.loads(report.read_bytes())
+    assert summary["report_sha256"] == recorded["sha256"]
+    assert main(["replay-policy-doubly-robust", *arguments, str(report)]) == 0
+    assert json.loads(capsys.readouterr().out) == summary
+
+    recorded["sha256"] = "0" * 64
+    report.write_text(json.dumps(recorded), encoding="utf-8")
+    assert main(["replay-policy-doubly-robust", *arguments, str(report)]) == 1
+    assert "report seal differs" in capsys.readouterr().err
 
 
 def _graph(logits):
