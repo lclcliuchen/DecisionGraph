@@ -330,6 +330,23 @@ def _execute_calls(
     return tuple(results), errors
 
 
+def _request_fields(
+    episode: ToolEpisode, conversation: list[dict[str, object]]
+) -> dict[str, object]:
+    fields_for_request: dict[str, object] = {
+        "model": episode.model,
+        "messages": conversation,
+        "n": 1,
+        "stream": False,
+        "max_completion_tokens": episode.limits.completion_tokens,
+    }
+    if episode.tools:
+        fields_for_request["tools"] = [
+            tool.model_definition() for tool in episode.tools
+        ]
+    return fields_for_request
+
+
 def run_tool_episode(
     episode: ToolEpisode,
     transport: ModelTransport,
@@ -339,17 +356,7 @@ def run_tool_episode(
     """Run one episode with explicit limits on attempts, calls and failures."""
     conversation = _conversation(episode, memory)
     registry = {tool.name: tool for tool in episode.tools}
-    fields_for_request: dict[str, object] = {
-        "model": episode.model,
-        "messages": conversation,
-        "n": 1,
-        "stream": False,
-        "max_completion_tokens": episode.limits.completion_tokens,
-    }
-    if registry:
-        fields_for_request["tools"] = [
-            tool.model_definition() for tool in episode.tools
-        ]
+    fields_for_request = _request_fields(episode, conversation)
     attempts: list[ModelAttempt] = []
     call_ids: set[str] = set()
     model_errors = calls_used = tool_errors = 0

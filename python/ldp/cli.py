@@ -60,6 +60,8 @@ from .tooling.evaluation import (
     verify_tool_evaluation,
     verify_tool_prompt_search,
 )
+from .tooling.search import search_tool_episode, verify_tool_search
+from .tooling.search_data import ToolSearchFixtures, ToolSearchSettings
 from .trust_region import optimize_trust_region, verify_trust_region
 from .tuning import tune_literals
 from .values import FormatError, integer
@@ -290,6 +292,23 @@ def _replay_buffer_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -
     evaluate.add_argument("environments", nargs="+", type=Path)
     evaluate.set_defaults(handler=_evaluate_replay_checkpoint)
 
+    adaptive = add_parser(
+        "neural-adaptive-replay-train",
+        help="train with refreshed and corrected replay priorities",
+    )
+    for path in ("settings", "sampler", "buffer", "checkpoint"):
+        adaptive.add_argument(path, type=Path)
+    adaptive.add_argument("environments", nargs="+", type=Path)
+    adaptive.add_argument("--steps", type=int, required=True)
+    adaptive.add_argument("--resume", type=Path)
+    adaptive_evaluate = add_parser(
+        "neural-adaptive-replay-evaluate", help="score an adaptive replay checkpoint"
+    )
+    adaptive_evaluate.add_argument("checkpoint", type=Path)
+    adaptive_evaluate.add_argument("environments", nargs="+", type=Path)
+    for command in (adaptive, adaptive_evaluate):
+        command.set_defaults(handler=_adaptive_replay)
+
 
 def _tool_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     tool_run = add_parser("tool-run", help="run a bounded text and tool episode")
@@ -369,6 +388,15 @@ def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
         parser.add_argument(
             "--fixtures", type=Path, help="also verify the original reply cache"
         )
+
+    beam = add_parser("tool-search", help="search branches of an offline tool episode")
+    replay_beam = add_parser(
+        "replay-tool-search", help="rebuild and verify an offline tool search"
+    )
+    for parser in (beam, replay_beam):
+        for path in ("episode", "fixtures", "settings", "report"):
+            parser.add_argument(path, type=Path)
+        parser.set_defaults(handler=_tool_beam)
 
 
 def _run(graph: DecisionGraph, cases: Path) -> Iterator[Trace]:
@@ -733,6 +761,63 @@ def _evaluate_replay_checkpoint(command: argparse.Namespace) -> dict[str, object
     return evaluate_actor(actor, _environments(command.environments)).to_dict()
 
 
+def _adaptive_replay(command: argparse.Namespace) -> dict[str, object]:
+    try:
+        from .neural import (
+            AdaptiveReplayCheckpoint,
+            AdaptiveReplaySettings,
+            AdaptiveReplayTrainer,
+            ReplayBuffer,
+            TrainerSpec,
+            evaluate_actor,
+        )
+    except ModuleNotFoundError as error:
+        if error.name != "torch":
+            raise
+        raise FormatError(
+            "adaptive replay requires PyTorch. Install ldp[neural]."
+        ) from error
+
+    environments = _environments(command.environments)
+    if command.command == "neural-adaptive-replay-evaluate":
+        actor = AdaptiveReplayCheckpoint.load(command.checkpoint).actor()
+        return evaluate_actor(
+            actor, sorted(environments, key=lambda item: item.fingerprint)
+        ).to_dict()
+    _protect_inputs(
+        command.checkpoint,
+        command.settings,
+        command.sampler,
+        command.buffer,
+        *command.environments,
+    )
+    original = (
+        AdaptiveReplayCheckpoint.load(command.resume)
+        if command.resume is not None
+        else None
+    )
+    trainer = AdaptiveReplayTrainer(
+        TrainerSpec.from_dict(_read_json(command.settings)),
+        environments,
+        ReplayBuffer(command.buffer),
+        settings=AdaptiveReplaySettings.from_dict(_read_json(command.sampler)),
+        checkpoint=original,
+    )
+    before = trainer.evaluate()
+    updates = trainer.fit(command.steps)
+    after = trainer.evaluate()
+    sampling = trainer.sampling_plan().summary()
+    trainer.checkpoint().save(command.checkpoint)
+    return {
+        "buffer_sha256": trainer.buffer_fingerprint,
+        "completed_steps": trainer.completed_steps,
+        "updates": len(updates),
+        "baseline": before.to_dict(),
+        "final": after.to_dict(),
+        "next_batch": sampling,
+    }
+
+
 def _read_bounded_json(path: Path, *, label: str) -> object:
     with path.open("rb") as handle:
         payload = handle.read(_MAX_TOOL_DOCUMENT_BYTES + 1)
@@ -746,6 +831,28 @@ def _read_bounded_json(path: Path, *, label: str) -> object:
 
 def _read_tool_json(path: Path) -> object:
     return _read_bounded_json(path, label="tool document")
+
+
+def _tool_beam(command: argparse.Namespace) -> dict[str, object]:
+    episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
+    fixtures = ToolSearchFixtures.from_dict(_read_tool_json(command.fixtures))
+    settings = ToolSearchSettings.from_dict(_read_tool_json(command.settings))
+    if command.command == "tool-search":
+        _protect_inputs(
+            command.report, command.episode, command.fixtures, command.settings
+        )
+        report = search_tool_episode(episode, fixtures, settings)
+        document = report.to_dict()
+        if len(encode(document)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
+            raise FormatError(
+                f"tool search report exceeds {_MAX_TOOL_DOCUMENT_BYTES:,} bytes"
+            )
+        write_document(command.report, document)
+    else:
+        report = verify_tool_search(
+            episode, fixtures, settings, _read_tool_json(command.report)
+        )
+    return report.summary()
 
 
 def _tool_evaluation(command: argparse.Namespace) -> dict[str, object]:

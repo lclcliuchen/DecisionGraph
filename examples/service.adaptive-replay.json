@@ -1,0 +1,7 @@
+{
+  "schema": "ldp.adaptive-replay-settings.v2",
+  "priority": "magnitude",
+  "alpha": 1,
+  "uniform_mass": 0.1,
+  "max_priority_terms": 4096
+}

@@ -12,6 +12,8 @@ from .episode import (
 from .memory import MemoryFeedback, MemorySelection, RetrievalLimits
 from .memory_store import MemoryStore
 from .protocol import ModelError, ModelErrorCode, ModelRequest, ModelTransport
+from .search import ToolSearchReport, search_tool_episode, verify_tool_search
+from .search_data import ToolSearchFixtures, ToolSearchSettings
 from .transport import ChatCompletionsTransport, FixtureTransport
 
 __all__ = [
@@ -29,7 +31,12 @@ __all__ = [
     "RetrievalLimits",
     "StopReason",
     "ToolEpisode",
+    "ToolSearchFixtures",
+    "ToolSearchReport",
+    "ToolSearchSettings",
     "ToolTranscript",
     "run_tool_episode",
+    "search_tool_episode",
     "verify_tool_episode",
+    "verify_tool_search",
 ]

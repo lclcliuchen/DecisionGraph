@@ -1,0 +1,7 @@
+{
+  "schema": "ldp.tool-search.v2",
+  "beam_width": 2,
+  "max_expansions": 5,
+  "max_tool_calls": 3,
+  "reward_tools": ["multiply"]
+}

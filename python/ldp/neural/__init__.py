@@ -1,6 +1,11 @@
 """Optional PyTorch policies for the local LDP environment format."""
 
 from .actor import NeuralActor
+from .adaptive_replay import (
+    AdaptiveReplayCheckpoint,
+    AdaptiveReplaySettings,
+    AdaptiveReplayTrainer,
+)
 from .batch import EnvironmentBatch
 from .checkpoint import NeuralCheckpoint
 from .replay_buffer import ReplayBuffer
@@ -10,6 +15,9 @@ from .training import NeuralEvaluation, PolicyTrainer, evaluate_actor
 
 __all__ = [
     "ActorSpec",
+    "AdaptiveReplayCheckpoint",
+    "AdaptiveReplaySettings",
+    "AdaptiveReplayTrainer",
     "EnvironmentBatch",
     "Feature",
     "NeuralActor",

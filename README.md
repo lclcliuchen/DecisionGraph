@@ -455,6 +455,25 @@ derived from the saved update count, so a split run reproduces the sequence
 of minibatches. `neural-replay-evaluate` calculates exact rewards for the
 specified finite environments.
 
+### Refresh replay priorities from the current actor
+
+Use an existing verified experience buffer and a trainer configuration.
+
+```sh
+ldp neural-adaptive-replay-train examples/service.neural.trainer.json \
+  examples/service.adaptive-replay.json replay.sqlite3 adaptive.json \
+  examples/service.replay.environment.json --steps 8
+ldp neural-adaptive-replay-evaluate adaptive.json examples/service.replay.environment.json
+```
+
+The sampler refreshes priorities from each logged return and the actor's exact
+environment return. It targets equal weight across environments, uses a
+positive uniform probability floor, and applies an importance coefficient
+computed from the same integer proposal masses used for the draw. The CLI
+reports the next sampling round and the checkpoint binds the ordered replay
+buffer and settings. Pass `--resume adaptive.json` to continue training on the
+same experience. The Python entry point is `AdaptiveReplayTrainer`.
+
 ## Run a text and tool episode
 
 ```sh
@@ -498,6 +517,22 @@ trace. `replay-tools` rebuilds each request from the supplied episode and
 the recorded model replies. It reruns the local tools and verifies their
 values, call IDs, request hashes, and stopping point without contacting a
 model server. Replay verifies transcript consistency given those replies.
+
+### Search offline tool branches
+
+```sh
+ldp tool-search examples/catalog.tool-episode.json \
+  examples/catalog.tool-search-fixtures.json examples/catalog.tool-search.json search.json
+ldp replay-tool-search examples/catalog.tool-episode.json \
+  examples/catalog.tool-search-fixtures.json examples/catalog.tool-search.json search.json
+```
+
+Every branch owns its message history. The runner expands bounded fixture
+replies and executes only the episode's local, side-effect-free tools. The score
+adds declared edge scores and successful numeric results from configured reward
+tools. Beam selection ranks by descending score and then lexical path. Reports
+record candidate evaluations, prune decisions, and the chosen completed
+transcript. Replay checks the entire report against the original inputs.
 
 ### Learn from verified episodes
 
