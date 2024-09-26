@@ -22,6 +22,7 @@ MAX_TRAIN_CALL_STEPS = 10_000
 _BETA1 = 0.9
 _BETA2 = 0.999
 _EPSILON = 1e-8
+_WeightSelector = Callable[[Mapping[str, torch.Tensor]], Mapping[str, torch.Tensor]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +170,8 @@ class PolicyTrainer:
         self,
         parameters: Mapping[str, torch.nn.Parameter],
         gradients: Mapping[str, torch.Tensor],
+        *,
+        select_weights: _WeightSelector | None = None,
     ) -> None:
         scale = _gradient_scale(gradients, self.spec.gradient_clip)
         step = self.completed_steps + 1
@@ -186,12 +189,18 @@ class PolicyTrainer:
             ):
                 raise EvaluationError(f"Adam update for {name!r} is not finite")
             weights[name], first[name], second[name] = proposed, m, v
+        accepted = weights if select_weights is None else select_weights(weights)
         for name, parameter in parameters.items():
-            parameter.copy_(weights[name])
+            parameter.copy_(accepted[name])
         self._first, self._second = first, second
         self._completed_steps = step
 
-    def _train_step(self, objective: Callable[[], torch.Tensor]) -> float:
+    def _train_step(
+        self,
+        objective: Callable[[], torch.Tensor],
+        *,
+        select_weights: _WeightSelector | None = None,
+    ) -> float:
         if self.completed_steps >= MAX_CHECKPOINT_STEPS:
             raise FormatError(
                 f"trainer reached the {MAX_CHECKPOINT_STEPS:,} step limit"
@@ -210,7 +219,10 @@ class PolicyTrainer:
                 if parameter.grad is None:
                     raise EvaluationError(f"actor parameter {name!r} has no gradient")
                 gradients[name] = parameter.grad
-            self._update(parameters, gradients)
+            if select_weights is None:
+                self._update(parameters, gradients)
+            else:
+                self._update(parameters, gradients, select_weights=select_weights)
             return value
         finally:
             self.actor.zero_grad(set_to_none=True)

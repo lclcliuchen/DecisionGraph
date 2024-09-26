@@ -8,6 +8,11 @@ from .adaptive_replay import (
 )
 from .batch import EnvironmentBatch
 from .checkpoint import NeuralCheckpoint
+from .conservative_replay import (
+    ConservativeReplayCheckpoint,
+    ConservativeReplaySettings,
+    ConservativeReplayTrainer,
+)
 from .replay_buffer import ReplayBuffer
 from .replay_training import ReplayCheckpoint, ReplayTrainer
 from .specification import ActorSpec, Feature, TrainerSpec
@@ -18,6 +23,9 @@ __all__ = [
     "AdaptiveReplayCheckpoint",
     "AdaptiveReplaySettings",
     "AdaptiveReplayTrainer",
+    "ConservativeReplayCheckpoint",
+    "ConservativeReplaySettings",
+    "ConservativeReplayTrainer",
     "EnvironmentBatch",
     "Feature",
     "NeuralActor",

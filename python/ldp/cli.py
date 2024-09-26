@@ -309,6 +309,24 @@ def _replay_buffer_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -
     for command in (adaptive, adaptive_evaluate):
         command.set_defaults(handler=_adaptive_replay)
 
+    conservative = add_parser(
+        "neural-conservative-replay-train",
+        help="train replay with guarded policy and return changes",
+    )
+    for path in ("settings", "sampler", "guard", "buffer", "checkpoint"):
+        conservative.add_argument(path, type=Path)
+    conservative.add_argument("environments", nargs="+", type=Path)
+    conservative.add_argument("--steps", type=int, required=True)
+    conservative.add_argument("--resume", type=Path)
+    conservative_evaluate = add_parser(
+        "neural-conservative-replay-evaluate",
+        help="score a conservative replay checkpoint",
+    )
+    conservative_evaluate.add_argument("checkpoint", type=Path)
+    conservative_evaluate.add_argument("environments", nargs="+", type=Path)
+    for command in (conservative, conservative_evaluate):
+        command.set_defaults(handler=_conservative_replay)
+
 
 def _tool_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     tool_run = add_parser("tool-run", help="run a bounded text and tool episode")
@@ -383,6 +401,14 @@ def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
     for parser in (evaluate, search):
         parser.add_argument("fixtures", type=Path)
         parser.add_argument("report", type=Path)
+        parser.add_argument(
+            "--workers", type=int, default=1, help="parallel offline episode workers"
+        )
+        parser.add_argument(
+            "--max-in-flight",
+            type=int,
+            help="maximum outstanding cases (default: workers)",
+        )
     for parser in (replay, verify):
         parser.add_argument("report", type=Path)
         parser.add_argument(
@@ -818,6 +844,66 @@ def _adaptive_replay(command: argparse.Namespace) -> dict[str, object]:
     }
 
 
+def _conservative_replay(command: argparse.Namespace) -> dict[str, object]:
+    try:
+        from .neural import (
+            AdaptiveReplaySettings,
+            ConservativeReplayCheckpoint,
+            ConservativeReplaySettings,
+            ConservativeReplayTrainer,
+            ReplayBuffer,
+            TrainerSpec,
+            evaluate_actor,
+        )
+    except ModuleNotFoundError as error:
+        if error.name != "torch":
+            raise
+        raise FormatError(
+            "conservative replay requires PyTorch. Install ldp[neural]."
+        ) from error
+
+    environments = _environments(command.environments)
+    if command.command == "neural-conservative-replay-evaluate":
+        actor = ConservativeReplayCheckpoint.load(command.checkpoint).actor()
+        return evaluate_actor(
+            actor, sorted(environments, key=lambda item: item.fingerprint)
+        ).to_dict()
+    _protect_inputs(
+        command.checkpoint,
+        command.settings,
+        command.sampler,
+        command.guard,
+        command.buffer,
+        *command.environments,
+    )
+    original = (
+        ConservativeReplayCheckpoint.load(command.resume)
+        if command.resume is not None
+        else None
+    )
+    trainer = ConservativeReplayTrainer(
+        TrainerSpec.from_dict(_read_json(command.settings)),
+        environments,
+        ReplayBuffer(command.buffer),
+        sampler=AdaptiveReplaySettings.from_dict(_read_json(command.sampler)),
+        settings=ConservativeReplaySettings.from_dict(_read_json(command.guard)),
+        checkpoint=original,
+    )
+    before = trainer.evaluate()
+    attempted = trainer.fit(command.steps)
+    after = trainer.evaluate()
+    trainer.checkpoint().save(command.checkpoint)
+    return {
+        "buffer_sha256": trainer.buffer_fingerprint,
+        "completed_steps": trainer.completed_steps,
+        "updates": sum(item.accepted is not None for item in attempted),
+        "attempts": len(attempted),
+        "baseline": before.to_dict(),
+        "final": after.to_dict(),
+        "last_attempt": attempted[-1].to_dict(),
+    }
+
+
 def _read_bounded_json(path: Path, *, label: str) -> object:
     with path.open("rb") as handle:
         payload = handle.read(_MAX_TOOL_DOCUMENT_BYTES + 1)
@@ -860,7 +946,12 @@ def _tool_evaluation(command: argparse.Namespace) -> dict[str, object]:
     if command.command == "tool-evaluate":
         _protect_inputs(command.report, command.suite, command.fixtures)
         fixtures = ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
-        evaluated = evaluate_tools(suite, fixtures)
+        evaluated = evaluate_tools(
+            suite,
+            fixtures,
+            workers=command.workers,
+            max_in_flight=command.max_in_flight,
+        )
         write_traces(command.report, (evaluated,))
         return evaluated.summary()
     original = (
@@ -888,7 +979,14 @@ def _tool_prompt_search(command: argparse.Namespace) -> dict[str, object]:
             command.fixtures,
         )
         fixtures = ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
-        searched = search_tool_prompts(settings, training, holdout, fixtures)
+        searched = search_tool_prompts(
+            settings,
+            training,
+            holdout,
+            fixtures,
+            workers=command.workers,
+            max_in_flight=command.max_in_flight,
+        )
         write_traces(command.report, (searched,))
         return searched.summary()
     original = (

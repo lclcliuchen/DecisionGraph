@@ -1,13 +1,18 @@
 """Verify tool evaluation, fixed prompt ranking, and held-out replay."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
+from threading import Event, Lock
 
 import pytest
 
+from ldp.cli import main
 from ldp.experiment import ReplayMismatch
+from ldp.formats import encode
 from ldp.tooling import ModelError, ModelErrorCode, run_tool_episode
+from ldp.tooling import evaluation as scheduler
 from ldp.tooling.evaluation import (
     PromptSearchSettings,
     ToolReplyCache,
@@ -252,8 +257,9 @@ def test_missing_stale_and_extra_cached_model_records_reject_run(catalog):
         ToolReplyCache.from_dict(document)
 
 
+@pytest.mark.parametrize("workers", [1, 2])
 def test_search_checks_disjoint_inputs_and_reservations_before_playback(
-    catalog, monkeypatch
+    catalog, monkeypatch, workers
 ):
     settings, training, holdout, fixtures = catalog
 
@@ -265,23 +271,36 @@ def test_search_checks_disjoint_inputs_and_reservations_before_playback(
     changed["model_turn_budget"] = 39
     with pytest.raises(FormatError, match="reserves 40 model turns and 40 tool calls"):
         search_tool_prompts(
-            PromptSearchSettings.from_dict(changed), training, holdout, fixtures
+            PromptSearchSettings.from_dict(changed),
+            training,
+            holdout,
+            fixtures,
+            workers=workers,
         )
     changed["model_turn_budget"] = 40
     changed["tool_call_budget"] = 39
     with pytest.raises(FormatError, match="beyond the declared budget"):
         search_tool_prompts(
-            PromptSearchSettings.from_dict(changed), training, holdout, fixtures
+            PromptSearchSettings.from_dict(changed),
+            training,
+            holdout,
+            fixtures,
+            workers=workers,
         )
     reused = _read("catalog.holdout.tool-suite.json")
     reused["cases"][0]["episode"]["messages"][1]["content"] = (
         "WHAT  is the total for \uff14 starter kits?"
     )
     with pytest.raises(FormatError, match="distinct IDs and normalized user inputs"):
-        search_tool_prompts(settings, training, ToolSuite.from_dict(reused), fixtures)
+        search_tool_prompts(
+            settings, training, ToolSuite.from_dict(reused), fixtures, workers=workers
+        )
 
 
-def test_baseline_breaks_ties_and_reuses_equal_request_sequences(catalog, monkeypatch):
+@pytest.mark.parametrize("workers", [1, 2])
+def test_baseline_breaks_ties_and_reuses_equal_request_sequences(
+    catalog, monkeypatch, workers
+):
     settings, training, holdout, fixtures = catalog
     prompt = training.cases[0].episode.messages[0].content
     settings_doc = settings.to_dict()
@@ -295,7 +314,9 @@ def test_baseline_breaks_ties_and_reuses_equal_request_sequences(catalog, monkey
         return play(cache, episode)
 
     monkeypatch.setattr(ToolReplyCache, "play", observed)
-    result = search_tool_prompts(settings, training, holdout, fixtures)
+    result = search_tool_prompts(
+        settings, training, holdout, fixtures, workers=workers, max_in_flight=4
+    )
     assert result.selected_id == "baseline"
     assert len(result.heldout) == 1
     assert len(seen) == len(set(seen)) == 4
@@ -309,3 +330,157 @@ def test_baseline_breaks_ties_and_reuses_equal_request_sequences(catalog, monkey
     ] = "Another wrong answer."
     with pytest.raises(ReplayMismatch, match="reused episode transcript differs"):
         verify_tool_prompt_search(settings, training, holdout, document)
+
+
+def test_concurrent_evaluation_orders_reports_and_bounds_completed_backlog(monkeypatch):
+    ids = [f"case-{index}" for index in range(6)]
+    suite = ToolSuite.from_dict({
+        "schema": "ldp.tool-suite.v2",
+        "id": "ordered-window",
+        "cases": [_case(identifier, expected_tools=["price"]) for identifier in ids],
+    })
+    fixtures = _capture_cache(suite, ((_lookup("known"), _FINAL),) * len(ids))
+    serial = evaluate_tools(suite, fixtures)
+    play = ToolReplyCache.play
+    release = Event()
+    prefetched = Event()
+    lock = Lock()
+    submitted = []
+    completed = []
+
+    class TrackedPool(ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            with lock:
+                submitted.append(args[0].id)
+            return super().submit(fn, *args, **kwargs)
+
+    def delayed(cache, episode):
+        if episode.id == ids[0]:
+            assert release.wait(5)
+        trace = play(cache, episode)
+        with lock:
+            completed.append(episode.id)
+            if set(completed) == set(ids[1:3]):
+                prefetched.set()
+        return trace
+
+    monkeypatch.setattr(scheduler, "ThreadPoolExecutor", TrackedPool)
+    monkeypatch.setattr(ToolReplyCache, "play", delayed)
+    with ThreadPoolExecutor(max_workers=1) as caller:
+        run = caller.submit(evaluate_tools, suite, fixtures, workers=2, max_in_flight=3)
+        try:
+            assert prefetched.wait(5)
+            # Completed work still occupies the scheduling window until its
+            # declared predecessor is consumed.
+            with lock:
+                assert submitted == ids[:3]
+                assert set(completed) == set(ids[1:3])
+        finally:
+            release.set()
+        concurrent = run.result(timeout=5)
+    assert submitted == ids
+    assert completed[2] == ids[0]
+    assert encode(concurrent.to_dict()) == encode(serial.to_dict())
+    assert (
+        verify_tool_evaluation(suite, concurrent.to_dict(), fixtures=fixtures) == serial
+    )
+
+
+def test_prompt_schedule_finishes_training_before_holdout(catalog, monkeypatch):
+    settings, training, holdout, fixtures = catalog
+    serial = search_tool_prompts(*catalog)
+    play = ToolReplyCache.play
+    completed = set()
+    lock = Lock()
+    heldout_ids = {case.episode.id for case in holdout.cases}
+    training_count = len(training.cases) * (len(settings.candidates) + 1)
+
+    def observed(cache, episode):
+        if episode.id in heldout_ids:
+            with lock:
+                assert len(completed) == training_count
+            return play(cache, episode)
+        trace = play(cache, episode)
+        with lock:
+            completed.add(episode.fingerprint)
+        return trace
+
+    monkeypatch.setattr(ToolReplyCache, "play", observed)
+    concurrent = search_tool_prompts(*catalog, workers=4, max_in_flight=6)
+    assert encode(concurrent.to_dict()) == encode(serial.to_dict())
+    assert (
+        verify_tool_prompt_search(
+            settings, training, holdout, concurrent.to_dict(), fixtures=fixtures
+        )
+        == serial
+    )
+
+
+def test_concurrent_errors_are_reported_in_input_order(catalog, monkeypatch):
+    _, suite, _, fixtures = catalog
+    primary, secondary = (case.episode.id for case in suite.cases)
+    later_finished = Event()
+
+    def failing(_self, episode):
+        if episode.id == primary:
+            assert later_finished.wait(5)
+            raise ReplayMismatch(f"first case {primary}")
+        later_finished.set()
+        raise FormatError(f"second case {secondary}")
+
+    monkeypatch.setattr(ToolReplyCache, "play", failing)
+    with pytest.raises(ReplayMismatch, match=f"first case {primary}"):
+        evaluate_tools(suite, fixtures, workers=2)
+
+
+@pytest.mark.parametrize(
+    ("options", "field"),
+    [
+        ({"workers": 0}, "workers"),
+        ({"workers": True}, "workers"),
+        ({"workers": 17}, "workers"),
+        ({"workers": 3, "max_in_flight": 2}, "max_in_flight"),
+        ({"max_in_flight": 65}, "max_in_flight"),
+    ],
+)
+def test_invalid_schedule_fails_before_fixtures(catalog, monkeypatch, options, field):
+    _, suite, _, fixtures = catalog
+
+    def reject(*_args):
+        pytest.fail("cache accessed using an invalid schedule")
+
+    monkeypatch.setattr(ToolReplyCache, "play", reject)
+    with pytest.raises(FormatError, match=field):
+        evaluate_tools(suite, fixtures, **options)
+
+
+@pytest.mark.parametrize("command", ["tool-evaluate", "prompt-search"])
+def test_cli_concurrent_failure_preserves_last_report(
+    catalog, command, tmp_path, capsys
+):
+    _, suite, _, _ = catalog
+    cache = tmp_path / "cache.json"
+    report = tmp_path / "report.json"
+    document = _read("catalog.tool-reply-cache.json")
+    cache.write_text(encode(document), encoding="utf-8")
+    training = _EXAMPLES / "catalog.training.tool-suite.json"
+    paths = [training]
+    if command == "prompt-search":
+        paths = [
+            _EXAMPLES / "catalog.prompt-search.json",
+            training,
+            _EXAMPLES / "catalog.holdout.tool-suite.json",
+        ]
+    arguments = [command, *map(str, (*paths, cache, report))]
+    assert main(arguments) == 0
+    original = report.read_bytes()
+    assert main([*arguments, "--workers", "2", "--max-in-flight", "4"]) == 0
+    assert report.read_bytes() == original
+    document["episodes"][suite.cases[0].episode.fingerprint]["steps"][0][
+        "request_sha256"
+    ] = "b" * 64
+    cache.write_text(encode(document), encoding="utf-8")
+    assert main([*arguments, "--workers", "2"]) != 0
+    assert "exactly fit the requests" in capsys.readouterr().err
+    assert report.read_bytes() == original
+    assert not list(tmp_path.glob(".ldp-trace-*"))

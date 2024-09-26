@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from itertools import islice
 
 from ldp.experiment import ReplayMismatch
 from ldp.formats import encode, fields
-from ldp.values import FormatError
+from ldp.values import FormatError, integer
 
 from .episode import StopReason, ToolTranscript, verify_tool_episode
 from .evaluation_data import (
@@ -37,6 +40,8 @@ __all__ = [
 _EVALUATION_REPORT = "ldp.tool-evaluation.v2"
 _SEARCH_REPORT = "ldp.tool-prompt-report.v2"
 _MAX_REPORT_BYTES = 32 * 1024 * 1024 - 1
+_MAX_EVALUATION_WORKERS = 16
+_MAX_IN_FLIGHT_CASES = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,33 +186,95 @@ def _matched(case: ToolCase, trace: ToolTranscript) -> bool:
 
 
 class _EvaluationRun:
-    def __init__(self, fixtures: ToolReplyCache):
+    def __init__(
+        self, fixtures: ToolReplyCache, *, workers: int, max_in_flight: int | None
+    ):
         self.fixtures = fixtures
+        self.workers = integer(
+            workers, "evaluation workers", 1, _MAX_EVALUATION_WORKERS
+        )
+        self.max_in_flight = (
+            self.workers
+            if max_in_flight is None
+            else integer(
+                max_in_flight,
+                "evaluation max_in_flight",
+                self.workers,
+                _MAX_IN_FLIGHT_CASES,
+            )
+        )
         self.traces: dict[str, ToolTranscript] = {}
         self.evidence_bytes = 0
 
-    def evaluate(self, suite: ToolSuite, prompt: PromptVariant) -> ToolEvaluation:
-        records = []
-        for case in suite.cases:
+    def _record(self, case: ToolCase, trace: ToolTranscript) -> EvaluatedCase:
+        record = EvaluatedCase(case.fingerprint, trace, _matched(case, trace))
+        self.evidence_bytes += len(encode(record.to_dict()))
+        if self.evidence_bytes > _MAX_REPORT_BYTES:
+            raise FormatError(f"evaluation report exceeds {_MAX_REPORT_BYTES:,} bytes")
+        return record
+
+    def _serial(
+        self, jobs: Iterator[tuple[ToolCase, PromptVariant]]
+    ) -> Iterator[EvaluatedCase]:
+        for case, prompt in jobs:
             episode = prompt.apply(case.episode)
             key = episode.fingerprint
-            trace = self.traces.get(key)
-            if trace is None:
-                trace = self.fixtures.play(episode)
-                self.traces[key] = trace
-            record = EvaluatedCase(case.fingerprint, trace, _matched(case, trace))
-            self.evidence_bytes += len(encode(record.to_dict()))
-            if self.evidence_bytes > _MAX_REPORT_BYTES:
-                raise FormatError(
-                    f"evaluation report exceeds {_MAX_REPORT_BYTES:,} bytes"
-                )
-            records.append(record)
-        return ToolEvaluation(
-            suite.id,
-            suite.fingerprint,
-            self.fixtures.fingerprint,
-            prompt,
-            tuple(records),
+            if key not in self.traces:
+                self.traces[key] = self.fixtures.play(episode)
+            yield self._record(case, self.traces[key])
+
+    def _concurrent(
+        self, jobs: Iterator[tuple[ToolCase, PromptVariant]]
+    ) -> tuple[EvaluatedCase, ...]:
+        executor = ThreadPoolExecutor(max_workers=self.workers)
+        scheduled: deque[tuple[ToolCase, str | FormatError]] = deque()
+        pending: dict[str, Future[ToolTranscript]] = {}
+        records = []
+
+        def submit(case: ToolCase, prompt: PromptVariant) -> None:
+            try:
+                episode = prompt.apply(case.episode)
+                key = episode.fingerprint
+            except FormatError as error:
+                scheduled.append((case, error))
+                return
+            if key not in self.traces and key not in pending:
+                pending[key] = executor.submit(self.fixtures.play, episode)
+            scheduled.append((case, key))
+
+        try:
+            for job in islice(jobs, self.max_in_flight):
+                submit(*job)
+            while scheduled:
+                case, key = scheduled.popleft()
+                if isinstance(key, FormatError):
+                    raise key
+                if key not in self.traces:
+                    self.traces[key] = pending.pop(key).result()
+                records.append(self._record(case, self.traces[key]))
+                if (next_job := next(jobs, None)) is not None:
+                    submit(*next_job)
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
+        return tuple(records)
+
+    def evaluate(
+        self, suite: ToolSuite, prompts: tuple[PromptVariant, ...]
+    ) -> tuple[ToolEvaluation, ...]:
+        jobs = ((case, prompt) for prompt in prompts for case in suite.cases)
+        records = (
+            self._serial(jobs) if self.workers == 1 else iter(self._concurrent(jobs))
+        )
+        suite_fingerprint = suite.fingerprint
+        return tuple(
+            ToolEvaluation(
+                suite.id,
+                suite_fingerprint,
+                self.fixtures.fingerprint,
+                prompt,
+                tuple(islice(records, len(suite.cases))),
+            )
+            for prompt in prompts
         )
 
 
@@ -216,9 +283,16 @@ def _check_report_size(document: dict[str, object]) -> None:
         raise FormatError(f"evaluation report exceeds {_MAX_REPORT_BYTES:,} bytes")
 
 
-def evaluate_tools(suite: ToolSuite, fixtures: ToolReplyCache) -> ToolEvaluation:
+def evaluate_tools(
+    suite: ToolSuite,
+    fixtures: ToolReplyCache,
+    *,
+    workers: int = 1,
+    max_in_flight: int | None = None,
+) -> ToolEvaluation:
     """Evaluate all cases with their original instructions and recorded replies."""
-    report = _EvaluationRun(fixtures).evaluate(suite, BASELINE)
+    run = _EvaluationRun(fixtures, workers=workers, max_in_flight=max_in_flight)
+    (report,) = run.evaluate(suite, (BASELINE,))
     _check_report_size(report.to_dict())
     return report
 
@@ -389,17 +463,16 @@ def search_tool_prompts(
     training: ToolSuite,
     holdout: ToolSuite,
     fixtures: ToolReplyCache,
+    *,
+    workers: int = 1,
+    max_in_flight: int | None = None,
 ) -> ToolPromptSearch:
     """Select by training results and evaluate only the frozen prompts on holdout."""
     reservation = _reserve(settings, training, holdout)
-    run = _EvaluationRun(fixtures)
-    trials = tuple(
-        run.evaluate(training, variant) for variant in (BASELINE, *settings.candidates)
-    )
+    run = _EvaluationRun(fixtures, workers=workers, max_in_flight=max_in_flight)
+    trials = run.evaluate(training, (BASELINE, *settings.candidates))
     selected = _winner(trials)
-    heldout = tuple(
-        run.evaluate(holdout, variant) for variant in _heldout_prompts(selected)
-    )
+    heldout = run.evaluate(holdout, _heldout_prompts(selected))
     report = ToolPromptSearch(
         settings.fingerprint,
         fixtures.fingerprint,

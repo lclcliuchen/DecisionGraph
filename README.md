@@ -474,6 +474,43 @@ reports the next sampling round and the checkpoint binds the ordered replay
 buffer and settings. Pass `--resume adaptive.json` to continue training on the
 same experience. The Python entry point is `AdaptiveReplayTrainer`.
 
+### Constrain replay updates on training environments
+
+Use the conservative trainer when a sparse replay buffer favors one training
+environment at the expense of another. It proposes Adam updates from the same
+importance-corrected batches and checks them on the declared training models.
+
+```sh
+ldp neural-conservative-replay-train examples/service.neural.trainer.json \
+  examples/service.adaptive-replay.json examples/service.conservative-replay.json \
+  replay.sqlite3 conservative.json examples/service.replay.environment.json --steps 8
+ldp neural-conservative-replay-evaluate conservative.json examples/service.replay.shifted-holdout.json
+```
+
+Each accepted update preserves the expected return in every training
+environment within numerical tolerance and increases their combined return.
+The guard also caps the statewise KL divergence from the preceding actor and
+the seeded starting actor. It backtracks the replay proposal and two variants
+that account for the training gradients. Among acceptable proposals, it
+prefers the largest minimum normalized training gain. This comparison uses
+only the environments supplied to training.
+
+When every candidate fails a bound, training stops and the report identifies
+the rejected attempt. The rejected attempt leaves the actor, Adam state, and
+update count intact. The checkpoint binds both the sampler and guard settings.
+Use `--resume conservative.json` with the same ordered buffer and training
+environments to continue. The Python entry point is `ConservativeReplayTrainer`.
+
+With six logged episodes from one training environment and two from the other,
+the fixed-seed regression test measured these expected returns on two held-out
+environments. All modes received a budget of eight updates. Conservative
+replay accepted four before the next proposal failed its guards.
+
+| Held-out environment | Initial actor | Static replay | Adaptive replay | Conservative replay |
+| --- | ---: | ---: | ---: | ---: |
+| Service | −0.2864 | −0.4803 | −0.7340 | −0.2218 |
+| Shifted service | 0.2705 | 0.0382 | −0.0525 | 0.2862 |
+
 ## Run a text and tool episode
 
 ```sh
@@ -589,7 +626,8 @@ ldp tool-evaluate examples/catalog.training.tool-suite.json \
 ldp replay-tool-evaluation examples/catalog.training.tool-suite.json baseline.report.json \
   --fixtures examples/catalog.tool-reply-cache.json
 ldp prompt-search examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
-  examples/catalog.holdout.tool-suite.json examples/catalog.tool-reply-cache.json search.report.json
+  examples/catalog.holdout.tool-suite.json examples/catalog.tool-reply-cache.json search.report.json \
+  --workers 2 --max-in-flight 4
 ldp replay-prompt-search examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
   examples/catalog.holdout.tool-suite.json search.report.json --fixtures examples/catalog.tool-reply-cache.json
 ```
@@ -598,6 +636,15 @@ The baseline completes both cases in each split but matches neither answer.
 The selected instruction, `use-catalog`, matches both cases in each split.
 The held-out answers are 120 and 33, each produced by a lookup, a multiplication,
 and a final reply. These results measure the recorded responses for each instruction.
+
+`tool-evaluate` and `prompt-search` accept `--workers` from 1 to 16. The
+default runs inline with one worker. `--max-in-flight` bounds outstanding
+cases, including completed results waiting for earlier cases. It defaults to
+the worker count and can be raised to 64. Each worker replays its own cached
+conversation using local tools. Prompt candidates share a training queue,
+and holdout work starts after training chooses a winner. Workers are an
+execution setting. Reports preserve input order and match serial report
+bytes. The CLI replaces the destination only after the evaluation succeeds.
 
 An `ldp.tool-suite.v2` document contains 1 to 32 cases with unique episode IDs.
 Each case provides a tool episode and its expected final string. A match
