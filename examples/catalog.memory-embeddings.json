@@ -1,0 +1,21 @@
+{
+  "schema": "ldp.tool-memory-embeddings.v1",
+  "model": "catalog-intents-example-v1",
+  "dimensions": 2,
+  "vectors": [
+    {
+      "input_sha256": "a0bc391c8d508debbd01b9e3e268866eb24dda262a6550c9d16c0f1db551e2ec",
+      "vector": [
+        12,
+        0
+      ]
+    },
+    {
+      "input_sha256": "e76dc1ecfe1b66926f4407a1bd17a415102cf1129ea752e29d1f2e62add9a5c4",
+      "vector": [
+        12,
+        0
+      ]
+    }
+  ]
+}

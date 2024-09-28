@@ -24,6 +24,7 @@ from .memory import (
     document_hash,
     select_memory,
 )
+from .memory_embeddings import MemoryEmbeddingTable
 
 _APPLICATION_ID = 0x4C44504D
 _VERSION = 1
@@ -241,17 +242,40 @@ class MemoryStore:
         return tuple(entries), fingerprint
 
     def select(
-        self, episode: ToolEpisode, limits: RetrievalLimits = _DEFAULT_LIMITS
+        self,
+        episode: ToolEpisode,
+        limits: RetrievalLimits = _DEFAULT_LIMITS,
+        *,
+        embeddings: MemoryEmbeddingTable | None = None,
     ) -> MemorySelection:
         """Rank similar positive demonstrations within the match and context limits."""
         entries, fingerprint = self._snapshot()
-        return select_memory(episode, fingerprint, entries, limits)
+        return select_memory(
+            episode, fingerprint, entries, limits, embeddings=embeddings
+        )
 
     def verify_selection(
-        self, episode: ToolEpisode, selection: MemorySelection
+        self,
+        episode: ToolEpisode,
+        selection: MemorySelection,
+        *,
+        embeddings: MemoryEmbeddingTable | None = None,
     ) -> None:
         """Independently reproduce a selection from the original store snapshot."""
-        actual = self.select(episode, selection.limits)
+        if selection.embeddings is not None:
+            if embeddings is None:
+                raise FormatError(
+                    "verifying semantic retrieval against the store requires its original embedding table"
+                )
+            if embeddings.fingerprint != selection.embeddings.table_fingerprint:
+                raise ReplayMismatch(
+                    "memory embedding table identity differs from the trace"
+                )
+        elif embeddings is not None:
+            raise FormatError(
+                "lexical memory selection does not use an embedding table"
+            )
+        actual = self.select(episode, selection.limits, embeddings=embeddings)
         if actual.fingerprint != selection.fingerprint:
             raise ReplayMismatch(
                 "memory selection differs from the supplied store snapshot"

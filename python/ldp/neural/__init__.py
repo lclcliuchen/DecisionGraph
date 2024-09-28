@@ -6,6 +6,7 @@ from .adaptive_replay import (
     AdaptiveReplaySettings,
     AdaptiveReplayTrainer,
 )
+from .async_actor import ActorWorkerClosedError, AsyncNeuralActor, MicrobatchStats
 from .batch import EnvironmentBatch
 from .checkpoint import NeuralCheckpoint
 from .conservative_replay import (
@@ -20,14 +21,17 @@ from .training import NeuralEvaluation, PolicyTrainer, evaluate_actor
 
 __all__ = [
     "ActorSpec",
+    "ActorWorkerClosedError",
     "AdaptiveReplayCheckpoint",
     "AdaptiveReplaySettings",
     "AdaptiveReplayTrainer",
+    "AsyncNeuralActor",
     "ConservativeReplayCheckpoint",
     "ConservativeReplaySettings",
     "ConservativeReplayTrainer",
     "EnvironmentBatch",
     "Feature",
+    "MicrobatchStats",
     "NeuralActor",
     "NeuralCheckpoint",
     "NeuralEvaluation",

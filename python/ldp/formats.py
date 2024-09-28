@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from hashlib import sha256
 from typing import Any, NoReturn
 
 from .values import FormatError
@@ -37,6 +38,10 @@ def decode(payload: bytes) -> Any:
 
 def encode(value: Any) -> str:
     return json.dumps(value, allow_nan=False, sort_keys=True, separators=(",", ":"))
+
+
+def document_hash(document: object) -> str:
+    return sha256(encode(document).encode("ascii")).hexdigest()
 
 
 def fields(

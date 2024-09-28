@@ -41,6 +41,7 @@ from .search import BeamSearchSettings, search_policy_environment, verify_policy
 from .tooling import (
     ChatCompletionsTransport,
     FixtureTransport,
+    MemoryEmbeddingTable,
     MemoryFeedback,
     MemorySelection,
     MemoryStore,
@@ -370,6 +371,12 @@ def _tool_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
         )
         retrieval.add_argument(
             "--memory-bytes", type=int, help="maximum UTF-8 bytes of example context"
+        )
+    for retrieval in (tool_run, tool_replay, search):
+        retrieval.add_argument(
+            "--memory-embeddings",
+            type=Path,
+            help="fixed offline memory embedding table",
         )
     tool_run.set_defaults(handler=_run_tools)
     tool_replay.set_defaults(handler=_replay_tools)
@@ -1021,19 +1028,32 @@ def _learn_memory(command: argparse.Namespace) -> dict[str, object]:
 def _replay_tools(command: argparse.Namespace) -> dict[str, object]:
     episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
     store = MemoryStore(command.memory) if command.memory is not None else None
+    embeddings = _read_memory_embeddings(command.memory_embeddings)
+    if store is None and embeddings is not None:
+        raise FormatError("verifying an embedding table requires --memory")
     transcript = ToolTranscript.from_dict(_read_tool_json(command.trace))
     verify_tool_episode(episode, transcript)
     if store is not None:
         if transcript.memory is None:
             raise FormatError("recorded tool episode has no memory selection")
-        store.verify_selection(episode, transcript.memory)
+        store.verify_selection(episode, transcript.memory, embeddings=embeddings)
     return {"verified": 1, **transcript.summary()}
+
+
+def _read_memory_embeddings(path: Path | None) -> MemoryEmbeddingTable | None:
+    return (
+        MemoryEmbeddingTable.from_dict(_read_tool_json(path))
+        if path is not None
+        else None
+    )
 
 
 def _select_tool_memory(
     command: argparse.Namespace, episode: ToolEpisode
 ) -> MemorySelection | None:
     if command.memory is None:
+        if command.memory_embeddings is not None:
+            raise FormatError("memory embeddings require --memory")
         if command.memory_top_k is not None or command.memory_bytes is not None:
             raise FormatError("memory retrieval limits require --memory")
         return None
@@ -1042,7 +1062,9 @@ def _select_tool_memory(
         defaults.top_k if command.memory_top_k is None else command.memory_top_k,
         defaults.max_bytes if command.memory_bytes is None else command.memory_bytes,
     )
-    return MemoryStore(command.memory).select(episode, limits)
+    return MemoryStore(command.memory).select(
+        episode, limits, embeddings=_read_memory_embeddings(command.memory_embeddings)
+    )
 
 
 def _search_memory(command: argparse.Namespace) -> dict[str, object]:
@@ -1070,11 +1092,17 @@ def _tool_transport(command: argparse.Namespace) -> ModelTransport:
 
 def _run_tools(command: argparse.Namespace) -> dict[str, object]:
     episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
+    if command.memory_embeddings is not None and command.fixture is None:
+        raise FormatError("offline memory embeddings require --fixture")
     selection = _select_tool_memory(command, episode)
     _protect_inputs(
         command.trace,
         command.episode,
-        *(path for path in (command.memory, command.fixture) if path is not None),
+        *(
+            path
+            for path in (command.memory, command.fixture, command.memory_embeddings)
+            if path is not None
+        ),
     )
     transcript = run_tool_episode(episode, _tool_transport(command), memory=selection)
     write_traces(command.trace, (transcript,))

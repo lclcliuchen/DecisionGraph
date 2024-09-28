@@ -511,6 +511,34 @@ replay accepted four before the next proposal failed its guards.
 | Service | −0.2864 | −0.4803 | −0.7340 | −0.2218 |
 | Shifted service | 0.2705 | 0.0382 | −0.0525 | 0.2862 |
 
+### Batch concurrent neural requests
+
+Run typed inference for the service states with the optional neural extra.
+Pass `--checkpoint actor.json` to serve a checkpoint made by `neural-train`.
+
+```sh
+python examples/neural_async.py
+```
+
+`AsyncNeuralActor` freezes the supplied actor when constructed. Use it as an
+async context manager on one event loop. `await worker.predict(state.inputs,
+timeout=0.5)` returns its own CPU float64 logit vector in `worker.spec.actions`
+order. `predict_encoded` accepts one dense CPU float64 feature vector and copies
+it on admission, so callers can reuse the input after it has been enqueued.
+
+The worker groups admitted requests in arrival order and flushes when the batch
+fills or its oldest request reaches the configured wait. A shorter request
+deadline can flush a batch early. `max_pending` bounds queued plus active rows.
+The optional timeout includes waiting for capacity and for the result. Cancelling
+an admitted request drops its result. A native forward already running keeps
+its capacity until completion. Failed rows raise `EvaluationError` without
+discarding other results in the group.
+
+`drain()` waits for accepted work to become idle. `close()` stops admission and
+flushes the queue. `close(drain=False)` rejects undelivered requests and waits for
+any native forward in progress. `stats()` reports request outcomes, peak pending
+rows, batch sizes and native forward calls, including retries to isolate errors.
+
 ## Run a text and tool episode
 
 ```sh
@@ -613,6 +641,34 @@ The trace carries the selected examples, ratings, limits, and store snapshot
 hash. `replay-tools` reconstructs the model requests from that evidence even
 after the memory database changes. Supplying `--memory` during replay also
 checks whether the original selection can be reproduced from that database.
+
+For offline embedding retrieval, pass a fixed table to `memory-search` or
+`tool-run --fixture`. The table uses `ldp.tool-memory-embeddings.v1` with an
+encoder `model` identifier, 1 to 128 `dimensions`, and up to 1,024 `vectors`.
+Each row has `input_sha256` and a nonzero `vector` of signed integers from
+−32,767 through 32,767. Generate each key with
+`ldp.tooling.memory_input_fingerprint` on the ordered user messages, or hash
+their compact ASCII JSON array. Use the same encoder and quantization for
+history and queries. The command loads vectors from the table without invoking
+an encoder.
+
+```sh
+ldp tool-run examples/catalog.heldout.tool-episode.json semantic.trace.json \
+  --memory catalog.memory.sqlite3 --memory-embeddings examples/catalog.memory-embeddings.json \
+  --fixture examples/catalog.heldout.tool-fixture.json
+ldp replay-tools examples/catalog.heldout.tool-episode.json semantic.trace.json \
+  --memory catalog.memory.sqlite3 --memory-embeddings examples/catalog.memory-embeddings.json
+```
+
+Semantic retrieval ranks eligible examples by positive cosine similarity.
+It records the square of the cosine as an exact fraction, breaks ties by
+mean reward and example digest, and selects at most one example per distinct
+user-message array. The query must have a vector. Historic examples without
+vectors are skipped. The trace includes the encoder and table identity,
+query vector, and selected vectors. Replay without a database checks the saved
+ranking and conversation. Replay with the database and original table also
+checks selection against all eligible history. The included catalog table is
+a fixed fixture with two supplied vectors.
 
 ### Evaluate and search prompts offline
 

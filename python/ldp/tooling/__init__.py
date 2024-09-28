@@ -10,6 +10,7 @@ from .episode import (
     verify_tool_episode,
 )
 from .memory import MemoryFeedback, MemorySelection, RetrievalLimits
+from .memory_embeddings import MemoryEmbeddingTable, memory_input_fingerprint
 from .memory_store import MemoryStore
 from .protocol import ModelError, ModelErrorCode, ModelRequest, ModelTransport
 from .search import ToolSearchReport, search_tool_episode, verify_tool_search
@@ -20,6 +21,7 @@ __all__ = [
     "ChatCompletionsTransport",
     "EpisodeLimits",
     "FixtureTransport",
+    "MemoryEmbeddingTable",
     "MemoryFeedback",
     "MemorySelection",
     "MemoryStore",
@@ -35,6 +37,7 @@ __all__ = [
     "ToolSearchReport",
     "ToolSearchSettings",
     "ToolTranscript",
+    "memory_input_fingerprint",
     "run_tool_episode",
     "search_tool_episode",
     "verify_tool_episode",

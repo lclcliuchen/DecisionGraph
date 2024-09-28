@@ -4,6 +4,7 @@ import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from copy import deepcopy
 from dataclasses import replace
 from fractions import Fraction
 from hashlib import sha256
@@ -14,8 +15,10 @@ import pytest
 
 from ldp.cli import main
 from ldp.experiment import ReplayMismatch
+from ldp.formats import document_hash
 from ldp.tooling import (
     FixtureTransport,
+    MemoryEmbeddingTable,
     MemoryFeedback,
     MemorySelection,
     MemoryStore,
@@ -24,6 +27,7 @@ from ldp.tooling import (
     RetrievalLimits,
     ToolEpisode,
     ToolTranscript,
+    memory_input_fingerprint,
     run_tool_episode,
     verify_tool_episode,
 )
@@ -411,3 +415,283 @@ def test_memory_cli_learns_searches_runs_and_replays(tmp_path, capsys):
     )
     assert "overwrite input" in capsys.readouterr().err
     assert command("memory-search", database, heldout) == selection
+
+
+def _embedding_rows(*items):
+    return {
+        "schema": "ldp.tool-memory-embeddings.v1",
+        "model": "catalog-intents-test-v1",
+        "dimensions": 2,
+        "vectors": [
+            {
+                "input_sha256": memory_input_fingerprint(
+                    message.content
+                    for message in episode.messages
+                    if message.role == "user"
+                ),
+                "vector": vector,
+            }
+            for episode, vector in items
+        ],
+    }
+
+
+class _ParaphraseQuote:
+    def complete(self, request):
+        messages = request.to_dict()["messages"]
+        _, examples = messages[1]["content"].split("\n", 1)
+        (historical,) = json.loads(examples)["examples"]
+        if historical["answer"] != "The total is 72.":
+            return _reply("No usable catalog example.")
+        if len(messages) == 3:
+            return _call("unit_price", "current-price", key="starter-kit")
+        value = json.loads(messages[-1]["content"])["value"]
+        if len(messages) == 5:
+            return _call("multiply", "current-total", left=value, right=8)
+        return _reply(f"The total is {value:.0f}.")
+
+
+def test_offline_semantic_paraphrase_retrieves_verified_usable_memory(tmp_path):
+    store, source, _, _, _ = _seed_catalog(tmp_path / "semantic.sqlite3")
+    distractor = _catalog(
+        "distractor", "Calculate onboarding bundle expenditure tax adjustment."
+    )
+    store.learn(distractor, _quote(distractor, 4), MemoryFeedback("rating", 1.0))
+    target = _catalog(
+        "target", "Calculate onboarding bundle expenditure: eight units.", price=15
+    )
+    table = MemoryEmbeddingTable.from_dict(
+        _embedding_rows((source, [20, 0]), (distractor, [1, 20]), (target, [10, 0]))
+    )
+    original = store.path.read_bytes()
+    lexical = store.select(target, RetrievalLimits(1))
+    semantic = store.select(target, RetrievalLimits(1), embeddings=table)
+    assert lexical.to_dict()["schema"] == "ldp.tool-memory-selection.v2"
+    assert semantic.to_dict()["schema"] == "ldp.tool-memory-selection.v3"
+    assert (
+        lexical.matches[0].entry.demonstration.episode_fingerprint
+        == distractor.fingerprint
+    )
+    assert (
+        semantic.matches[0].entry.demonstration.episode_fingerprint
+        == source.fingerprint
+    )
+    assert semantic.matches[0].similarity == 1
+    assert semantic.embeddings.table_fingerprint == table.fingerprint
+    assert semantic.embeddings.query.components == (10, 0)
+    assert store.path.read_bytes() == original
+    assert (
+        run_tool_episode(target, _ParaphraseQuote(), memory=lexical).summary()[
+            "final_text"
+        ]
+        == "No usable catalog example."
+    )
+    trace = run_tool_episode(target, _ParaphraseQuote(), memory=semantic)
+    assert trace.summary()["final_text"] == "The total is 120."
+    assert [attempt.tool_results[0].value for attempt in trace.attempts[:2]] == [
+        15,
+        120,
+    ]
+    portable = ToolTranscript.from_dict(trace.to_dict())
+    verify_tool_episode(target, portable)
+    store.verify_selection(target, semantic, embeddings=table)
+    with pytest.raises(FormatError, match="requires its original embedding table"):
+        store.verify_selection(target, semantic)
+
+    changed = table.to_dict()
+    changed["model"] = "different-encoder"
+    with pytest.raises(ReplayMismatch, match="embedding table identity differs"):
+        store.verify_selection(
+            target, semantic, embeddings=MemoryEmbeddingTable.from_dict(changed)
+        )
+
+
+def test_semantic_ranking_deduplicates_and_keeps_exact_cosine(tmp_path):
+    store = MemoryStore(tmp_path / "tied.sqlite3")
+    a = _catalog("original", "item quote")
+    duplicate = _catalog("duplicate", "item quote")
+    b = _catalog("second", "purchase subtotal")
+    c = _catalog("third", "shopping estimate")
+    negative = _catalog("negative", "negative angle")
+    omitted = _catalog("omitted", "no vector")
+    incompatible = _catalog("different-operation", "wrong operation", operation="add")
+    target = _catalog("target", "buying budget")
+    ratings = (
+        (a, 0.75),
+        (duplicate, 1.0),
+        (b, 1.0),
+        (c, 0.5),
+        (negative, 1.0),
+        (omitted, 1.0),
+        (incompatible, 1.0),
+        (target, 1.0),
+    )
+    for episode, quality in reversed(ratings):
+        operation = episode.tools[1].operation.value
+        store.learn(
+            episode,
+            _quote(episode, 6, operation=operation),
+            MemoryFeedback("rating", quality),
+        )
+    doc = _embedding_rows(
+        (a, [32_766, 2]),
+        (b, [32_766, 2]),
+        (c, [32_766, 2]),
+        (negative, [-32_766, -2]),
+        (incompatible, [32_767, 1]),
+        (target, [32_767, 1]),
+    )
+    table = MemoryEmbeddingTable.from_dict(doc)
+    selected = store.select(target, embeddings=table)
+    actual = [match.entry for match in selected.matches]
+    assert {entry.demonstration.episode_fingerprint for entry in actual} == {
+        duplicate.fingerprint,
+        b.fingerprint,
+        c.fingerprint,
+    }
+    assert actual[:2] == sorted(actual[:2], key=lambda item: item.demonstration.id)
+    assert actual[-1].quality == Fraction(1, 2)
+    expected = Fraction((32_767 * 32_766 + 2) ** 2, (32_767**2 + 1) * (32_766**2 + 4))
+    assert expected.denominator > 1_000_000
+    assert [item.similarity for item in selected.matches] == [expected] * 3
+    doc["vectors"].reverse()
+    assert MemoryEmbeddingTable.from_dict(doc) == table
+    assert (
+        store.select(target, embeddings=MemoryEmbeddingTable.from_dict(doc)) == selected
+    )
+    assert MemorySelection.from_dict(selected.to_dict()) == selected
+    empty = store.select(target, RetrievalLimits(max_bytes=1), embeddings=table)
+    assert empty.matches == ()
+    assert empty.embeddings.to_dict()["vectors"] == []
+    empty.validate_for(target)
+
+
+def test_semantic_evidence_checks_vectors_input_binding_and_scores(tmp_path):
+    store, lesson, _, _, _ = _seed_catalog(tmp_path / "portable.sqlite3")
+    target = ToolEpisode.from_dict(_read("catalog.heldout.tool-episode.json"))
+    table = MemoryEmbeddingTable.from_dict(
+        _embedding_rows((lesson, [5, 0]), (target, [3, 0]))
+    )
+    selection = store.select(target, embeddings=table)
+    trace = run_tool_episode(
+        target,
+        FixtureTransport.from_dict(_read("catalog.heldout.tool-fixture.json")),
+        memory=selection,
+    )
+    recorded = trace.to_dict()
+
+    altered = deepcopy(recorded)
+    memory = altered["memory"]
+    row = memory["embeddings"]["vectors"][0]
+    row["vector"] = [5, 4]
+    with pytest.raises(FormatError, match="vector checksum differs"):
+        ToolTranscript.from_dict(altered)
+
+    del row["sha256"]
+    row["sha256"] = document_hash(row)
+    del memory["sha256"]
+    memory["sha256"] = document_hash(memory)
+    with pytest.raises(ReplayMismatch, match="match the episode and scores"):
+        verify_tool_episode(target, ToolTranscript.from_dict(altered))
+
+    modified = deepcopy(recorded)
+    memory = modified["memory"]
+    query = memory["embeddings"]["query"]
+    query["input_sha256"] = "a" * 64
+    del query["sha256"]
+    query["sha256"] = document_hash(query)
+    del memory["sha256"]
+    memory["sha256"] = document_hash(memory)
+    with pytest.raises(
+        ReplayMismatch, match="does not match the episode user messages"
+    ):
+        verify_tool_episode(target, ToolTranscript.from_dict(modified))
+
+
+@pytest.mark.parametrize(
+    ("vector", "message"),
+    [
+        ([0, 0], "nonzero norm"),
+        ([1], "match encoder dimensions"),
+        ([True, 2], "memory vector component"),
+        ([32_768, 2], "memory vector component"),
+        ([1.5, 2], "memory vector component"),
+    ],
+)
+def test_fixed_embedding_vectors_validate_shape_and_values(vector, message):
+    episode = _catalog("episode", "a request")
+    with pytest.raises(FormatError, match=message):
+        MemoryEmbeddingTable.from_dict(_embedding_rows((episode, vector)))
+
+
+def test_embedding_table_rejects_duplicate_keys_and_missing_query(tmp_path):
+    store, lesson, _, _, _ = _seed_catalog(tmp_path / "missing.sqlite3")
+    target = ToolEpisode.from_dict(_read("catalog.heldout.tool-episode.json"))
+    document = _embedding_rows((lesson, [1, 0]))
+    with pytest.raises(FormatError, match="has no vector"):
+        store.select(target, embeddings=MemoryEmbeddingTable.from_dict(document))
+    document["vectors"] *= 2
+    with pytest.raises(FormatError, match="must be unique"):
+        MemoryEmbeddingTable.from_dict(document)
+
+
+def test_embedding_input_hash_binds_exact_ordered_message_boundaries():
+    assert memory_input_fingerprint(["ab", "c"]) != memory_input_fingerprint([
+        "a",
+        "bc",
+    ])
+    assert memory_input_fingerprint(["c", "ab"]) != memory_input_fingerprint([
+        "ab",
+        "c",
+    ])
+    assert memory_input_fingerprint(["ＣＡＦÉ"]) != memory_input_fingerprint([
+        "cafe\u0301"
+    ])
+    with pytest.raises(FormatError, match="array of user messages"):
+        memory_input_fingerprint("a request")
+
+
+def test_semantic_cli_preserves_inputs_and_replays_portably(tmp_path, capsys):
+    store, _, _, _, _ = _seed_catalog(tmp_path / "semantic-cli.sqlite3")
+    embeddings = _EXAMPLES / "catalog.memory-embeddings.json"
+    episode = _EXAMPLES / "catalog.heldout.tool-episode.json"
+    fixture = _EXAMPLES / "catalog.heldout.tool-fixture.json"
+    trace = tmp_path / "semantic.trace.json"
+    table_flag = ("--memory-embeddings", str(embeddings))
+    store_flag = ("--memory", str(store.path))
+    arguments = (
+        "tool-run",
+        str(episode),
+        str(trace),
+        *store_flag,
+        "--fixture",
+        str(fixture),
+        *table_flag,
+    )
+    assert main(("memory-search", str(store.path), str(episode), *table_flag)) == 0
+    saved_selection = json.loads(capsys.readouterr().out)
+    assert main(arguments) == 0
+    assert json.loads(capsys.readouterr().out)["final_text"] == "The total is 96."
+    assert json.loads(trace.read_text())["memory"] == saved_selection
+    assert main(("replay-tools", str(episode), str(trace))) == 0
+    assert (
+        main(("replay-tools", str(episode), str(trace), *store_flag, *table_flag)) == 0
+    )
+    capsys.readouterr()
+    assert main(("replay-tools", str(episode), str(trace), *store_flag)) == 1
+    assert "requires its original embedding table" in capsys.readouterr().err
+    assert (
+        main((
+            "tool-run",
+            str(episode),
+            str(trace),
+            "--base-url",
+            "https://example.invalid",
+            *store_flag,
+            *table_flag,
+        ))
+        == 1
+    )
+    assert "require --fixture" in capsys.readouterr().err
+    assert main(("tool-run", str(episode), str(embeddings), *arguments[3:])) == 1
+    assert "overwrite input" in capsys.readouterr().err
