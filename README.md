@@ -526,9 +526,14 @@ timeout=0.5)` returns its own CPU float64 logit vector in `worker.spec.actions`
 order. `predict_encoded` accepts one dense CPU float64 feature vector and copies
 it on admission, so callers can reuse the input after it has been enqueued.
 
-The worker groups admitted requests in arrival order and flushes when the batch
-fills or its oldest request reaches the configured wait. A shorter request
-deadline can flush a batch early. `max_pending` bounds queued plus active rows.
+By default the worker sends the requests already queued when it wakes, up to
+`max_batch_size`, without arming a batching timer. This serves isolated requests
+promptly and batches bursts or requests admitted during a forward pass. One
+event-loop wake can yield a partial batch even when another request is arriving
+soon. Set `max_wait_seconds=0.001` to collect requests for up to one millisecond
+after the oldest has arrived. A full batch or an earlier request deadline can
+flush that window early. Both modes serve admitted requests in arrival order.
+`max_pending` bounds queued plus active rows.
 The optional timeout includes waiting for capacity and for the result. Cancelling
 an admitted request drops its result. A native forward already running keeps
 its capacity until completion. Failed rows raise `EvaluationError` without
@@ -598,6 +603,37 @@ adds declared edge scores and successful numeric results from configured reward
 tools. Beam selection ranks by descending score and then lexical path. Reports
 record candidate evaluations, prune decisions, and the chosen completed
 transcript. Replay checks the entire report against the original inputs.
+
+Use `ldp.tool-search.v3` with `strategy: "branch_and_bound"` to prioritize
+captured branches by their remaining score upper bounds. This mode accepts
+integer candidate increments from −1,000,000,000 to 1,000,000,000. Reward
+tools, when configured, must be lookup tools with integer entries in the
+same range. Other local tools can still run without contributing reward.
+The search computes each edge ceiling from the declared increment and
+maximum possible positive lookup rewards, then propagates ceilings along
+the fixture tree. This calculation invokes no tools. The search prunes a
+branch only when its ceiling is strictly below the best completed score.
+Equal scores use the full lexical path as the tie breaker.
+
+```sh
+ldp tool-search examples/catalog.tool-episode.json \
+  examples/catalog.tool-bounded-search-fixtures.json examples/catalog.tool-bounded-search.json bounded.json
+ldp replay-tool-search examples/catalog.tool-episode.json \
+  examples/catalog.tool-bounded-search-fixtures.json examples/catalog.tool-bounded-search.json bounded.json
+ldp tool-search examples/catalog.tool-episode.json \
+  examples/catalog.tool-bounded-search-fixtures.json examples/catalog.tool-bounded-cost.json limited.json
+```
+
+The bounded catalog example finds the quote for 72 with a certified score of
+12. The one-call example returns the fallback with score 3 and an upper
+bound of 12. The report identifies discarded and unresolved paths. Its
+certificate reports `optimal` for a proven winner, `infeasible` if no
+completion is possible, `bounded` if a finite upper bound remains, or
+`unproved` if a reachable unresolved path has no verified bound. A zero
+score gap can still leave a lexical tie unresolved. The objective covers
+the supplied fixture tree and per-episode limits. The global expansion and
+call budgets limit how much of that objective the search can verify. Replay
+rebuilds the score bounds and the certificate from the original inputs.
 
 ### Learn from verified episodes
 

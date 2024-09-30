@@ -422,7 +422,10 @@ def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
             "--fixtures", type=Path, help="also verify the original reply cache"
         )
 
-    beam = add_parser("tool-search", help="search branches of an offline tool episode")
+    beam = add_parser(
+        "tool-search",
+        help="search captured tool branches with a beam or certified score bounds",
+    )
     replay_beam = add_parser(
         "replay-tool-search", help="rebuild and verify an offline tool search"
     )

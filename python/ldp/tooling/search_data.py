@@ -11,10 +11,16 @@ from ldp.values import FormatError, integer, number
 
 from .episode import _MAX_TOOLS, MAX_MODEL_TURNS
 from .memory import document_hash
-from .protocol import MAX_EPISODE_TOOL_CALLS, function_name
+from .protocol import (
+    MAX_EPISODE_TOOL_CALLS,
+    AssistantReply,
+    ModelErrorCode,
+    function_name,
+)
 from .transport import FixtureTransport
 
 _SETTINGS_SCHEMA = "ldp.tool-search.v2"
+_BOUNDED_SETTINGS_SCHEMA = "ldp.tool-search.v3"
 _FIXTURES_SCHEMA = "ldp.tool-search-fixtures.v2"
 _MAX_BEAM = 16
 _MAX_CANDIDATES = 256
@@ -27,19 +33,33 @@ class ToolSearchSettings:
     max_expansions: int
     max_tool_calls: int
     reward_tools: tuple[str, ...]
+    strategy: str = "beam"
 
     @classmethod
     def from_dict(cls, raw: object) -> ToolSearchSettings:
         document = fields(
             raw,
             "tool search settings",
-            required={"schema", "beam_width", "max_expansions", "max_tool_calls"},
-            optional={"reward_tools"},
+            required={"schema", "max_expansions", "max_tool_calls"},
+            optional={"beam_width", "strategy", "reward_tools"},
         )
-        if document["schema"] != _SETTINGS_SCHEMA:
-            raise FormatError(
-                f"tool search settings schema must be {_SETTINGS_SCHEMA!r}"
-            )
+        if document["schema"] == _SETTINGS_SCHEMA:
+            if "beam_width" not in document or "strategy" in document:
+                raise FormatError("beam search settings require beam_width")
+            beam_width = integer(document["beam_width"], "beam_width", 1, _MAX_BEAM)
+            strategy = "beam"
+        elif document["schema"] == _BOUNDED_SETTINGS_SCHEMA:
+            if (
+                document.get("strategy") != "branch_and_bound"
+                or "beam_width" in document
+            ):
+                raise FormatError(
+                    "tool search v3 requires branch_and_bound strategy without beam_width"
+                )
+            beam_width = 1
+            strategy = "branch_and_bound"
+        else:
+            raise FormatError("unknown tool search settings schema")
         names = document.get("reward_tools", [])
         if not isinstance(names, list) or len(names) > _MAX_TOOLS:
             raise FormatError(
@@ -49,7 +69,7 @@ class ToolSearchSettings:
         if len(set(tools)) != len(tools):
             raise FormatError("reward tools must be unique")
         return cls(
-            integer(document["beam_width"], "beam_width", 1, _MAX_BEAM),
+            beam_width,
             integer(document["max_expansions"], "max_expansions", 1, _MAX_CANDIDATES),
             integer(
                 document["max_tool_calls"],
@@ -58,16 +78,22 @@ class ToolSearchSettings:
                 4 * MAX_EPISODE_TOOL_CALLS,
             ),
             tools,
+            strategy,
         )
 
     def to_dict(self) -> dict[str, object]:
-        return {
-            "schema": _SETTINGS_SCHEMA,
-            "beam_width": self.beam_width,
+        common = {
             "max_expansions": self.max_expansions,
             "max_tool_calls": self.max_tool_calls,
             "reward_tools": list(self.reward_tools),
         }
+        if self.strategy == "branch_and_bound":
+            return {
+                "schema": _BOUNDED_SETTINGS_SCHEMA,
+                "strategy": self.strategy,
+                **common,
+            }
+        return {"schema": _SETTINGS_SCHEMA, "beam_width": self.beam_width, **common}
 
     @property
     def fingerprint(self) -> str:
@@ -94,6 +120,12 @@ class SearchCandidate:
 
     def transport(self) -> FixtureTransport:
         return FixtureTransport.from_dict(decode(self.fixture))
+
+    def recorded(self) -> tuple[AssistantReply | None, ModelErrorCode | None]:
+        step = decode(self.fixture)["steps"][0]
+        if "reply" in step:
+            return AssistantReply.from_dict(step["reply"]), None
+        return None, ModelErrorCode(step["error"])
 
     def to_dict(self) -> dict[str, object]:
         return {

@@ -1,10 +1,11 @@
-"""Beam search over typed offline replies and side-effect-free local tools."""
+"""Search over typed offline replies and side-effect-free local tools."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
 from enum import StrEnum
+from heapq import heappop, heappush
 
 from ldp.experiment import ReplayMismatch
 from ldp.formats import encode
@@ -20,11 +21,13 @@ from .episode import (
     _request_fields,
     _terminal,
 )
-from .protocol import MAX_REQUEST_BYTES, FinishReason, ModelRequest
+from .protocol import MAX_REQUEST_BYTES, FinishReason, ModelErrorCode, ModelRequest
+from .search_bounds import BoundBranch, BoundPlan, ToolSearchCertificate
 from .search_data import SearchCandidate, ToolSearchFixtures, ToolSearchSettings
 from .tools import ToolResult
 
 _REPORT_SCHEMA = "ldp.tool-search-report.v2"
+_BOUNDED_REPORT_SCHEMA = "ldp.tool-search-report.v3"
 
 
 class BranchStop(StrEnum):
@@ -88,9 +91,10 @@ class ToolSearchReport:
     selected_path: tuple[str, ...] | None
     selected_score: float | None
     selected: ToolTranscript | None
+    certificate: ToolSearchCertificate | None = None
 
     def summary(self) -> dict[str, object]:
-        return {
+        summary: dict[str, object] = {
             "expanded": len(self.steps),
             "tool_calls": sum(len(step.attempt.tool_results) for step in self.steps),
             "stop_reason": self.stop_reason,
@@ -102,9 +106,16 @@ class ToolSearchReport:
             if self.selected
             else None,
         }
+        if self.certificate is not None:
+            summary.update({
+                "certificate_status": self.certificate.status,
+                "score_upper_bound": self.certificate.upper_bound,
+                "absolute_gap": self.certificate.gap,
+            })
+        return summary
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        report: dict[str, object] = {
             "schema": _REPORT_SCHEMA,
             "episode_sha256": self.episode_fingerprint,
             "fixtures_sha256": self.fixture_fingerprint,
@@ -115,6 +126,10 @@ class ToolSearchReport:
             "selected": self.selected.to_dict() if self.selected else None,
             **self.summary(),
         }
+        if self.certificate is not None:
+            report["schema"] = _BOUNDED_REPORT_SCHEMA
+            report["certificate"] = self.certificate.to_dict()
+        return report
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +162,7 @@ class _Outcome:
     reason: StopReason | BranchStop | None = None
 
 
-class _BeamSearch:
+class _ToolSearchRun:
     def __init__(
         self,
         episode: ToolEpisode,
@@ -266,7 +281,7 @@ class _BeamSearch:
                 following.append(child)
         return following
 
-    def run(self) -> ToolSearchReport:
+    def run_beam(self) -> ToolSearchReport:
         frontier = [_Branch()]
         while frontier:
             closed: list[_Closure] = []
@@ -288,6 +303,11 @@ class _BeamSearch:
                     tuple(closed),
                 )
             )
+        return self.report()
+
+    def report(
+        self, certificate: ToolSearchCertificate | None = None
+    ) -> ToolSearchReport:
         best = self.best
         transcript = (
             ToolTranscript(
@@ -305,23 +325,141 @@ class _BeamSearch:
             self.settings,
             tuple(self.steps),
             tuple(self.rounds),
-            self._stop_reason(),
+            self._stop_reason(certificate),
             best.path if best is not None else None,
             best.score if best is not None else None,
             transcript,
+            certificate,
         )
 
-    def _stop_reason(self) -> str:
+    def _stop_reason(self, certificate: ToolSearchCertificate | None) -> str:
         if self.budget_hit:
             return BranchStop.EXPANSION_BUDGET
+        if certificate is not None:
+            if any(
+                item.reason == BranchStop.SEARCH_TOOL_BUDGET
+                for item in certificate.open
+            ):
+                return BranchStop.SEARCH_TOOL_BUDGET
+            if certificate.status == "unproved":
+                return "incomplete_search"
         return "frontier_exhausted" if self.best is not None else "no_completed_branch"
+
+
+@dataclass(frozen=True, slots=True)
+class _Expansion:
+    parent: _Branch
+    request: ModelRequest
+    candidate: SearchCandidate
+    upper: int | None
+
+    @property
+    def path(self) -> tuple[str, ...]:
+        return (*self.parent.path, self.candidate.id)
+
+
+def _invalid_fixture(step: SearchStep, expected: ModelErrorCode | None) -> bool:
+    actual = step.attempt.error
+    return actual in {ModelErrorCode.FIXTURE_REQUEST, ModelErrorCode.FIXTURE_END} or (
+        actual is not None and actual != expected
+    )
+
+
+class _BoundSearch:
+    def __init__(self, run: _ToolSearchRun):
+        self.run = run
+        self.plan = BoundPlan.compile(run.episode, run.fixtures, run.settings)
+        self.queue: list[tuple[bool, int, tuple[str, ...], _Expansion]] = []
+        self.unresolved: list[BoundBranch] = []
+        self.pruned: list[BoundBranch] = []
+
+    def _schedule(self, branch: _Branch) -> None:
+        candidates = self.run.fixtures.nodes.get(branch.path)
+        if candidates is None:
+            self.unresolved.append(
+                BoundBranch(branch.path, None, BranchStop.MISSING_FIXTURE)
+            )
+            return
+        request = branch.request(self.run.episode)
+        if len(request.payload) > MAX_REQUEST_BYTES:
+            self.run.rounds.append(
+                SearchRound((), (), (_Closure(branch.path, StopReason.REQUEST_LIMIT),))
+            )
+            return
+        for candidate in candidates:
+            bound = self.plan.edges[*branch.path, candidate.id].remainder
+            upper = int(branch.score) + bound if bound is not None else None
+            expansion = _Expansion(branch, request, candidate, upper)
+            # Finite bounds first help establish an incumbent even when an
+            # incomplete branch gives no defensible priority.
+            heappush(
+                self.queue, (upper is None, -(upper or 0), expansion.path, expansion)
+            )
+
+    def _expand(self, expansion: _Expansion) -> None:
+        child = self.run._visit(
+            expansion.parent, expansion.request, expansion.candidate
+        )
+        step = self.run.steps[-1]
+        bound = self.plan.edges[expansion.path]
+        if (
+            _invalid_fixture(step, bound.recorded_error)
+            or step.stop_reason is BranchStop.INVALID_SCORE
+        ):
+            self.unresolved.append(
+                BoundBranch(expansion.path, None, "invalid_fixture_or_score")
+            )
+            return
+        if step.stop_reason is BranchStop.SEARCH_TOOL_BUDGET:
+            self.unresolved.append(
+                BoundBranch(
+                    expansion.path, expansion.upper, BranchStop.SEARCH_TOOL_BUDGET
+                )
+            )
+            return
+        if step.score is None or step.score - expansion.parent.score > bound.increment:
+            raise FormatError("tool search score exceeds its verified edge bound")
+        if child is not None:
+            self._schedule(child)
+
+    def search(self) -> ToolSearchReport:
+        self._schedule(_Branch())
+        while self.queue:
+            _, _, path, expansion = heappop(self.queue)
+            incumbent = self.run.best
+            if (
+                incumbent is not None
+                and expansion.upper is not None
+                and expansion.upper < incumbent.score
+            ):
+                self.pruned.append(BoundBranch(path, expansion.upper, "dominated"))
+            elif len(self.run.steps) == self.run.settings.max_expansions:
+                self.run.budget_hit = True
+                self.unresolved.append(
+                    BoundBranch(path, expansion.upper, BranchStop.EXPANSION_BUDGET)
+                )
+            else:
+                self._expand(expansion)
+        best = self.run.best
+        certificate = ToolSearchCertificate.establish(
+            self.plan,
+            int(best.score) if best is not None else None,
+            self.unresolved,
+            self.pruned,
+        )
+        return self.run.report(certificate)
 
 
 def search_tool_episode(
     episode: ToolEpisode, fixtures: ToolSearchFixtures, settings: ToolSearchSettings
 ) -> ToolSearchReport:
-    """Run breadth-first beam search without contacting a model or external tool."""
-    return _BeamSearch(episode, fixtures, settings).run()
+    """Search captured branches without contacting a model or external tool."""
+    run = _ToolSearchRun(episode, fixtures, settings)
+    return (
+        _BoundSearch(run).search()
+        if settings.strategy == "branch_and_bound"
+        else run.run_beam()
+    )
 
 
 def verify_tool_search(

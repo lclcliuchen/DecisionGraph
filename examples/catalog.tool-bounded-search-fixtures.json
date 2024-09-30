@@ -1,0 +1,233 @@
+{
+  "schema": "ldp.tool-search-fixtures.v2",
+  "nodes": [
+    {
+      "path": [],
+      "candidates": [
+        {
+          "id": "fast",
+          "score": 8,
+          "step": {
+            "reply": {
+              "finish_reason": "tool_calls",
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                  {
+                    "id": "call-total",
+                    "type": "function",
+                    "function": {
+                      "name": "multiply",
+                      "arguments": "{\"left\":12,\"right\":5}"
+                    }
+                  }
+                ]
+              }
+            },
+            "request_sha256": "8c3c75706b630560544fbbb2c62118c7d7375d1669e8894951f086a3fcc3b88c"
+          }
+        },
+        {
+          "id": "verified",
+          "score": 0,
+          "step": {
+            "request_sha256": "8c3c75706b630560544fbbb2c62118c7d7375d1669e8894951f086a3fcc3b88c",
+            "reply": {
+              "finish_reason": "tool_calls",
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                  {
+                    "id": "call-price",
+                    "type": "function",
+                    "function": {
+                      "name": "unit_price",
+                      "arguments": "{\"key\":\"starter-kit\"}"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": "low",
+          "score": 4,
+          "step": {
+            "reply": {
+              "finish_reason": "tool_calls",
+              "message": {
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "id": "call-total",
+                    "type": "function",
+                    "function": {
+                      "name": "multiply",
+                      "arguments": "{\"left\": 12, \"right\": 4}"
+                    }
+                  }
+                ]
+              }
+            },
+            "request_sha256": "8c3c75706b630560544fbbb2c62118c7d7375d1669e8894951f086a3fcc3b88c"
+          }
+        },
+        {
+          "id": "range",
+          "score": 1,
+          "step": {
+            "reply": {
+              "finish_reason": "tool_calls",
+              "message": {
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "id": "call-total",
+                    "type": "function",
+                    "function": {
+                      "name": "multiply",
+                      "arguments": "{\"left\": 12, \"right\": 3}"
+                    }
+                  }
+                ]
+              }
+            },
+            "request_sha256": "8c3c75706b630560544fbbb2c62118c7d7375d1669e8894951f086a3fcc3b88c"
+          }
+        },
+        {
+          "id": "fallback",
+          "score": 3,
+          "step": {
+            "reply": {
+              "finish_reason": "stop",
+              "message": {
+                "role": "assistant",
+                "content": "The quote needs verification."
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": [
+        "fast"
+      ],
+      "candidates": [
+        {
+          "id": "answer",
+          "score": 0,
+          "step": {
+            "reply": {
+              "finish_reason": "stop",
+              "message": {
+                "role": "assistant",
+                "content": "The total is 60."
+              }
+            },
+            "request_sha256": "a1eb9c1ca7d4dcd6b73580672ec21099a014776bb9400eac9bdd72b281f6f1a7"
+          }
+        }
+      ]
+    },
+    {
+      "path": [
+        "verified"
+      ],
+      "candidates": [
+        {
+          "id": "quote",
+          "score": 0,
+          "step": {
+            "request_sha256": "42f7917e32e318b0124d9b6f838c58491d44c8a74184a2f59ff5e1d288a9ff33",
+            "reply": {
+              "finish_reason": "tool_calls",
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                  {
+                    "id": "call-total",
+                    "type": "function",
+                    "function": {
+                      "name": "multiply",
+                      "arguments": "{\"left\":12,\"right\":6}"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": [
+        "verified",
+        "quote"
+      ],
+      "candidates": [
+        {
+          "id": "answer",
+          "score": 12,
+          "step": {
+            "request_sha256": "4081eb7be42e9d546a74e25814e0a5cf413d8ee990e661b42772047b83102cbd",
+            "reply": {
+              "finish_reason": "stop",
+              "message": {
+                "role": "assistant",
+                "content": "The total is 72."
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": [
+        "low"
+      ],
+      "candidates": [
+        {
+          "id": "answer",
+          "score": -3,
+          "step": {
+            "reply": {
+              "finish_reason": "stop",
+              "message": {
+                "role": "assistant",
+                "content": "The total is 48."
+              }
+            },
+            "request_sha256": "e4cf6557d1c7b7e28768b845189a5a5a66e5f44ebebd617c85368cc9892ac291"
+          }
+        }
+      ]
+    },
+    {
+      "path": [
+        "range"
+      ],
+      "candidates": [
+        {
+          "id": "answer",
+          "score": 3,
+          "step": {
+            "reply": {
+              "finish_reason": "stop",
+              "message": {
+                "role": "assistant",
+                "content": "The total is 36."
+              }
+            },
+            "request_sha256": "587c5ef4c89800817b102a69d750211abf36634bd3cdaebfc41a89a9167fec8d"
+          }
+        }
+      ]
+    }
+  ]
+}

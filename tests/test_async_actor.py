@@ -120,6 +120,81 @@ class TestAsyncActor:
 
         asyncio.run(exercise())
 
+    def test_fixed_window_waits_for_a_second_request_and_default_uses_no_timer(
+        self, monkeypatch
+    ):
+        async def exercise():
+            timer_started = asyncio.Event()
+            timeout_at = asyncio.timeout_at
+
+            def record_timer(deadline):
+                timer_started.set()
+                return timeout_at(deadline)
+
+            monkeypatch.setattr(asyncio, "timeout_at", record_timer)
+            actor = NeuralActor(declaration(), seed=17)
+            async with AsyncNeuralActor(actor, max_batch_size=2) as opportunistic:
+                await opportunistic.predict(state(0))
+                await asyncio.gather(*[
+                    opportunistic.predict(state(index)) for index in (1, 2)
+                ])
+                assert opportunistic.stats().batch_sizes == ((1, 1), (2, 1))
+                assert not timer_started.is_set()
+            async with AsyncNeuralActor(
+                actor,
+                max_batch_size=2,
+                max_wait_seconds=1,
+            ) as fixed:
+                first = asyncio.create_task(fixed.predict(state(3)))
+                await asyncio.wait_for(timer_started.wait(), 1)
+                assert not first.done()
+                second = asyncio.create_task(fixed.predict(state(4)))
+                for index, row in zip(
+                    (3, 4), await asyncio.gather(first, second), strict=True
+                ):
+                    torch.testing.assert_close(
+                        row, serial(actor, features(actor.spec, index))
+                    )
+                assert fixed.stats().batch_sizes == ((2, 1),)
+
+        asyncio.run(exercise())
+
+    def test_opportunistic_batches_requests_admitted_during_a_forward(
+        self, monkeypatch
+    ):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            actor = NeuralActor(declaration(), seed=17)
+            async with AsyncNeuralActor(
+                actor, max_batch_size=4, max_pending=5
+            ) as worker:
+                first = asyncio.create_task(worker.predict(state(0)))
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    pending = [
+                        asyncio.create_task(worker.predict(state(index)))
+                        for index in range(1, 5)
+                    ]
+                    await wait_pending(worker, 5)
+                    pending[1].cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await pending[1]
+                    assert worker.stats().pending == 4
+                finally:
+                    release.set()
+                rows = await asyncio.gather(first, pending[0], pending[2], pending[3])
+                for index, row in zip((0, 1, 3, 4), rows, strict=True):
+                    torch.testing.assert_close(
+                        row, serial(actor, features(actor.spec, index))
+                    )
+                stats = worker.stats()
+                assert stats.batch_sizes == ((1, 1), (3, 1))
+                assert stats.peak_pending == 5
+                assert stats.cancelled == 1
+                assert stats.pending == 0
+
+        asyncio.run(exercise())
+
     def test_admission_backpressure_queued_and_active_cancellation(self, monkeypatch):
         async def exercise():
             entered, release = block_first_forward(monkeypatch)
@@ -321,3 +396,35 @@ class TestAsyncActor:
             AsyncNeuralActor(actor, max_batch_size=2, max_pending=1)
         with pytest.raises(FormatError, match="must use CPU float64"):
             AsyncNeuralActor(actor.float())
+
+    @pytest.mark.parametrize("width", [32, 33])
+    def test_encoded_finite_checks_preserve_strided_rows(self, width):
+        actor = NeuralActor(
+            ActorSpec.from_dict({
+                "schema": "ldp.neural-actor.v2",
+                "features": [
+                    {
+                        "name": "region",
+                        "type": "label",
+                        "values": [f"region-{index}" for index in range(width)],
+                    }
+                ],
+                "actions": ["allocate", "defer"],
+                "hidden": [4],
+            }),
+            seed=17,
+        )
+        row = torch.arange(width * 2, dtype=torch.float64)[::2]
+        assert not row.is_contiguous()
+
+        async def exercise():
+            async with AsyncNeuralActor(actor) as worker:
+                torch.testing.assert_close(
+                    await worker.predict_encoded(row), serial(actor, row)
+                )
+                row[-1] = float("nan")
+                with pytest.raises(FormatError, match="finite"):
+                    await worker.predict_encoded(row)
+                assert worker.stats().accepted == 1
+
+        asyncio.run(exercise())

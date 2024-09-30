@@ -7,9 +7,9 @@ import math
 from collections import Counter, deque
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
-from itertools import islice
 from types import TracebackType
 from typing import Self
 
@@ -22,6 +22,7 @@ from .actor import NeuralActor
 
 _MAX_BATCH = 256
 _MAX_PENDING = 4096
+_SMALL_FEATURE_ROW = 32
 
 
 class ActorWorkerClosedError(RuntimeError):
@@ -86,7 +87,8 @@ def _infer(
         nonlocal calls
         calls += 1
         try:
-            logits = actor(torch.stack(items))
+            batch = items[0].unsqueeze(0) if len(items) == 1 else torch.stack(items)
+            logits = actor(batch)
         except Exception as cause:
             if len(items) == 1:
                 return [_execution_error(cause)]
@@ -117,7 +119,11 @@ def _infer(
 
 
 class AsyncNeuralActor:
-    """Serve independent logits with one CPU worker and one owning event loop."""
+    """Serve independent logits with one CPU worker and one owning event loop.
+
+    By default the worker batches requests ready when it wakes. A numeric
+    `max_wait_seconds` instead gives partial batches a fixed coalescing window.
+    """
 
     def __init__(
         self,
@@ -125,7 +131,7 @@ class AsyncNeuralActor:
         *,
         max_batch_size: int = 32,
         max_pending: int = 128,
-        max_wait_seconds: float = 0.001,
+        max_wait_seconds: float | None = None,
     ):
         if any(
             parameter.device.type != "cpu" or parameter.dtype != torch.float64
@@ -136,8 +142,12 @@ class AsyncNeuralActor:
         self._capacity = integer(
             max_pending, "microbatch pending limit", self._batch_size, _MAX_PENDING
         )
-        self._wait = number(max_wait_seconds, "microbatch wait seconds")
-        if not 0 <= self._wait <= 1:
+        self._wait = (
+            None
+            if max_wait_seconds is None
+            else number(max_wait_seconds, "microbatch wait seconds")
+        )
+        if self._wait is not None and not 0 <= self._wait <= 1:
             raise FormatError("microbatch wait must be between 0 and 1 seconds")
         self._actor = deepcopy(actor).eval()
         self.spec = self._actor.spec
@@ -233,7 +243,9 @@ class AsyncNeuralActor:
         self._start(loop)
         request = None
         try:
-            async with asyncio.timeout_at(deadline):
+            async with (
+                asyncio.timeout_at(deadline) if deadline is not None else nullcontext()
+            ):
                 request = await self._admit(prepare, loop, deadline)
                 result = await request.result
         except TimeoutError:
@@ -280,11 +292,27 @@ class AsyncNeuralActor:
 
         def prepare() -> torch.Tensor:
             snapshot = row.detach().clone()
-            if not snapshot.isfinite().all().item():
+            finite = (
+                all(map(math.isfinite, snapshot.tolist()))
+                if self.spec.input_width <= _SMALL_FEATURE_ROW
+                else snapshot.isfinite().all().item()
+            )
+            if not finite:
                 raise FormatError("encoded actor features must be finite")
             return snapshot
 
         return await self._submit(prepare, timeout)
+
+    def _coalescing_cutoff(self, now: float) -> float | None:
+        if self._wait is None or self._closing or len(self._queue) >= self._batch_size:
+            return None
+        cutoff = self._queue[0].enqueued_at + self._wait
+        if now >= cutoff or any(
+            item.deadline is not None and item.deadline <= cutoff
+            for item in self._queue
+        ):
+            return None
+        return cutoff
 
     async def _take_batch(
         self, loop: asyncio.AbstractEventLoop
@@ -296,38 +324,26 @@ class AsyncNeuralActor:
                     return ()
                 await self._changed.wait()
                 continue
-            cutoff = self._queue[0].enqueued_at + self._wait
-            pending = tuple(islice(self._queue, self._batch_size))
-            urgent = any(
-                item.deadline is not None and item.deadline <= cutoff
-                for item in pending
-            )
-            if (
-                self._closing
-                or len(pending) == self._batch_size
-                or urgent
-                or loop.time() >= cutoff
-            ):
-                batch: list[_Request] = []
-                now = loop.time()
-                for _ in pending:
-                    request = self._queue.popleft()
-                    if request.deadline is not None and now >= request.deadline:
-                        self._fail(
-                            request, TimeoutError("actor request deadline expired")
-                        )
-                    elif not request.result.done():
-                        batch.append(request)
-                self._active = tuple(batch)
-                self._notify()
-                if batch:
-                    return self._active
+            cutoff = self._coalescing_cutoff(loop.time())
+            if cutoff is not None:
+                try:
+                    async with asyncio.timeout_at(cutoff):
+                        await self._changed.wait()
+                except TimeoutError:
+                    pass
                 continue
-            try:
-                async with asyncio.timeout_at(cutoff):
-                    await self._changed.wait()
-            except TimeoutError:
-                continue
+            batch: list[_Request] = []
+            now = loop.time()
+            for _ in range(min(len(self._queue), self._batch_size)):
+                request = self._queue.popleft()
+                if request.deadline is not None and now >= request.deadline:
+                    self._fail(request, TimeoutError("actor request deadline expired"))
+                elif not request.result.done():
+                    batch.append(request)
+            self._active = tuple(batch)
+            self._notify()
+            if batch:
+                return self._active
 
     async def _run(
         self, loop: asyncio.AbstractEventLoop, lane: ThreadPoolExecutor
