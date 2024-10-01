@@ -24,6 +24,7 @@ from .doubly_robust import (
 )
 from .experiment import run_case, score_traces, verify_trace
 from .formats import decode, encode
+from .gradient_report import GradientRequest, evaluate_gradient, verify_gradient_report
 from .off_policy import OffPolicySettings, evaluate_off_policy, verify_off_policy
 from .policy import CategoricalPolicy, PolicyEnvironment
 from .policy_optimizer import optimize_policy
@@ -111,6 +112,16 @@ def _decision_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     tune.add_argument(
         "--holdout", type=Path, help="score the selected graph on separate JSONL cases"
     )
+    gradient = add_parser(
+        "gradient", help="compute mixed reverse gradients for local graph cases"
+    )
+    replay_gradient = add_parser(
+        "replay-gradient", help="recompute and verify a mixed gradient report"
+    )
+    for parser in (gradient, replay_gradient):
+        for name in ("graph", "request", "report"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_graph_gradient)
     inspect.set_defaults(handler=_graph_inspect)
     run.set_defaults(handler=_graph_run)
     replay.set_defaults(handler=_graph_replay)
@@ -1119,6 +1130,24 @@ def _graph_inspect(command: argparse.Namespace) -> dict[str, object]:
         "inputs": dict(graph.input_kinds),
         "outputs": dict(graph.output_kinds),
     }
+
+
+def _graph_gradient(command: argparse.Namespace) -> dict[str, object]:
+    graph = DecisionGraph.load(command.graph)
+    request = GradientRequest.from_dict(
+        _read_bounded_json(command.request, label="gradient request")
+    )
+    if command.command == "gradient":
+        _protect_inputs(command.report, command.graph, command.request)
+        report = evaluate_gradient(graph, request)
+        document = report.to_dict()
+        if len(encode(document)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
+            raise FormatError("gradient report exceeds the replay document size limit")
+        write_document(command.report, document)
+    else:
+        raw = _read_bounded_json(command.report, label="gradient report")
+        report = verify_gradient_report(graph, request, raw)
+    return report.summary()
 
 
 def _compile_modules(command: argparse.Namespace) -> dict[str, object]:

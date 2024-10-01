@@ -428,3 +428,146 @@ class TestAsyncActor:
                 assert worker.stats().accepted == 1
 
         asyncio.run(exercise())
+
+    def test_encoded_matrix_preserves_order_capacity_and_output_storage(
+        self, monkeypatch
+    ):
+        actor = NeuralActor(declaration(), seed=17)
+        matrix = torch.stack([features(actor.spec, index) for index in range(10)])
+        matrix = matrix.T.contiguous().T.requires_grad_()
+        assert not matrix.is_contiguous()
+        expected = tuple(serial(actor, row) for row in matrix)
+
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            async with AsyncNeuralActor(
+                actor, max_batch_size=4, max_pending=10
+            ) as worker:
+                prediction = asyncio.create_task(
+                    worker.predict_encoded_batch(matrix, timeout=1)
+                )
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    with torch.no_grad():
+                        matrix.zero_()
+                finally:
+                    release.set()
+                rows = await prediction
+                for row, reference in zip(rows, expected, strict=True):
+                    torch.testing.assert_close(row, reference, rtol=0, atol=1e-14)
+                    assert row.dtype == torch.float64
+                    assert row.device.type == "cpu"
+                    assert not row.requires_grad
+                assert len({row.untyped_storage().data_ptr() for row in rows}) == 10
+                rows[0].zero_()
+                torch.testing.assert_close(rows[1], expected[1])
+                stats = worker.stats()
+                assert stats.batch_sizes == ((2, 1), (4, 2))
+                assert (
+                    stats.accepted,
+                    stats.completed,
+                    stats.peak_pending,
+                    stats.pending,
+                ) == (10, 10, 10, 0)
+
+        asyncio.run(exercise())
+
+    def test_encoded_matrix_wait_is_atomic_and_cancelled_rows_release_only_queue(
+        self, monkeypatch
+    ):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            actor = NeuralActor(declaration(), seed=17)
+            matrix = torch.stack([features(actor.spec, index) for index in range(1, 4)])
+            async with AsyncNeuralActor(
+                actor, max_batch_size=1, max_pending=3
+            ) as worker:
+                active = asyncio.create_task(worker.predict(state(0)))
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    with pytest.raises(TimeoutError):
+                        await worker.predict_encoded_batch(matrix, timeout=0.01)
+                    assert worker.stats().pending == 1
+                    assert worker.stats().accepted == 1
+                    queued = asyncio.create_task(
+                        worker.predict_encoded_batch(matrix[:2])
+                    )
+                    await wait_pending(worker, 3)
+                    queued.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await queued
+                    assert worker.stats().pending == 1
+                finally:
+                    release.set()
+                await active
+                await worker.drain()
+                stats = worker.stats()
+                assert (stats.timed_out, stats.cancelled, stats.completed) == (3, 2, 1)
+                assert (stats.accepted, stats.model_calls, stats.pending) == (3, 1, 0)
+
+        asyncio.run(exercise())
+
+    def test_encoded_matrix_timeout_keeps_native_rows_counted(self, monkeypatch):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            actor = NeuralActor(declaration(), seed=17)
+            matrix = torch.stack([features(actor.spec, index) for index in range(3)])
+            async with AsyncNeuralActor(
+                actor, max_batch_size=2, max_pending=3
+            ) as worker:
+                pending = asyncio.create_task(
+                    worker.predict_encoded_batch(matrix, timeout=0.08)
+                )
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    with pytest.raises(TimeoutError):
+                        await pending
+                    assert worker.stats().pending == 2
+                finally:
+                    release.set()
+                await worker.drain()
+                stats = worker.stats()
+                assert (stats.accepted, stats.timed_out, stats.completed) == (3, 3, 0)
+                assert stats.batch_sizes == ((2, 1),)
+                assert (stats.pending, stats.model_calls) == (0, 1)
+
+        asyncio.run(exercise())
+
+    def test_encoded_matrix_input_error_is_atomic_and_native_error_is_group_local(self):
+        class NonfiniteActor(NeuralActor):
+            def forward(self, inputs):
+                bad_rows = inputs[:, 0] == 0.5
+                return (
+                    super()
+                    .forward(inputs)
+                    .masked_fill(bad_rows.unsqueeze(1), float("nan"))
+                )
+
+        actor = NonfiniteActor(declaration(), seed=17)
+        matrix = torch.stack([features(actor.spec, index) for index in range(3)])
+
+        async def exercise():
+            async with AsyncNeuralActor(
+                actor, max_batch_size=4, max_pending=4
+            ) as worker:
+                with pytest.raises(FormatError, match="feature matrix"):
+                    await worker.predict_encoded_batch(matrix[0])
+                with pytest.raises(FormatError, match="batch rows"):
+                    await worker.predict_encoded_batch(matrix.repeat((2, 1)))
+                corrupted = matrix.clone()
+                corrupted[-1, 0] = float("inf")
+                with pytest.raises(FormatError, match="finite"):
+                    await worker.predict_encoded_batch(corrupted)
+                assert worker.stats().accepted == 0
+                failed, good = await asyncio.gather(
+                    worker.predict_encoded_batch(matrix),
+                    worker.predict(state(5)),
+                    return_exceptions=True,
+                )
+                assert isinstance(failed, EvaluationError)
+                torch.testing.assert_close(good, serial(actor, features(actor.spec, 5)))
+                stats = worker.stats()
+                assert (stats.failed, stats.completed, stats.pending) == (3, 1, 0)
+                assert stats.batch_sizes == ((4, 1),)
+
+        asyncio.run(exercise())

@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from types import TracebackType
-from typing import Self
+from typing import Self, cast
 
 import torch
 
@@ -23,6 +23,13 @@ from .actor import NeuralActor
 _MAX_BATCH = 256
 _MAX_PENDING = 4096
 _SMALL_FEATURE_ROW = 32
+_SCALAR_SNAPSHOT_WIDTH = 8
+
+_Row = tuple[float, ...] | torch.Tensor
+# The Torch stub declares only the out variant. The functional form returns rows.
+_copy_logit_rows = cast(
+    "Callable[[torch.Tensor], tuple[torch.Tensor, ...]]", torch.unbind_copy
+)
 
 
 class ActorWorkerClosedError(RuntimeError):
@@ -31,7 +38,7 @@ class ActorWorkerClosedError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class MicrobatchStats:
-    """Request outcomes and native work observed by a single worker."""
+    """Row outcomes and native work observed by a single worker."""
 
     accepted: int
     completed: int
@@ -61,7 +68,7 @@ class MicrobatchStats:
 
 @dataclass(slots=True, eq=False)
 class _Request:
-    row: torch.Tensor
+    row: _Row
     enqueued_at: float
     deadline: float | None
     result: asyncio.Future[torch.Tensor]
@@ -78,17 +85,37 @@ def _check_deadline(deadline: float | None, now: float) -> None:
         raise TimeoutError("actor request deadline expired")
 
 
+def _request_deadline(
+    loop: asyncio.AbstractEventLoop, timeout: float | None
+) -> float | None:
+    if timeout is None:
+        return None
+    duration = number(timeout, "actor request timeout")
+    if duration < 0:
+        raise FormatError("actor request timeout must be nonnegative")
+    return loop.time() + duration
+
+
+def _collate(rows: tuple[_Row, ...]) -> torch.Tensor:
+    first = rows[0]
+    # Each worker chooses the representation once from its frozen input width.
+    if isinstance(first, tuple):
+        return torch.tensor(rows, dtype=torch.float64, device="cpu")
+    if len(rows) == 1:
+        return first.unsqueeze(0)
+    return torch.stack(cast("tuple[torch.Tensor, ...]", rows))
+
+
 def _infer(
-    actor: NeuralActor, rows: tuple[torch.Tensor, ...]
+    actor: NeuralActor, rows: tuple[_Row, ...]
 ) -> tuple[list[torch.Tensor | EvaluationError], int]:
     calls = 0
 
-    def run(items: tuple[torch.Tensor, ...]) -> list[torch.Tensor | EvaluationError]:
+    def run(items: tuple[_Row, ...]) -> list[torch.Tensor | EvaluationError]:
         nonlocal calls
         calls += 1
         try:
-            batch = items[0].unsqueeze(0) if len(items) == 1 else torch.stack(items)
-            logits = actor(batch)
+            logits = actor(_collate(items))
         except Exception as cause:
             if len(items) == 1:
                 return [_execution_error(cause)]
@@ -109,8 +136,8 @@ def _infer(
             ]
         finite = logits.isfinite().all(dim=1).tolist()
         return [
-            row.clone() if valid else EvaluationError("actor logits are not finite")
-            for row, valid in zip(logits.unbind(), finite, strict=True)
+            row if valid else EvaluationError("actor logits are not finite")
+            for row, valid in zip(_copy_logit_rows(logits), finite, strict=True)
         ]
 
     with torch.no_grad():
@@ -151,6 +178,7 @@ class AsyncNeuralActor:
             raise FormatError("microbatch wait must be between 0 and 1 seconds")
         self._actor = deepcopy(actor).eval()
         self.spec = self._actor.spec
+        self._input_width = self.spec.input_width
         self.actor_fingerprint = self._actor.fingerprint
         self._queue: deque[_Request] = deque()
         self._active: tuple[_Request, ...] = ()
@@ -208,38 +236,47 @@ class AsyncNeuralActor:
                 self._queue.remove(request)
                 self._notify()
 
-    async def _admit(
-        self,
-        prepare: Callable[[], torch.Tensor],
-        loop: asyncio.AbstractEventLoop,
-        deadline: float | None,
-    ) -> _Request:
-        while self._pending >= self._capacity and not self._closing:
+    def _discard_batch(self, requests: tuple[_Request, ...]) -> None:
+        if requests:
+            removed = set(requests)
+            self._queue = deque(item for item in self._queue if item not in removed)
+            for item in requests:
+                item.result.cancel()
+            self._notify()
+
+    async def _wait_for_capacity(self, count: int) -> None:
+        while self._pending + count > self._capacity and not self._closing:
             self._changed.clear()
             await self._changed.wait()
         self._check_open()
+
+    def _admitted(self, count: int) -> None:
+        self._accepted += count
+        self._peak = max(self._peak, self._pending)
+        self._idle.clear()
+        self._changed.set()
+
+    async def _admit(
+        self,
+        prepare: Callable[[], _Row],
+        loop: asyncio.AbstractEventLoop,
+        deadline: float | None,
+    ) -> _Request:
+        await self._wait_for_capacity(1)
         _check_deadline(deadline, loop.time())
         row = prepare()
         now = loop.time()
         _check_deadline(deadline, now)
         request = _Request(row, now, deadline, loop.create_future())
         self._queue.append(request)
-        self._accepted += 1
-        self._peak = max(self._peak, self._pending)
-        self._idle.clear()
-        self._changed.set()
+        self._admitted(1)
         return request
 
     async def _submit(
-        self, prepare: Callable[[], torch.Tensor], timeout: float | None
+        self, prepare: Callable[[], _Row], timeout: float | None
     ) -> torch.Tensor:
         loop = self._bind_loop()
-        duration = (
-            number(timeout, "actor request timeout") if timeout is not None else None
-        )
-        if duration is not None and duration < 0:
-            raise FormatError("actor request timeout must be nonnegative")
-        deadline = loop.time() + duration if duration is not None else None
+        deadline = _request_deadline(loop, timeout)
         self._start(loop)
         request = None
         try:
@@ -267,10 +304,12 @@ class AsyncNeuralActor:
     ) -> torch.Tensor:
         """Encode typed inputs and return an independent logit vector in action order."""
 
-        def prepare() -> torch.Tensor:
+        def prepare() -> _Row:
             row = self.spec.encode(inputs)
             if not all(map(math.isfinite, row)):
                 raise FormatError("encoded actor features must be finite")
+            if self._input_width <= _SCALAR_SNAPSHOT_WIDTH:
+                return row
             return torch.tensor(row, dtype=torch.float64, device="cpu")
 
         return await self._submit(prepare, timeout)
@@ -281,7 +320,7 @@ class AsyncNeuralActor:
         """Copy and enqueue a finite one-dimensional CPU float64 feature row."""
         if (
             not isinstance(row, torch.Tensor)
-            or tuple(row.shape) != (self.spec.input_width,)
+            or row.shape != (self._input_width,)
             or row.device.type != "cpu"
             or row.dtype != torch.float64
             or row.layout != torch.strided
@@ -290,18 +329,104 @@ class AsyncNeuralActor:
                 "encoded actor input must be one dense CPU float64 feature row"
             )
 
-        def prepare() -> torch.Tensor:
-            snapshot = row.detach().clone()
+        def prepare() -> _Row:
+            if self._input_width <= _SCALAR_SNAPSHOT_WIDTH:
+                snapshot = tuple(row.tolist())
+                if not all(map(math.isfinite, snapshot)):
+                    raise FormatError("encoded actor features must be finite")
+                return snapshot
+            tensor = row.detach().clone()
             finite = (
-                all(map(math.isfinite, snapshot.tolist()))
-                if self.spec.input_width <= _SMALL_FEATURE_ROW
-                else snapshot.isfinite().all().item()
+                all(map(math.isfinite, tensor.tolist()))
+                if self._input_width <= _SMALL_FEATURE_ROW
+                else tensor.isfinite().all().item()
             )
             if not finite:
                 raise FormatError("encoded actor features must be finite")
-            return snapshot
+            return tensor
 
         return await self._submit(prepare, timeout)
+
+    def _snapshot_matrix(self, matrix: torch.Tensor, count: int) -> tuple[_Row, ...]:
+        if (
+            matrix.shape != (count, self._input_width)
+            or matrix.device.type != "cpu"
+            or matrix.dtype != torch.float64
+            or matrix.layout != torch.strided
+        ):
+            raise FormatError("encoded actor matrix metadata changed before admission")
+        if self._input_width <= _SCALAR_SNAPSHOT_WIDTH:
+            rows = tuple(tuple(row) for row in matrix.tolist())
+            if all(all(map(math.isfinite, row)) for row in rows):
+                return rows
+        else:
+            tensor = matrix.detach().clone()
+            if tensor.isfinite().all().item():
+                return tensor.unbind()
+        raise FormatError("encoded actor features must be finite")
+
+    async def _admit_matrix(
+        self,
+        matrix: torch.Tensor,
+        count: int,
+        loop: asyncio.AbstractEventLoop,
+        deadline: float | None,
+    ) -> tuple[_Request, ...]:
+        await self._wait_for_capacity(count)
+        _check_deadline(deadline, loop.time())
+        rows = self._snapshot_matrix(matrix, count)
+        now = loop.time()
+        _check_deadline(deadline, now)
+        requests = tuple(
+            _Request(row, now, deadline, loop.create_future()) for row in rows
+        )
+        _check_deadline(deadline, loop.time())
+        self._queue.extend(requests)
+        self._admitted(count)
+        return requests
+
+    async def predict_encoded_batch(
+        self,
+        matrix: torch.Tensor,
+        *,
+        timeout: float | None = None,
+    ) -> tuple[torch.Tensor, ...]:
+        """Admit a finite encoded matrix together and return independent logit rows."""
+        if (
+            not isinstance(matrix, torch.Tensor)
+            or matrix.shape[1:] != (self._input_width,)
+            or matrix.device.type != "cpu"
+            or matrix.dtype != torch.float64
+            or matrix.layout != torch.strided
+        ):
+            raise FormatError(
+                "encoded actor batch must be a dense CPU float64 feature matrix"
+            )
+        count = integer(matrix.shape[0], "encoded actor batch rows", 1, self._capacity)
+        loop = self._bind_loop()
+        deadline = _request_deadline(loop, timeout)
+        self._start(loop)
+        requests: tuple[_Request, ...] = ()
+        try:
+            async with (
+                asyncio.timeout_at(deadline) if deadline is not None else nullcontext()
+            ):
+                requests = await self._admit_matrix(matrix, count, loop, deadline)
+                results = await asyncio.gather(*(item.result for item in requests))
+        except TimeoutError:
+            self._timed_out += count
+            self._discard_batch(requests)
+            raise
+        except asyncio.CancelledError:
+            self._cancelled += count
+            self._discard_batch(requests)
+            raise
+        except (ActorWorkerClosedError, EvaluationError):
+            self._failed += len(requests)
+            self._discard_batch(requests)
+            raise
+        self._completed += count
+        return tuple(results)
 
     def _coalescing_cutoff(self, now: float) -> float | None:
         if self._wait is None or self._closing or len(self._queue) >= self._batch_size:

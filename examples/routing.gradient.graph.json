@@ -1,0 +1,19 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {"id": "load-input", "op": "input", "name": "load", "type": "number"},
+    {"id": "queue-input", "op": "input", "name": "queue", "type": "number"},
+    {"id": "urgent", "op": "input", "name": "urgent", "type": "boolean"},
+    {"id": "gain", "op": "literal", "value": 1.5},
+    {"id": "bias", "op": "literal", "value": 0.25},
+    {"id": "fallback", "op": "literal", "value": 0.75},
+    {"id": "weighted", "op": "multiply", "args": ["load-input", "gain"]},
+    {"id": "affine", "op": "add", "args": ["weighted", "bias"]},
+    {"id": "normalized", "op": "softplus", "args": ["affine"]},
+    {"id": "immediate", "op": "add", "args": ["normalized", "queue-input"]},
+    {"id": "deferred", "op": "multiply", "args": ["queue-input", "fallback"]},
+    {"id": "selected", "op": "select", "args": ["urgent", "immediate", "deferred"]},
+    {"id": "probability", "op": "sigmoid", "args": ["affine"]}
+  ],
+  "outputs": {"priority": "selected", "confidence": "probability", "urgent": "urgent"}
+}

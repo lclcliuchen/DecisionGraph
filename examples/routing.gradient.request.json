@@ -1,0 +1,20 @@
+{
+  "schema": "ldp.graph-gradient.v2",
+  "inputs": ["load", "queue"],
+  "literals": ["gain", "bias", "fallback"],
+  "outputs": ["priority", "confidence"],
+  "cases": [
+    {
+      "id": "expedite",
+      "inputs": {"load": 0.8, "queue": 0.2, "urgent": true},
+      "cotangents": [{"priority": 1, "confidence": 0.5}, {"confidence": -0.5}],
+      "jacobian": true
+    },
+    {
+      "id": "defer",
+      "inputs": {"load": 0.8, "queue": 0.2, "urgent": false},
+      "cotangents": [{"priority": 1, "confidence": 0.5}],
+      "jacobian": true
+    }
+  ]
+}

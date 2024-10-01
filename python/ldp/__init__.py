@@ -22,7 +22,18 @@ from .experiment import (
     score_traces,
     verify_trace,
 )
-from .gradients import directional_derivatives
+from .gradient_report import (
+    GradientReport,
+    GradientRequest,
+    evaluate_gradient,
+    verify_gradient_report,
+)
+from .gradients import (
+    EvaluatedGradient,
+    GraphAdjoints,
+    ReverseGradient,
+    directional_derivatives,
+)
 from .off_policy import (
     OffPolicyReport,
     OffPolicySettings,
@@ -63,9 +74,13 @@ __all__ = [
     "DoublyRobustSettings",
     "Episode",
     "EpisodeTrace",
+    "EvaluatedGradient",
     "Evaluation",
     "EvaluationError",
     "FormatError",
+    "GradientReport",
+    "GradientRequest",
+    "GraphAdjoints",
     "HoldoutResult",
     "Kind",
     "ModuleGraph",
@@ -81,6 +96,7 @@ __all__ = [
     "PolicyUpdate",
     "ReplayMismatch",
     "ReplayMismatchError",
+    "ReverseGradient",
     "RolloutPlan",
     "RolloutScore",
     "Score",
@@ -93,6 +109,7 @@ __all__ = [
     "Value",
     "directional_derivatives",
     "evaluate_doubly_robust",
+    "evaluate_gradient",
     "evaluate_off_policy",
     "optimize_policy",
     "optimize_trust_region",
@@ -106,6 +123,7 @@ __all__ = [
     "verify_adaptive_policy",
     "verify_doubly_robust",
     "verify_episode",
+    "verify_gradient_report",
     "verify_off_policy",
     "verify_trace",
     "verify_trust_region",

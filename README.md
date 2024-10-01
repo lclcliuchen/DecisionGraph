@@ -79,6 +79,36 @@ of the supplied directions. Graph evaluation requires finite outputs and checks
 the domain of each operation. Square root at zero is valid for evaluation and
 has no finite derivative for an active nonzero direction.
 
+### Compute weighted reverse gradients
+
+`ReverseGradient(graph, inputs=[...], literals=[...], outputs=[...])` compiles
+a plan for numeric input names, literal IDs, and selected numeric output
+aliases. Call `plan.evaluate(inputs)` once per case. Its `pullback` method
+accepts a sparse mapping from output alias to finite cotangent and returns
+separate input and literal gradients. Use `pullbacks` for several weight
+vectors or `jacobian()` for one row per selected output. All rows reuse the
+same evaluated trace. Omitted cotangents have weight zero.
+
+```sh
+ldp gradient examples/routing.gradient.graph.json examples/routing.gradient.request.json sensitivities.json
+ldp replay-gradient examples/routing.gradient.graph.json examples/routing.gradient.request.json sensitivities.json
+```
+
+The `ldp.graph-gradient.v2` request specifies the differentiated names,
+optional output aliases, and ordered cases. Each case has an ID, typed
+inputs, optional `cotangents`, and an optional `jacobian` flag. The report
+records numeric outputs, selected branches, and gradient rows, and binds
+them to the graph, plan, and request hashes. The routing example measures
+priority and confidence for expedited and deferred cases. It shows how
+the same load and queue values produce different priority sensitivities
+when the boolean route changes.
+
+The reverse sweep uses the selected arm and treats unused inputs and
+literals as having zero sensitivity. A nonzero output cotangent is rejected
+if a differentiated input or literal can influence a condition on its
+realized path, including at comparison ties. Graph evaluation still
+validates the complete primal trace.
+
 ## Tune graph literals
 
 Evaluate alternative settings for a graph without changing its inputs, outputs,
@@ -538,6 +568,15 @@ The optional timeout includes waiting for capacity and for the result. Cancellin
 an admitted request drops its result. A native forward already running keeps
 its capacity until completion. Failed rows raise `EvaluationError` without
 discarding other results in the group.
+
+When the caller already has an encoded matrix, `await worker.predict_encoded_batch(
+matrix, timeout=0.5)` takes a dense CPU float64 matrix with one feature vector
+per row. It waits for enough slots to admit the whole matrix and copies it at
+admission. The number of rows must fit `max_pending`. The worker can use more
+than one forward to return a tuple of independent logit vectors in input order.
+The timeout applies to the whole call. If it fails or is cancelled, the worker
+drops the remaining queued rows for that call and keeps any active rows counted
+until the forward finishes. The statistics count rows for both APIs.
 
 `drain()` waits for accepted work to become idle. `close()` stops admission and
 flushes the queue. `close(drain=False)` rejects undelivered requests and waits for

@@ -5,9 +5,11 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
 
 from .decision import _RULES, DecisionGraph, Evaluation, EvaluationError, _Node
+from .formats import document_hash
 from .values import FormatError, Kind, Value, identifier, number
 
 
@@ -29,7 +31,7 @@ def _active_subgraph(
     seeds: set[str],
     targets: Iterable[str],
     *,
-    seed_description: str,
+    seed_description: str | None,
 ) -> tuple[set[str], tuple[_Node, ...]]:
     ancestors = set(targets)
     for node in reversed(graph._nodes):
@@ -41,7 +43,8 @@ def _active_subgraph(
         if node.name not in ancestors or active.isdisjoint(node.dependencies):
             continue
         if (
-            _RULES[node.operation].selector is not None
+            seed_description is not None
+            and _RULES[node.operation].selector is not None
             and node.dependencies[0] in active
         ):
             raise FormatError(
@@ -83,6 +86,31 @@ def _contribution(
         ) from error
 
 
+def _pullback(
+    nodes: tuple[_Node, ...],
+    active: set[str] | frozenset[str],
+    values: Mapping[str, Value],
+    injections: Iterable[tuple[str, float]],
+) -> dict[str, float]:
+    adjoints: dict[str, float] = defaultdict(float)
+
+    def add(name: str, contribution: float) -> None:
+        value = adjoints[name] + contribution
+        if not math.isfinite(value):
+            raise EvaluationError(f"non-finite gradient at node {name!r}")
+        adjoints[name] = value
+
+    for target, weight in injections:
+        add(target, weight)
+    for node in nodes:
+        upstream = adjoints[node.name]
+        if upstream:
+            for index, target in _operands(node, values):
+                if target in active:
+                    add(target, _contribution(node, values, index, upstream))
+    return adjoints
+
+
 class LiteralGradient:
     """Propagate output cotangents to named numeric literals on a fixed graph."""
 
@@ -111,25 +139,12 @@ class LiteralGradient:
     def apply(
         self, evaluation: Evaluation, outputs: Mapping[str, float]
     ) -> dict[str, float]:
-        values = {step.node: step.value for step in evaluation.steps}
-        adjoints: dict[str, float] = defaultdict(float)
-
-        def add(name: str, contribution: float) -> None:
-            value = adjoints[name] + contribution
-            if not math.isfinite(value):
-                raise EvaluationError(f"non-finite gradient at node {name!r}")
-            adjoints[name] = value
-
-        for alias, target in self._outputs:
-            add(target, outputs[alias])
-
-        for node in self._nodes:
-            upstream = adjoints[node.name]
-            if not upstream:
-                continue
-            for index, target in _operands(node, values):
-                if target in self._active:
-                    add(target, _contribution(node, values, index, upstream))
+        adjoints = _pullback(
+            self._nodes,
+            self._active,
+            {step.node: step.value for step in evaluation.steps},
+            ((target, outputs[alias]) for alias, target in self._outputs),
+        )
         return {name: adjoints[name] for name in self.initial}
 
 
@@ -163,7 +178,7 @@ def _direction_seeds(
 
 
 def _direction_outputs(
-    graph: DecisionGraph, names: Iterable[str] | None
+    graph: DecisionGraph, names: Iterable[str] | None, *, description: str = "direction"
 ) -> dict[str, str]:
     if names is None:
         return {
@@ -172,7 +187,7 @@ def _direction_outputs(
             if graph.output_kinds[alias] is Kind.NUMBER
         }
     if isinstance(names, str):
-        raise FormatError("direction output IDs must be an iterable of names")
+        raise FormatError(f"{description} output IDs must be an iterable of names")
     outputs = {}
     for alias in names:
         if (
@@ -180,10 +195,10 @@ def _direction_outputs(
             or graph.output_kinds.get(alias) is not Kind.NUMBER
         ):
             raise FormatError(
-                f"direction output {alias!r} must name a numeric graph output"
+                f"{description} output {alias!r} must name a numeric graph output"
             )
         if alias in outputs:
-            raise FormatError("direction output IDs must be unique")
+            raise FormatError(f"{description} output IDs must be unique")
         outputs[alias] = graph._outputs[alias]
     return outputs
 
@@ -220,3 +235,188 @@ def directional_derivatives(
             raise EvaluationError(f"non-finite direction at node {node.name!r}")
         directions[node.name] = tangent
     return {alias: directions.get(target, 0.0) for alias, target in selected.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class GraphAdjoints:
+    """Cotangents separated by external input name and literal node ID."""
+
+    inputs: Mapping[str, float]
+    literals: Mapping[str, float]
+
+    def to_dict(self) -> dict[str, object]:
+        return {"inputs": dict(self.inputs), "literals": dict(self.literals)}
+
+
+def _gradient_names(names: Iterable[str], where: str) -> tuple[str, ...]:
+    if isinstance(names, str):
+        raise FormatError(f"{where} must be an iterable of names")
+    selected = tuple(identifier(name, where) for name in names)
+    if len(set(selected)) != len(selected):
+        raise FormatError(f"{where} must be unique")
+    return tuple(sorted(selected))
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class ReverseGradient:
+    """Compile a mixed numeric input/literal pullback for a fixed graph."""
+
+    graph: DecisionGraph
+    inputs: Mapping[str, str]
+    literals: tuple[str, ...]
+    outputs: Mapping[str, str]
+    _nodes: tuple[_Node, ...]
+    _seeds: frozenset[str]
+
+    def __init__(
+        self,
+        graph: DecisionGraph,
+        *,
+        inputs: Iterable[str] = (),
+        literals: Iterable[str] = (),
+        outputs: Iterable[str] | None = None,
+    ):
+        available = {
+            node.input_name: node.name
+            for node in graph._nodes
+            if node.input_name is not None and node.input_kind is Kind.NUMBER
+        }
+        named_inputs = _gradient_names(inputs, "gradient input IDs")
+        if missing := set(named_inputs).difference(available):
+            raise FormatError(
+                f"gradient input {min(missing)!r} must name a numeric graph input"
+            )
+        selected = {name: available[name] for name in named_inputs}
+        parameters = _gradient_names(literals, "gradient literal IDs")
+        _literal_values(graph, parameters)
+        targets = dict(
+            sorted(_direction_outputs(graph, outputs, description="gradient").items())
+        )
+        seeds = frozenset((*selected.values(), *parameters))
+        relevant, nodes = _active_subgraph(
+            graph, set(seeds), targets.values(), seed_description=None
+        )
+        object.__setattr__(self, "graph", graph)
+        object.__setattr__(self, "inputs", MappingProxyType(selected))
+        object.__setattr__(self, "literals", parameters)
+        object.__setattr__(self, "outputs", MappingProxyType(targets))
+        object.__setattr__(self, "_nodes", tuple(reversed(nodes)))
+        object.__setattr__(self, "_seeds", seeds.intersection(relevant))
+
+    @property
+    def fingerprint(self) -> str:
+        return document_hash({
+            "schema": "ldp.reverse-gradient-plan.v2",
+            "graph_sha256": self.graph.fingerprint,
+            "inputs": list(self.inputs),
+            "literals": list(self.literals),
+            "outputs": list(self.outputs),
+        })
+
+    def evaluate(self, inputs: Mapping[str, object]) -> EvaluatedGradient:
+        """Bind one trace for subsequent weighted pullbacks or a Jacobian."""
+        evaluation = self.graph.evaluate(inputs)
+        values = {step.node: step.value for step in evaluation.steps}
+        active, blockers = _realized_dependencies(
+            reversed(self._nodes), values, self._seeds
+        )
+        return EvaluatedGradient(
+            self,
+            MappingProxyType(values),
+            active,
+            MappingProxyType(blockers),
+            MappingProxyType({
+                name: number(evaluation.outputs[name], f"numeric output {name!r}")
+                for name in self.outputs
+            }),
+            MappingProxyType({
+                node.name: node.dependencies[selector(values[node.dependencies[0]])]
+                for node in self.graph._nodes
+                if node.dependencies
+                and (selector := _RULES[node.operation].selector) is not None
+            }),
+        )
+
+    def apply(
+        self, inputs: Mapping[str, object], cotangents: Mapping[str, object]
+    ) -> GraphAdjoints:
+        """Evaluate one case and propagate a weighted combination of outputs."""
+        return self.evaluate(inputs).pullback(cotangents)
+
+
+def _realized_dependencies(
+    nodes: Iterable[_Node],
+    values: Mapping[str, Value],
+    seeds: frozenset[str],
+) -> tuple[frozenset[str], dict[str, str]]:
+    active = set(seeds)
+    blockers: dict[str, str] = {}
+    for node in nodes:
+        sources = tuple(source for _, source in _operands(node, values))
+        selector = _RULES[node.operation].selector
+        if selector is not None and node.dependencies[0] in active:
+            active.add(node.name)
+            blockers[node.name] = node.name
+        elif not active.isdisjoint(sources):
+            active.add(node.name)
+            for source in sources:
+                if source in blockers:
+                    blockers[node.name] = blockers[source]
+                    break
+    return frozenset(active), blockers
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluatedGradient:
+    """Reusable primal values and branch dependencies for a reverse plan."""
+
+    _plan: ReverseGradient
+    _values: Mapping[str, Value]
+    _active: frozenset[str]
+    _blockers: Mapping[str, str]
+    outputs: Mapping[str, float]
+    branches: Mapping[str, str]
+
+    def pullback(self, cotangents: Mapping[str, object]) -> GraphAdjoints:
+        """Apply sparse numeric output cotangents to the saved primal values."""
+        if not isinstance(cotangents, Mapping):
+            raise FormatError("output cotangents must be an object")
+        weights = {}
+        for alias, raw in cotangents.items():
+            if not isinstance(alias, str) or alias not in self._plan.outputs:
+                raise FormatError(
+                    f"cotangent output {alias!r} must name a selected numeric graph output"
+                )
+            if weight := number(raw, f"output {alias!r} cotangent"):
+                weights[alias] = weight
+        injections = []
+        for alias, weight in sorted(weights.items()):
+            target = self._plan.outputs[alias]
+            if blocker := self._blockers.get(target):
+                raise FormatError(
+                    f"gradient-dependent branch condition at node {blocker!r} for output {alias!r}"
+                )
+            if target in self._active:
+                injections.append((target, weight))
+        adjoints = _pullback(self._plan._nodes, self._active, self._values, injections)
+        return GraphAdjoints(
+            MappingProxyType({
+                alias: adjoints.get(node, 0.0)
+                for alias, node in self._plan.inputs.items()
+            }),
+            MappingProxyType({
+                node: adjoints.get(node, 0.0) for node in self._plan.literals
+            }),
+        )
+
+    def pullbacks(
+        self, rows: Iterable[Mapping[str, object]]
+    ) -> tuple[GraphAdjoints, ...]:
+        """Apply multiple cotangent rows without repeating graph evaluation."""
+        if isinstance(rows, (str, Mapping)):
+            raise FormatError("cotangent rows must be an iterable of objects")
+        return tuple(self.pullback(row) for row in rows)
+
+    def jacobian(self) -> dict[str, GraphAdjoints]:
+        """Return one reverse gradient row per selected numeric graph output."""
+        return {alias: self.pullback({alias: 1.0}) for alias in self._plan.outputs}
