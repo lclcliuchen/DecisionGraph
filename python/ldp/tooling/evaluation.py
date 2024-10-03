@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import islice
@@ -422,9 +422,7 @@ class ToolPromptSearch:
         }
 
 
-def _reserve(
-    settings: PromptSearchSettings, training: ToolSuite, holdout: ToolSuite
-) -> tuple[int, int]:
+def _validate_tool_split(training: ToolSuite, holdout: ToolSuite) -> None:
     ids = {case.episode.id for case in training.cases}
     inputs = {case.user_input for case in training.cases}
     if any(
@@ -433,6 +431,12 @@ def _reserve(
         raise FormatError(
             "training and held-out tool cases must have distinct IDs and normalized user inputs"
         )
+
+
+def _reserve(
+    settings: PromptSearchSettings, training: ToolSuite, holdout: ToolSuite
+) -> tuple[int, int]:
+    _validate_tool_split(training, holdout)
     development_runs = len(settings.candidates) + 1
     model_turns = development_runs * sum(
         case.episode.limits.model_turns for case in training.cases
@@ -468,10 +472,31 @@ def search_tool_prompts(
     max_in_flight: int | None = None,
 ) -> ToolPromptSearch:
     """Select by training results and evaluate only the frozen prompts on holdout."""
+    return _run_prompt_search(
+        settings,
+        training,
+        holdout,
+        fixtures,
+        choose=_winner,
+        workers=workers,
+        max_in_flight=max_in_flight,
+    )
+
+
+def _run_prompt_search(
+    settings: PromptSearchSettings,
+    training: ToolSuite,
+    holdout: ToolSuite,
+    fixtures: ToolReplyCache,
+    *,
+    choose: Callable[[tuple[ToolEvaluation, ...]], PromptVariant],
+    workers: int,
+    max_in_flight: int | None,
+) -> ToolPromptSearch:
     reservation = _reserve(settings, training, holdout)
     run = _EvaluationRun(fixtures, workers=workers, max_in_flight=max_in_flight)
     trials = run.evaluate(training, (BASELINE, *settings.candidates))
-    selected = _winner(trials)
+    selected = choose(trials)
     heldout = run.evaluate(holdout, _heldout_prompts(selected))
     report = ToolPromptSearch(
         settings.fingerprint,

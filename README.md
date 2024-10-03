@@ -562,7 +562,10 @@ promptly and batches bursts or requests admitted during a forward pass. One
 event-loop wake can yield a partial batch even when another request is arriving
 soon. Set `max_wait_seconds=0.001` to collect requests for up to one millisecond
 after the oldest has arrived. A full batch or an earlier request deadline can
-flush that window early. Both modes serve admitted requests in arrival order.
+flush that window early. Set `preferred_batch_size=4` with `max_batch_size=16`
+to also flush as soon as four rows are ready, while allowing up to sixteen
+rows in a forward pass. The preferred size defaults to the maximum. Both modes
+serve admitted requests in arrival order.
 `max_pending` bounds queued plus active rows.
 The optional timeout includes waiting for capacity and for the result. Cancelling
 an admitted request drops its result. A native forward already running keeps
@@ -582,6 +585,10 @@ until the forward finishes. The statistics count rows for both APIs.
 flushes the queue. `close(drain=False)` rejects undelivered requests and waits for
 any native forward in progress. `stats()` reports request outcomes, peak pending
 rows, batch sizes and native forward calls, including retries to isolate errors.
+Set `track_timing=True` to read `batch_timing()`. It counts dispatches by reason
+and reports mean and maximum queue wait per dispatched row and service time per
+finished batch. Service time includes the executor handoff. The counters retain
+no individual inputs or timestamps.
 
 ## Run a text and tool episode
 
@@ -802,6 +809,41 @@ earlier trial, with the baseline first. Search reserves the training caps and
 room for two held-out evaluations before running. It evaluates only the baseline
 and winner on holdout, or one prompt when the baseline wins. Reports show the
 reserved budgets and actual logical model turns and tool calls.
+
+### Propose and verify prompt repairs offline
+
+Use `prompt-propose` when the baseline has verified failures and candidate
+instructions have yet to be written. The command replays the baseline
+against its original reply cache, then derives fixed guidance for tool
+errors, incorrect tool sequences, or completed answers that fail the case
+check. Exhausted budgets and other stops without a tool error are recorded
+without producing a repair. Each proposal identifies the cases that
+triggered it, and the source evidence binds their trace hashes. The shared
+baseline instruction stays verbatim at the start of every candidate.
+
+```sh
+ldp tool-evaluate examples/catalog.training.tool-suite.json \
+  examples/catalog.tool-reply-cache.json history.json
+ldp prompt-propose examples/catalog.prompt-repair.json examples/catalog.training.tool-suite.json \
+  history.json examples/catalog.tool-reply-cache.json proposals.json
+ldp prompt-repair examples/catalog.prompt-repair.json examples/catalog.training.tool-suite.json \
+  history.json examples/catalog.tool-reply-cache.json examples/catalog.holdout.tool-suite.json \
+  examples/catalog.prompt-repair-replies.json repair.json
+ldp replay-prompt-repair examples/catalog.prompt-repair.json examples/catalog.training.tool-suite.json \
+  history.json examples/catalog.tool-reply-cache.json examples/catalog.holdout.tool-suite.json \
+  examples/catalog.prompt-repair-replies.json repair.json
+```
+
+The repair run derives proposals again and tests them with a separate reply
+cache. That cache must preserve every original baseline training tape.
+A repair is eligible if it fixes at least one training failure and preserves
+every baseline training match. The selected prompt and baseline are then
+evaluated on disjoint holdout cases. When the source has no actionable
+failures, the report records an empty proposal set and skips evaluation.
+The declared budgets cover candidate comparison and holdout evaluation.
+The source baseline is replayed separately to verify the repair evidence.
+The catalog replies are fixtures captured for this workflow. They demonstrate
+the repair and replay protocol with prerecorded responses.
 
 ### Use a Chat Completions server
 

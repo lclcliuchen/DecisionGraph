@@ -19,6 +19,7 @@ from ldp.decision import EvaluationError
 from ldp.values import FormatError, Value, integer, number
 
 from .actor import NeuralActor
+from .async_timing import BatchTiming, BatchTimingStats, DispatchReason
 
 _MAX_BATCH = 256
 _MAX_PENDING = 4096
@@ -113,9 +114,10 @@ def _infer(
 
     def run(items: tuple[_Row, ...]) -> list[torch.Tensor | EvaluationError]:
         nonlocal calls
-        calls += 1
         try:
-            logits = actor(_collate(items))
+            inputs = _collate(items)
+            calls += 1
+            logits = actor(inputs)
         except Exception as cause:
             if len(items) == 1:
                 return [_execution_error(cause)]
@@ -141,7 +143,10 @@ def _infer(
         ]
 
     with torch.no_grad():
-        results = run(rows)
+        try:
+            results = run(rows)
+        except Exception as cause:
+            results = [_execution_error(cause) for _ in rows]
     return results, calls
 
 
@@ -150,6 +155,8 @@ class AsyncNeuralActor:
 
     By default the worker batches requests ready when it wakes. A numeric
     `max_wait_seconds` instead gives partial batches a fixed coalescing window.
+    Within that window `preferred_batch_size` is the ready threshold and
+    `max_batch_size` is the native forward limit.
     """
 
     def __init__(
@@ -159,6 +166,8 @@ class AsyncNeuralActor:
         max_batch_size: int = 32,
         max_pending: int = 128,
         max_wait_seconds: float | None = None,
+        preferred_batch_size: int | None = None,
+        track_timing: bool = False,
     ):
         if any(
             parameter.device.type != "cpu" or parameter.dtype != torch.float64
@@ -166,6 +175,16 @@ class AsyncNeuralActor:
         ):
             raise FormatError("asynchronous actor parameters must use CPU float64")
         self._batch_size = integer(max_batch_size, "microbatch size", 1, _MAX_BATCH)
+        self._preferred_size = (
+            self._batch_size
+            if preferred_batch_size is None
+            else integer(
+                preferred_batch_size,
+                "preferred microbatch size",
+                1,
+                self._batch_size,
+            )
+        )
         self._capacity = integer(
             max_pending, "microbatch pending limit", self._batch_size, _MAX_PENDING
         )
@@ -191,6 +210,7 @@ class AsyncNeuralActor:
         self._accepted = self._completed = self._failed = 0
         self._timed_out = self._cancelled = self._peak = self._model_calls = 0
         self._histogram: Counter[int] = Counter()
+        self._timing = BatchTiming() if track_timing else None
 
     def _bind_loop(self) -> asyncio.AbstractEventLoop:
         loop = asyncio.get_running_loop()
@@ -428,38 +448,44 @@ class AsyncNeuralActor:
         self._completed += count
         return tuple(results)
 
-    def _coalescing_cutoff(self, now: float) -> float | None:
-        if self._wait is None or self._closing or len(self._queue) >= self._batch_size:
-            return None
+    def _dispatch_policy(self, now: float) -> DispatchReason | float:
+        if self._closing:
+            return "close"
+        if len(self._queue) >= self._preferred_size:
+            return "ready"
+        if self._wait is None:
+            return "immediate"
         cutoff = self._queue[0].enqueued_at + self._wait
-        if now >= cutoff or any(
+        if now >= cutoff:
+            return "window"
+        if any(
             item.deadline is not None and item.deadline <= cutoff
             for item in self._queue
         ):
-            return None
+            return "deadline"
         return cutoff
 
     async def _take_batch(
         self, loop: asyncio.AbstractEventLoop
-    ) -> tuple[_Request, ...]:
+    ) -> tuple[tuple[_Request, ...], DispatchReason] | None:
         while True:
             self._changed.clear()
             if not self._queue:
                 if self._closing:
-                    return ()
+                    return None
                 await self._changed.wait()
                 continue
-            cutoff = self._coalescing_cutoff(loop.time())
-            if cutoff is not None:
+            decision = self._dispatch_policy(loop.time())
+            if isinstance(decision, float):
                 try:
-                    async with asyncio.timeout_at(cutoff):
+                    async with asyncio.timeout_at(decision):
                         await self._changed.wait()
                 except TimeoutError:
                     pass
                 continue
             batch: list[_Request] = []
             now = loop.time()
-            for _ in range(min(len(self._queue), self._batch_size)):
+            while self._queue and len(batch) < self._batch_size:
                 request = self._queue.popleft()
                 if request.deadline is not None and now >= request.deadline:
                     self._fail(request, TimeoutError("actor request deadline expired"))
@@ -468,15 +494,23 @@ class AsyncNeuralActor:
             self._active = tuple(batch)
             self._notify()
             if batch:
-                return self._active
+                return self._active, decision
 
     async def _run(
         self, loop: asyncio.AbstractEventLoop, lane: ThreadPoolExecutor
     ) -> None:
+        timing = self._timing
         try:
-            while batch := await self._take_batch(loop):
+            while scheduled := await self._take_batch(loop):
+                batch, reason = scheduled
                 self._histogram[len(batch)] += 1
                 rows = tuple(request.row for request in batch)
+                started = 0.0
+                if timing is not None:
+                    started = loop.time()
+                    timing.dispatch(
+                        reason, (item.enqueued_at for item in batch), started
+                    )
                 try:
                     values, calls = await loop.run_in_executor(
                         lane, _infer, self._actor, rows
@@ -486,6 +520,8 @@ class AsyncNeuralActor:
                     calls = 0
                 self._model_calls += calls
                 now = loop.time()
+                if timing is not None:
+                    timing.finish(now - started)
                 for request, value in zip(batch, values, strict=True):
                     if request.deadline is not None and now >= request.deadline:
                         self._fail(
@@ -527,6 +563,10 @@ class AsyncNeuralActor:
             self._model_calls,
             tuple(sorted(self._histogram.items())),
         )
+
+    def batch_timing(self) -> BatchTimingStats | None:
+        """Snapshot opt-in scheduling times without storing individual requests."""
+        return self._timing.snapshot() if self._timing is not None else None
 
     async def drain(self) -> None:
         """Wait until the accepted queue and in-flight computation become idle."""

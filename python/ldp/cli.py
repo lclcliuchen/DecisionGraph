@@ -62,6 +62,12 @@ from .tooling.evaluation import (
     verify_tool_evaluation,
     verify_tool_prompt_search,
 )
+from .tooling.prompt_repair import (
+    PromptRepairSettings,
+    propose_tool_prompts,
+    repair_tool_prompts,
+    verify_tool_prompt_repair,
+)
 from .tooling.search import search_tool_episode, verify_tool_search
 from .tooling.search_data import ToolSearchFixtures, ToolSearchSettings
 from .trust_region import optimize_trust_region, verify_trust_region
@@ -432,6 +438,24 @@ def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
         parser.add_argument(
             "--fixtures", type=Path, help="also verify the original reply cache"
         )
+
+    propose = add_parser(
+        "prompt-propose", help="derive prompt repairs from verified failed examples"
+    )
+    repair = add_parser(
+        "prompt-repair", help="evaluate proposed repairs on training and holdout"
+    )
+    replay_repair = add_parser(
+        "replay-prompt-repair", help="verify prompt repair evidence"
+    )
+    for parser in (propose, repair, replay_repair):
+        for argument in ("settings", "training", "baseline", "source_cache"):
+            parser.add_argument(argument, type=Path)
+        if parser is not propose:
+            parser.add_argument("holdout", type=Path)
+            parser.add_argument("trial_cache", type=Path)
+        parser.add_argument("report", type=Path)
+        parser.set_defaults(handler=_tool_prompt_repair)
 
     beam = add_parser(
         "tool-search",
@@ -1022,6 +1046,39 @@ def _tool_prompt_search(command: argparse.Namespace) -> dict[str, object]:
         _read_tool_json(command.report),
         fixtures=original,
     ).summary()
+
+
+def _tool_prompt_repair(command: argparse.Namespace) -> dict[str, object]:
+    settings = PromptRepairSettings.from_dict(_read_tool_json(command.settings))
+    training = ToolSuite.from_dict(_read_tool_json(command.training))
+    baseline = _read_tool_json(command.baseline)
+    source = ToolReplyCache.from_dict(_read_tool_json(command.source_cache))
+    inputs = [
+        command.settings,
+        command.training,
+        command.baseline,
+        command.source_cache,
+    ]
+    if command.command == "prompt-propose":
+        _protect_inputs(command.report, *inputs)
+        proposals = propose_tool_prompts(settings, training, baseline, source)
+        write_document(command.report, proposals.to_dict())
+        return proposals.summary()
+
+    holdout = ToolSuite.from_dict(_read_tool_json(command.holdout))
+    trials = ToolReplyCache.from_dict(_read_tool_json(command.trial_cache))
+    if command.command == "prompt-repair":
+        _protect_inputs(command.report, *inputs, command.holdout, command.trial_cache)
+        report = repair_tool_prompts(
+            settings, training, holdout, baseline, source, trials
+        )
+        write_document(command.report, report.to_dict())
+    else:
+        recorded = _read_tool_json(command.report)
+        report = verify_tool_prompt_repair(
+            settings, training, holdout, baseline, source, trials, recorded
+        )
+    return report.summary()
 
 
 def _learn_memory(command: argparse.Namespace) -> dict[str, object]:

@@ -321,3 +321,87 @@ def test_report_is_bound_to_graph_and_case_weights():
             node["value"] = 0.5
     with pytest.raises(ReplayMismatch, match="differs from deterministic replay"):
         verify_gradient_report(DecisionGraph.from_dict(declaration), request, recorded)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"schema": "wrong"}, "gradient request schema"),
+        ({"inputs": "load"}, "must be an array"),
+        ({"inputs": ["load", "load"]}, "must be unique"),
+        ({"cases": []}, "needs 1 to"),
+        ({"inputs": [], "literals": []}, "at least one differentiated"),
+    ],
+)
+def test_gradient_report_request_validation(change, reason):
+    _, raw = _documents()
+    with pytest.raises(FormatError, match=reason):
+        GradientRequest.from_dict({**raw, **change})
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"cotangents": {"priority": 1}}, "must be an array"),
+        ({"cotangents": [[1]]}, "cotangent row must be an object"),
+        ({"jacobian": 1}, "jacobian must be a boolean"),
+        ({"jacobian": False, "cotangents": []}, "must request cotangents"),
+    ],
+)
+def test_gradient_case_requires_well_formed_cotangents_or_jacobian(change, reason):
+    _, raw = _documents()
+    raw["cases"][0].update(change)
+    with pytest.raises(FormatError, match=reason):
+        GradientRequest.from_dict(raw)
+
+
+def test_gradient_defaults_exclude_discrete_outputs_and_skip_unused_targets():
+    declaration, raw = _documents()
+    declaration["outputs"]["constant"] = "fallback"
+    raw.pop("outputs")
+    raw["literals"] = []
+    raw["cases"] = [
+        {**raw["cases"][0], "jacobian": False, "cotangents": [{"constant": 1}]}
+    ]
+    graph = DecisionGraph.from_dict(declaration)
+    request = GradientRequest.from_dict(raw)
+    report = evaluate_gradient(graph, request)
+    assert "outputs" not in request.to_dict()
+    assert set(report.cases[0].outputs) == {"confidence", "constant", "priority"}
+    assert report.cases[0].pullbacks[0].inputs == {"load": 0, "queue": 0}
+    assert report.cases[0].jacobian is None
+
+    altered = report.to_dict()
+    altered["cases"][0]["outputs"]["constant"] = float("nan")
+    with pytest.raises(ReplayMismatch, match="not a finite JSON document"):
+        verify_gradient_report(graph, request, altered)
+
+    declaration["outputs"] = {"urgent": "urgent"}
+    with pytest.raises(FormatError, match="numeric outputs"):
+        evaluate_gradient(DecisionGraph.from_dict(declaration), request)
+
+
+def test_gradient_apis_reject_strings_in_place_of_named_collections():
+    graph = DecisionGraph.load(ROUTING)
+    with pytest.raises(FormatError, match="iterable of names"):
+        LiteralGradient(graph, "gain")
+    with pytest.raises(FormatError, match="iterable of names"):
+        ReverseGradient(graph, inputs="load")
+    with pytest.raises(FormatError, match="iterable of names"):
+        ReverseGradient(graph, outputs="priority")
+    with pytest.raises(FormatError, match="directions must be objects"):
+        directional_derivatives(
+            graph, {"load": 0, "queue": 0, "urgent": True}, input_directions=["load"]
+        )
+
+
+def test_differentiated_axis_can_exist_only_in_the_inactive_arm():
+    graph = DecisionGraph.load(ROUTING)
+    plan = ReverseGradient(graph, inputs=["load"], outputs=["priority"])
+    values = {"load": 0.8, "queue": 0.2, "urgent": False}
+    assert plan.apply(values, {"priority": 1}).inputs == {"load": 0}
+    assert plan.apply(
+        {**values, "urgent": True}, {"priority": 1}
+    ).inputs == pytest.approx({
+        "load": 1.5 / (1 + math.exp(-1.45)),
+    })

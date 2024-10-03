@@ -37,4 +37,6 @@ jobs:
       - run: uv pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.6'
       - run: uv pip install -e '.[test]' mypy==2.1.0
       - run: .venv/bin/python -m mypy --check-untyped-defs python/ldp
-      - run: .venv/bin/python -m pytest tests/test_neural.py tests/test_neural_replay.py
+      - run: >-
+          .venv/bin/python -m pytest
+          tests/test_neural.py tests/test_neural_replay.py tests/test_async_actor.py

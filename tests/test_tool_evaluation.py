@@ -3,6 +3,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from threading import Event, Lock
 
@@ -21,6 +22,13 @@ from ldp.tooling.evaluation import (
     search_tool_prompts,
     verify_tool_evaluation,
     verify_tool_prompt_search,
+)
+from ldp.tooling.prompt_repair import (
+    PromptIssue,
+    PromptRepairSettings,
+    propose_tool_prompts,
+    repair_tool_prompts,
+    verify_tool_prompt_repair,
 )
 from ldp.values import FormatError
 
@@ -162,7 +170,7 @@ class _Capture:
         return step
 
 
-def _capture_cache(suite, model_steps):
+def _capture_document(suite, model_steps):
     records = {}
     for case, steps in zip(suite.cases, model_steps, strict=True):
         capture = _Capture(steps)
@@ -171,10 +179,11 @@ def _capture_cache(suite, model_steps):
             "schema": "ldp.tool-fixture.v2",
             "steps": capture.requests,
         }
-    return ToolReplyCache.from_dict({
-        "schema": "ldp.tool-reply-cache.v2",
-        "episodes": records,
-    })
+    return {"schema": "ldp.tool-reply-cache.v2", "episodes": records}
+
+
+def _capture_cache(suite, model_steps):
+    return ToolReplyCache.from_dict(_capture_document(suite, model_steps))
 
 
 def test_metrics_include_failures_retries_and_budgeted_tool_dispatch():
@@ -484,3 +493,258 @@ def test_cli_concurrent_failure_preserves_last_report(
     assert "exactly fit the requests" in capsys.readouterr().err
     assert report.read_bytes() == original
     assert not list(tmp_path.glob(".ldp-trace-*"))
+
+
+def _repair_example():
+    return PromptRepairSettings.from_dict(_read("catalog.prompt-repair.json"))
+
+
+def _repair_trials():
+    return ToolReplyCache.from_dict(_read("catalog.prompt-repair-replies.json"))
+
+
+def _answer(text):
+    return {"finish_reason": "stop", "message": {"role": "assistant", "content": text}}
+
+
+def _suite(identifier, *cases):
+    return ToolSuite.from_dict({
+        "schema": "ldp.tool-suite.v2",
+        "id": identifier,
+        "cases": list(cases),
+    })
+
+
+def _under_prompt(suite, prompt):
+    return replace(
+        suite,
+        cases=tuple(
+            replace(case, episode=prompt.apply(case.episode)) for case in suite.cases
+        ),
+    )
+
+
+def test_verified_repairs_generate_rank_and_replay_the_catalog(catalog):
+    _, training, holdout, source = catalog
+    settings, trials = _repair_example(), _repair_trials()
+    baseline = evaluate_tools(training, source).to_dict()
+    proposals = propose_tool_prompts(settings, training, baseline, source)
+    assert [row.issue for row in proposals.evidence] == [PromptIssue.TOOL_SEQUENCE] * 2
+    (repair,) = proposals.repairs
+    base_instruction = training.cases[0].episode.messages[0].content
+    assert repair.variant.instruction.startswith(base_instruction + "\n\n")
+    assert all(
+        case.expected_final not in repair.variant.instruction for case in training.cases
+    )
+    assert repair.cases == ("catalog-four", "catalog-twelve")
+    assert [row.trace_fingerprint for row in proposals.evidence] == [
+        scheduler.document_hash(row["trace"]) for row in baseline["cases"]
+    ]
+
+    serial = repair_tool_prompts(settings, training, holdout, baseline, source, trials)
+    parallel = repair_tool_prompts(
+        settings,
+        training,
+        holdout,
+        baseline,
+        source,
+        trials,
+        workers=2,
+        max_in_flight=3,
+    )
+    assert encode(parallel.to_dict()) == encode(serial.to_dict())
+    assert serial.search.selected_id == "repair-tool-sequence"
+    assert serial.summary()["training_selected"]["matches"] == 2
+    assert serial.summary()["heldout_selected"]["matches"] == 2
+    assert serial.summary()["reserved_model_turns"] == 32
+    saved = serial.to_dict()
+    assert saved["decisions"][0] == {
+        "prompt": "repair-tool-sequence",
+        "new_matches": ["catalog-four", "catalog-twelve"],
+        "regressions": [],
+        "accepted": True,
+    }
+    assert (
+        verify_tool_prompt_repair(
+            settings, training, holdout, baseline, source, trials, saved
+        )
+        == serial
+    )
+    saved["proposals"]["evidence"][0]["trace_sha256"] = "a" * 64
+    with pytest.raises(ReplayMismatch, match="differs from deterministic replay"):
+        verify_tool_prompt_repair(
+            settings, training, holdout, baseline, source, trials, saved
+        )
+
+
+@pytest.mark.parametrize("preserves_control", [False, True])
+def test_repair_control_gate_freezes_only_eligible_prompt_before_holdout(
+    preserves_control,
+):
+    cases = [_case(name) for name in ("original-pass", "known-miss", "second-miss")]
+    template = "Return the amount in {format}."
+    for case in cases:
+        case["episode"]["messages"].insert(0, {"role": "system", "content": template})
+    training = _suite("training", *cases)
+    holdout = _suite("holdout", _case("holdout-separate"))
+    train = _capture_document(
+        training, ((_FINAL,), (_answer("wrong"),), (_answer("missing"),))
+    )
+    source = ToolReplyCache.from_dict(train)
+    settings = _repair_example()
+    baseline = evaluate_tools(training, source).to_dict()
+    plan = propose_tool_prompts(settings, training, baseline, source)
+    assert [item.issue for item in plan.evidence] == [
+        PromptIssue.CONTROL,
+        PromptIssue.ANSWER_GROUNDING,
+        PromptIssue.ANSWER_GROUNDING,
+    ]
+    (repair,) = plan.repairs
+    assert repair.variant.instruction.startswith(template)
+    assert repair.variant.instruction.count("{format}") == 1
+
+    under_repair = _capture_document(
+        _under_prompt(training, repair.variant),
+        (
+            (_FINAL if preserves_control else _answer("regressed"),),
+            (_FINAL,),
+            (_FINAL,),
+        ),
+    )
+    heldout_base = _capture_document(holdout, ((_answer("missed"),),))
+    rows = {**train["episodes"], **under_repair["episodes"], **heldout_base["episodes"]}
+    if preserves_control:
+        heldout_repair = _capture_document(
+            _under_prompt(holdout, repair.variant), ((_FINAL,),)
+        )
+        rows.update(heldout_repair["episodes"])
+    trials = ToolReplyCache.from_dict({
+        "schema": "ldp.tool-reply-cache.v2",
+        "episodes": rows,
+    })
+    report = repair_tool_prompts(settings, training, holdout, baseline, source, trials)
+    candidate = report.search.training[1]
+    assert candidate.metrics.matches > report.search.training[0].metrics.matches
+    (decision,) = report.to_dict()["decisions"]
+    assert decision["accepted"] is preserves_control
+    assert decision["regressions"] == ([] if preserves_control else ["original-pass"])
+    assert report.search.selected_id == (
+        repair.variant.id if preserves_control else "baseline"
+    )
+    assert len(report.search.heldout) == (2 if preserves_control else 1)
+    assert all(
+        row.prompt.id in {"baseline", report.search.selected_id}
+        for row in report.search.heldout
+    )
+
+
+def test_nonactionable_failures_do_not_request_trial_or_holdout_tapes():
+    training = _suite("training", _case("failed-transport"))
+    holdout = _suite("holdout", _case("private-holdout"))
+    source = _capture_cache(training, ((ModelErrorCode.TRANSPORT,),))
+    baseline = evaluate_tools(training, source).to_dict()
+    report = repair_tool_prompts(
+        _repair_example(), training, holdout, baseline, source, source
+    )
+    assert report.proposals.evidence[0].issue is PromptIssue.NONACTIONABLE_STOP
+    assert not report.proposals.repairs
+    assert report.search is None
+    assert report.summary()["status"] == "no_proposals"
+    assert report.summary()["holdout_evaluated"] is False
+
+
+def test_proposals_classify_tool_errors_and_combined_rules_without_copying_history():
+    training = _suite("training", _case("tool-miss"), _case("wrong-answer"))
+    source = _capture_cache(
+        training,
+        (
+            (_lookup("missing"), _answer("private-history-output")),
+            (_answer("different private answer"),),
+        ),
+    )
+    baseline = evaluate_tools(training, source).to_dict()
+    report = propose_tool_prompts(_repair_example(), training, baseline, source)
+    assert [row.issue for row in report.evidence] == [
+        PromptIssue.TOOL_RECOVERY,
+        PromptIssue.ANSWER_GROUNDING,
+    ]
+    assert [item.variant.id for item in report.repairs] == [
+        "repair-answer-grounding",
+        "repair-tool-recovery",
+        "repair-combined",
+    ]
+    assert report.repairs[-1].cases == ("tool-miss", "wrong-answer")
+    assert all("private" not in item.variant.instruction for item in report.repairs)
+
+
+def test_proposals_require_one_shared_baseline_instruction():
+    cases = [_case("first"), _case("second")]
+    for case, text in zip(cases, ("Respond in USD.", "Respond in EUR."), strict=True):
+        case["episode"]["messages"].insert(0, {"role": "system", "content": text})
+    training = _suite("training", *cases)
+    source = _capture_cache(training, ((_answer("wrong"),), (_answer("incorrect"),)))
+    baseline = evaluate_tools(training, source).to_dict()
+    with pytest.raises(FormatError, match="requires a shared baseline instruction"):
+        propose_tool_prompts(_repair_example(), training, baseline, source)
+
+
+def test_prompt_repair_rejects_forged_baseline_and_rebound_trial_tape(catalog):
+    _, training, holdout, source = catalog
+    settings, trials = _repair_example(), _repair_trials()
+    baseline = evaluate_tools(training, source).to_dict()
+    forged = deepcopy(baseline)
+    forged["cases"][0]["trace"]["attempts"][0]["reply"]["message"]["content"] = (
+        "Different wrong output"
+    )
+    with pytest.raises(ReplayMismatch, match="cached model replies differ"):
+        propose_tool_prompts(settings, training, forged, source)
+
+    changed = _read("catalog.prompt-repair-replies.json")
+    key = training.cases[0].episode.fingerprint
+    changed["episodes"][key]["steps"][0]["reply"]["message"]["content"] = (
+        "A different baseline"
+    )
+    with pytest.raises(ReplayMismatch, match="trial cache changed or omitted"):
+        repair_tool_prompts(
+            settings,
+            training,
+            holdout,
+            baseline,
+            source,
+            ToolReplyCache.from_dict(changed),
+        )
+
+    with pytest.raises(FormatError, match="distinct IDs and normalized user inputs"):
+        repair_tool_prompts(settings, training, training, baseline, source, trials)
+    restricted = replace(settings, model_turn_budget=31)
+    with pytest.raises(FormatError, match="beyond the declared budget"):
+        repair_tool_prompts(restricted, training, holdout, baseline, source, trials)
+
+
+def test_cli_derives_local_proposals_and_replays_repair(tmp_path, capsys):
+    settings = _EXAMPLES / "catalog.prompt-repair.json"
+    training = _EXAMPLES / "catalog.training.tool-suite.json"
+    holdout = _EXAMPLES / "catalog.holdout.tool-suite.json"
+    source = _EXAMPLES / "catalog.tool-reply-cache.json"
+    trials = _EXAMPLES / "catalog.prompt-repair-replies.json"
+    baseline = tmp_path / "baseline.json"
+    proposals = tmp_path / "proposal.json"
+    report = tmp_path / "repair.json"
+    assert main(("tool-evaluate", *map(str, (training, source, baseline)))) == 0
+    capsys.readouterr()
+    assert (
+        main((
+            "prompt-propose",
+            *map(str, (settings, training, baseline, source, proposals)),
+        ))
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["proposed"] == 1
+    inputs = tuple(
+        map(str, (settings, training, baseline, source, holdout, trials, report))
+    )
+    assert main(("prompt-repair", *inputs)) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["selected"] == "repair-tool-sequence"
+    assert main(("replay-prompt-repair", *inputs)) == 0
+    assert json.loads(capsys.readouterr().out) == summary

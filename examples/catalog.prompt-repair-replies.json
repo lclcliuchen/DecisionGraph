@@ -1,0 +1,277 @@
+{
+  "episodes": {
+    "25d56b050a2a4192bf1ff3f7fb7681c55aa93147dd8028d228810e512e1ecbbf": {
+      "schema": "ldp.tool-fixture.v2",
+      "steps": [
+        {
+          "reply": {
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": "{\"key\":\"starter-kit\"}",
+                    "name": "unit_price"
+                  },
+                  "id": "price",
+                  "type": "function"
+                }
+              ]
+            }
+          },
+          "request_sha256": "1d750e7bb9f81aee5ac7072ad2efccdecaf6831656ae0fce7a35a32732da6a49"
+        },
+        {
+          "reply": {
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": "{\"left\":7,\"right\":12}",
+                    "name": "multiply"
+                  },
+                  "id": "total",
+                  "type": "function"
+                }
+              ]
+            }
+          },
+          "request_sha256": "d4a0ab41effe7a809da35bd3a093747f2e02fab1fbe5e411835b0abb680748d2"
+        },
+        {
+          "reply": {
+            "finish_reason": "stop",
+            "message": {
+              "content": "The total is 84.",
+              "role": "assistant"
+            }
+          },
+          "request_sha256": "e65af1524f8ff55fafc72d1c1a710c854c5e2613daae6a30e0731711f1b0455b"
+        }
+      ]
+    },
+    "33fed3055dbc268af23f0cbe433a2111b46fcf77a9755b8e6876a3d544959362": {
+      "schema": "ldp.tool-fixture.v2",
+      "steps": [
+        {
+          "reply": {
+            "finish_reason": "stop",
+            "message": {
+              "content": "The total is unavailable.",
+              "role": "assistant"
+            }
+          },
+          "request_sha256": "ffd157e0b60d0f79b0cdc320b3f50d1a725206fe3a7af658a70b8d4e32d8ec4c"
+        }
+      ]
+    },
+    "4e77190fb6c9b2e29220ca18a649bb8ab97faa65c7763822022d7671bb55329e": {
+      "schema": "ldp.tool-fixture.v2",
+      "steps": [
+        {
+          "reply": {
+            "finish_reason": "stop",
+            "message": {
+              "content": "The total is unavailable.",
+              "role": "assistant"
+            }
+          },
+          "request_sha256": "48dac34467bc4f73de6dfecad1851321503f51665e8e43bc443b61ca272fbb55"
+        }
+      ]
+    },
+    "6c1aa6b79b93b07a8275c151987a53856f14155b2e962cf789a34a22717ae64b": {
+      "schema": "ldp.tool-fixture.v2",
+      "steps": [
+        {
+          "reply": {
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": "{\"key\":\"starter-kit\"}",
+                    "name": "unit_price"
+                  },
+                  "id": "price",
+                  "type": "function"
+                }
+              ]
+            }
+          },
+          "request_sha256": "45ca00b59cd841823066cd583ffb7b0a9ca3af24a05aa443ff01a678002d1274"
+        },
+        {
+          "reply": {
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": "{\"left\":11,\"right\":3}",
+                    "name": "multiply"
+                  },
+                  "id": "total",
+                  "type": "function"
+                }
+              ]
+            }
+          },
+          "request_sha256": "3a38c602c9da720b1f4e4894a213b2c13c7202d854203d8b3ec5bde2fd36f5c1"
+        },
+        {
+          "reply": {
+            "finish_reason": "stop",
+            "message": {
+              "content": "The total is 33.",
+              "role": "assistant"
+            }
+          },
+          "request_sha256": "d043c034d294bc959adbd3cd4213a42f46ff44f7a2996340d30c385ace6759e3"
+        }
+      ]
+    },
+    "84b6f66610d3915664d66efff44cc489d2a004501d59375d848d1dd2bfb37441": {
+      "schema": "ldp.tool-fixture.v2",
+      "steps": [
+        {
+          "reply": {
+            "finish_reason": "stop",
+            "message": {
+              "content": "The total is unavailable.",
+              "role": "assistant"
+            }
+          },
+          "request_sha256": "37084f93f3783e8da9dada7c6d1988064600e3a7efe9257ae9e8736c948a07e0"
+        }
+      ]
+    },
+    "9d44c41e27b58def9479906b26b966ad837c56c90436dd0e944a6b3e1c22b7fc": {
+      "schema": "ldp.tool-fixture.v2",
+      "steps": [
+        {
+          "reply": {
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": "{\"key\":\"starter-kit\"}",
+                    "name": "unit_price"
+                  },
+                  "id": "price",
+                  "type": "function"
+                }
+              ]
+            }
+          },
+          "request_sha256": "ca48bdf4fd7702bb5371c5fdeb7b025cdf72c4c6dc2775676b559825bc3d05fc"
+        },
+        {
+          "reply": {
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": "{\"left\":12,\"right\":4}",
+                    "name": "multiply"
+                  },
+                  "id": "total",
+                  "type": "function"
+                }
+              ]
+            }
+          },
+          "request_sha256": "79f4718b186c490b60159ce70a4e0439f280a76ed99487645f183f1c381b25b3"
+        },
+        {
+          "reply": {
+            "finish_reason": "stop",
+            "message": {
+              "content": "The total is 48.",
+              "role": "assistant"
+            }
+          },
+          "request_sha256": "64bdbc6cfb70988c3125ea476482a03faa5001a4b1409003291c39435c2d9d68"
+        }
+      ]
+    },
+    "db5ce90edc1929ea93e6f8e671ccf9a96e11a5e6fbfb514b4e23621d2ca17680": {
+      "schema": "ldp.tool-fixture.v2",
+      "steps": [
+        {
+          "reply": {
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": "{\"key\":\"starter-kit\"}",
+                    "name": "unit_price"
+                  },
+                  "id": "price",
+                  "type": "function"
+                }
+              ]
+            }
+          },
+          "request_sha256": "9534b63432568d4286912e14d40088191f6c2782b5ac2b698ae4f45ca0d1b0f9"
+        },
+        {
+          "reply": {
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": "{\"left\":15,\"right\":8}",
+                    "name": "multiply"
+                  },
+                  "id": "total",
+                  "type": "function"
+                }
+              ]
+            }
+          },
+          "request_sha256": "1ee7e2d9e9549152837eea910175574ac661c97aa257e9f24737488ad35a9025"
+        },
+        {
+          "reply": {
+            "finish_reason": "stop",
+            "message": {
+              "content": "The total is 120.",
+              "role": "assistant"
+            }
+          },
+          "request_sha256": "50163ad225fb52ca38e52dfd2791eef204bd9f8ea28a12faf78bfbfafdf5f671"
+        }
+      ]
+    },
+    "f899990da9355beb2e1532c4f60d64b23f375334da4bf3f4c8023b3b9d1dc99c": {
+      "schema": "ldp.tool-fixture.v2",
+      "steps": [
+        {
+          "reply": {
+            "finish_reason": "stop",
+            "message": {
+              "content": "The total is unavailable.",
+              "role": "assistant"
+            }
+          },
+          "request_sha256": "6a0a81a7c4130bd133cd189b45e67e32ec1fa3817b71d2834382d43599b2d408"
+        }
+      ]
+    }
+  },
+  "schema": "ldp.tool-reply-cache.v2"
+}

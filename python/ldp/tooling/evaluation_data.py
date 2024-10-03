@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from unicodedata import normalize
@@ -276,3 +276,14 @@ class ToolReplyCache:
                 f"cached replies do not exactly fit the requests for case {episode.id!r}"
             )
         return transcript
+
+    def verify_matching_tapes(
+        self, other: ToolReplyCache, episodes: Iterable[str]
+    ) -> None:
+        """Check that an extended cache retains the exact original episode tapes."""
+        for identity in episodes:
+            recorded = self._episodes.get(identity)
+            if recorded is None or recorded != other._episodes.get(identity):
+                raise ReplayMismatch(
+                    f"trial cache changed or omitted a verified baseline tape ({identity})"
+                )

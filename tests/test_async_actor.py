@@ -571,3 +571,354 @@ class TestAsyncActor:
                 assert stats.batch_sizes == ((4, 1),)
 
         asyncio.run(exercise())
+
+    def test_preferred_ready_size_preserves_the_larger_forward_limit(self, monkeypatch):
+        async def exercise():
+            armed = asyncio.Event()
+            timeout_at = asyncio.timeout_at
+
+            def observe_timer(deadline):
+                armed.set()
+                return timeout_at(deadline)
+
+            monkeypatch.setattr(asyncio, "timeout_at", observe_timer)
+            actor = NeuralActor(declaration(), seed=17)
+            async with AsyncNeuralActor(
+                actor,
+                max_batch_size=8,
+                preferred_batch_size=3,
+                max_wait_seconds=1,
+                track_timing=True,
+            ) as worker:
+                empty = worker.batch_timing()
+                assert empty.dispatched_rows == empty.finished_batches == 0
+                assert empty.mean_queue_wait_seconds is None
+                assert empty.max_service_seconds is None
+                first = asyncio.create_task(worker.predict(state(0)))
+                await asyncio.wait_for(armed.wait(), 1)
+                assert not first.done()
+                next_rows = await asyncio.gather(
+                    first, worker.predict(state(1)), worker.predict(state(2))
+                )
+                for index, row in enumerate(next_rows):
+                    torch.testing.assert_close(
+                        row, serial(actor, features(actor.spec, index))
+                    )
+                matrix = torch.stack([
+                    features(actor.spec, index) for index in range(8)
+                ])
+                stacked = torch.stack(await worker.predict_encoded_batch(matrix))
+                torch.testing.assert_close(
+                    stacked, torch.stack([serial(actor, row) for row in matrix])
+                )
+                assert worker.stats().to_dict()["batch_sizes"] == [
+                    {"size": 3, "count": 1},
+                    {"size": 8, "count": 1},
+                ]
+                timing = worker.batch_timing()
+                assert timing.to_dict()["dispatches_by_reason"] == {"ready": 2}
+                assert (timing.dispatched_rows, timing.finished_batches) == (11, 2)
+                assert (
+                    0 <= timing.mean_queue_wait_seconds <= timing.max_queue_wait_seconds
+                )
+                assert 0 <= timing.mean_service_seconds <= timing.max_service_seconds
+
+        asyncio.run(exercise())
+
+    def test_timing_reports_window_expiry_deadline_and_graceful_flush(self):
+        async def exercise():
+            actor = NeuralActor(declaration(), seed=17)
+            async with AsyncNeuralActor(
+                actor, max_batch_size=4, track_timing=True
+            ) as timer_free:
+                await timer_free.predict(state(0))
+                assert dict(timer_free.batch_timing().dispatches_by_reason) == {
+                    "immediate": 1
+                }
+            async with AsyncNeuralActor(
+                actor,
+                max_batch_size=4,
+                max_wait_seconds=0.005,
+                track_timing=True,
+            ) as timer:
+                await timer.predict(state(1))
+                assert dict(timer.batch_timing().dispatches_by_reason) == {"window": 1}
+            async with AsyncNeuralActor(
+                actor,
+                max_batch_size=4,
+                max_wait_seconds=1,
+                track_timing=True,
+            ) as worker:
+                await worker.predict(state(2), timeout=0.25)
+                pending = asyncio.create_task(worker.predict(state(3)))
+                await wait_pending(worker, 1)
+                await asyncio.wait_for(worker.close(), 0.75)
+                torch.testing.assert_close(
+                    await pending, serial(actor, features(actor.spec, 3))
+                )
+                assert dict(worker.batch_timing().dispatches_by_reason) == {
+                    "deadline": 1,
+                    "close": 1,
+                }
+
+        asyncio.run(exercise())
+
+    def test_close_before_first_request_and_owning_event_loop(self):
+        actor = NeuralActor(declaration(), seed=17)
+        with pytest.raises(FormatError, match="preferred microbatch size"):
+            AsyncNeuralActor(actor, max_batch_size=4, preferred_batch_size=5)
+        with pytest.raises(FormatError, match="microbatch wait"):
+            AsyncNeuralActor(actor, max_wait_seconds=1.01)
+        worker = AsyncNeuralActor(actor)
+        assert worker.batch_timing() is None
+
+        async def close_unused():
+            await worker.drain()
+            await worker.close()
+            with pytest.raises(ActorWorkerClosedError):
+                await worker.predict(state(0))
+
+        asyncio.run(close_unused())
+        with pytest.raises(RuntimeError, match="belongs to one event loop"):
+            asyncio.run(worker.predict(state(0)))
+
+    def test_wide_typed_and_matrix_rows_share_the_native_batch(self):
+        labels = [f"region-{index}" for index in range(10)]
+        actor = NeuralActor(
+            ActorSpec.from_dict({
+                "schema": "ldp.neural-actor.v2",
+                "features": [{"name": "region", "type": "label", "values": labels}],
+                "actions": ["allocate", "defer"],
+                "hidden": [4],
+            }),
+            seed=17,
+        )
+        matrix = torch.eye(len(labels), dtype=torch.float64)[:3]
+
+        async def exercise():
+            async with AsyncNeuralActor(actor, max_batch_size=3) as worker:
+                invalid = matrix.clone()
+                invalid[0, 0] = float("nan")
+                with pytest.raises(FormatError, match="finite"):
+                    await worker.predict_encoded_batch(invalid)
+                one, two = await asyncio.gather(
+                    worker.predict({"region": labels[0]}),
+                    worker.predict_encoded_batch(matrix[1:]),
+                )
+                expected = torch.stack([serial(actor, row) for row in matrix])
+                torch.testing.assert_close(torch.stack((one, *two)), expected)
+                assert worker.stats().batch_sizes == ((3, 1),)
+
+        asyncio.run(exercise())
+
+    def test_matrix_metadata_is_revalidated_after_capacity_wait(self, monkeypatch):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            actor = NeuralActor(declaration(), seed=17)
+            async with AsyncNeuralActor(
+                actor, max_batch_size=1, max_pending=2
+            ) as worker:
+                first = asyncio.create_task(worker.predict(state(0)))
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    matrix = torch.stack([
+                        features(actor.spec, index) for index in (1, 2)
+                    ])
+                    waiting = asyncio.create_task(worker.predict_encoded_batch(matrix))
+                    await wait_pending(worker, 1)
+                    matrix.resize_(1, matrix.shape[1])
+                finally:
+                    release.set()
+                await first
+                with pytest.raises(FormatError, match="metadata changed"):
+                    await waiting
+                await worker.drain()
+                assert (worker.stats().accepted, worker.stats().model_calls) == (1, 1)
+
+        asyncio.run(exercise())
+
+    @pytest.mark.parametrize("with_survivors", [False, True])
+    def test_expired_and_cancelled_rows_are_skipped_before_next_batch(
+        self, monkeypatch, with_survivors
+    ):
+        async def exercise():
+            actor = NeuralActor(declaration(), seed=17)
+            loop = asyncio.get_running_loop()
+            dispatch = loop.run_in_executor
+            clock = loop.time
+            computed, release = asyncio.Event(), asyncio.Event()
+            elapsed = 0.0
+            cancelled = None
+
+            async def hold_first_result(lane, call, *args):
+                nonlocal elapsed
+                result = await dispatch(lane, call, *args)
+                if not computed.is_set():
+                    computed.set()
+                    await release.wait()
+                    elapsed = 1.0
+                    cancelled.cancel()
+                return result
+
+            monkeypatch.setattr(loop, "run_in_executor", hold_first_result)
+            monkeypatch.setattr(loop, "time", lambda: clock() + elapsed)
+            async with AsyncNeuralActor(
+                actor, max_batch_size=2, max_pending=5, track_timing=True
+            ) as worker:
+                active = asyncio.create_task(worker.predict(state(0), timeout=0.5))
+                try:
+                    await asyncio.wait_for(computed.wait(), 1)
+                    expired = asyncio.create_task(worker.predict(state(1), timeout=0.5))
+                    cancelled = asyncio.create_task(worker.predict(state(2)))
+                    survivors = (
+                        [
+                            asyncio.create_task(worker.predict(state(index)))
+                            for index in (3, 4)
+                        ]
+                        if with_survivors
+                        else []
+                    )
+                    await wait_pending(worker, 3 + len(survivors))
+                    draining = asyncio.create_task(worker.drain())
+                    await asyncio.sleep(0)
+                    assert not draining.done()
+                    assert worker.batch_timing().finished_batches == 0
+                finally:
+                    release.set()
+                with pytest.raises(TimeoutError, match="deadline expired"):
+                    await active
+                with pytest.raises(TimeoutError, match="deadline expired"):
+                    await expired
+                with pytest.raises(asyncio.CancelledError):
+                    await cancelled
+                actual = await asyncio.gather(*survivors)
+                for index, row in enumerate(actual, 3):
+                    torch.testing.assert_close(
+                        row, serial(actor, features(actor.spec, index))
+                    )
+                await asyncio.wait_for(draining, 1)
+                stats = worker.stats()
+                assert (stats.timed_out, stats.cancelled, stats.pending) == (2, 1, 0)
+                assert stats.batch_sizes == (
+                    ((1, 1), (2, 1)) if with_survivors else ((1, 1),)
+                )
+                assert worker.batch_timing().dispatched_rows == 1 + len(survivors)
+
+        asyncio.run(exercise())
+
+    def test_abort_matrix_reports_active_row_capacity_until_native_return(
+        self, monkeypatch
+    ):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            actor = NeuralActor(declaration(), seed=17)
+            matrix = torch.stack([features(actor.spec, index) for index in range(3)])
+            worker = AsyncNeuralActor(
+                actor, max_batch_size=2, max_pending=4, track_timing=True
+            )
+            first = asyncio.create_task(worker.predict_encoded_batch(matrix))
+            try:
+                await asyncio.wait_for(entered.wait(), 1)
+                waiting = asyncio.create_task(worker.predict_encoded_batch(matrix[1:]))
+                await wait_pending(worker, 3)
+                closing = asyncio.create_task(worker.close(drain=False))
+                results = await asyncio.wait_for(
+                    asyncio.gather(first, waiting, return_exceptions=True),
+                    1,
+                )
+                assert all(
+                    isinstance(error, ActorWorkerClosedError) for error in results
+                )
+                assert not closing.done()
+                assert worker.stats().pending == 2
+                timing = worker.batch_timing()
+                assert (timing.dispatched_rows, timing.finished_batches) == (2, 0)
+                assert timing.mean_service_seconds is None
+            finally:
+                release.set()
+                await asyncio.wait_for(worker.close(), 1)
+            await closing
+            stats = worker.stats()
+            assert (stats.failed, stats.accepted, stats.pending, stats.model_calls) == (
+                3,
+                3,
+                0,
+                1,
+            )
+            assert worker.batch_timing().finished_batches == 1
+
+        asyncio.run(exercise())
+
+    @pytest.mark.parametrize("fault", ["dtype", "copy", "lane"])
+    def test_failed_batch_counts_started_forwards_and_recovers(
+        self, fault, monkeypatch
+    ):
+        class WrongDtype(NeuralActor):
+            def forward(self, inputs):
+                result = super().forward(inputs)
+                if (inputs[:, 0] == -1.5).any():
+                    return result.float()
+                return result
+
+        def fail_first(function):
+            first = True
+
+            def run(*args):
+                nonlocal first
+                if first:
+                    first = False
+                    raise OSError("injected backend failure")
+                return function(*args)
+
+            return run
+
+        if fault == "copy":
+            monkeypatch.setattr(
+                worker_module,
+                "_copy_logit_rows",
+                fail_first(worker_module._copy_logit_rows),
+            )
+        elif fault == "lane":
+            monkeypatch.setattr(
+                worker_module, "_infer", fail_first(worker_module._infer)
+            )
+        actor_type = WrongDtype if fault == "dtype" else NeuralActor
+        actor = actor_type(declaration(), seed=17)
+
+        async def exercise():
+            async with AsyncNeuralActor(actor, track_timing=True) as worker:
+                with pytest.raises(EvaluationError, match="actor") as captured:
+                    await worker.predict(state(0))
+                stats = worker.stats()
+                assert stats.failed == 1
+                assert stats.model_calls == (0 if fault == "lane" else 1)
+                if fault != "dtype":
+                    assert isinstance(captured.value.__cause__, OSError)
+                result = await worker.predict(state(1))
+                torch.testing.assert_close(
+                    result, serial(actor, features(actor.spec, 1))
+                )
+                assert worker.batch_timing().finished_batches == 2
+
+        asyncio.run(exercise())
+
+    def test_zero_deadline_and_nonfinite_typed_encoder_admit_no_rows(self):
+        class NonfiniteEncoder(ActorSpec):
+            def encode(self, inputs):
+                return (float("inf"), *super().encode(inputs)[1:])
+
+        spec = declaration()
+        actor = NeuralActor(
+            NonfiniteEncoder(spec.features, spec.actions, spec.hidden), seed=17
+        )
+
+        async def exercise():
+            async with AsyncNeuralActor(actor) as worker:
+                with pytest.raises(TimeoutError, match="deadline expired"):
+                    await worker.predict(state(0), timeout=0)
+                with pytest.raises(FormatError, match="finite"):
+                    await worker.predict(state(0))
+                stats = worker.stats()
+                assert (stats.accepted, stats.timed_out, stats.model_calls) == (0, 1, 0)
+
+        asyncio.run(exercise())
