@@ -15,6 +15,9 @@ from .conservative_replay import (
     ConservativeReplaySettings,
     ConservativeReplayTrainer,
 )
+from .imitation import ImitationCheckpoint, ImitationEvaluation, ImitationTrainer
+from .imitation_data import ImitationDataset
+from .losses import masked_weighted_mse
 from .replay_buffer import ReplayBuffer
 from .replay_training import ReplayCheckpoint, ReplayTrainer
 from .specification import ActorSpec, Feature, TrainerSpec
@@ -33,6 +36,10 @@ __all__ = [
     "ConservativeReplayTrainer",
     "EnvironmentBatch",
     "Feature",
+    "ImitationCheckpoint",
+    "ImitationDataset",
+    "ImitationEvaluation",
+    "ImitationTrainer",
     "MicrobatchStats",
     "NeuralActor",
     "NeuralCheckpoint",
@@ -43,4 +50,5 @@ __all__ = [
     "ReplayTrainer",
     "TrainerSpec",
     "evaluate_actor",
+    "masked_weighted_mse",
 ]

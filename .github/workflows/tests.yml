@@ -39,4 +39,5 @@ jobs:
       - run: .venv/bin/python -m mypy --check-untyped-defs python/ldp
       - run: >-
           .venv/bin/python -m pytest
-          tests/test_neural.py tests/test_neural_replay.py tests/test_async_actor.py
+          tests/test_neural.py tests/test_neural_replay.py
+          tests/test_async_actor.py tests/test_imitation.py

@@ -258,6 +258,41 @@ return. `replay-policy` recomputes the trajectory and checks each recorded
 value. A sampled return describes one path. Optimization uses the value
 table over the entire model of the environment.
 
+### Collect and resume policy batches
+
+Use `policy-batch` to compare fixed graph policies on seeded training
+rollouts and then evaluate the winner on separate holdout environments.
+The `ldp.policy-batch.v2` manifest declares ordered policy graphs, named
+training and holdout environments, a root seed, repetitions, batch size,
+and a total trajectory-step budget. The first policy is the baseline.
+Give training and holdout environments distinct names and fingerprints.
+
+```sh
+ldp policy-batch examples/service.policy-batch.json service.batch.sqlite3 service.batch.json \
+  --max-new-jobs 7
+ldp policy-batch examples/service.policy-batch.json service.batch.sqlite3 service.batch.json \
+  --workers 2 --max-in-flight 4
+ldp replay-policy-batch examples/service.policy-batch.json service.batch.json
+```
+
+Policies share the seed for each training environment and repetition.
+Holdout uses a separate seed domain. Optional shuffle orders the
+environments deterministically before batching. Training selects the
+highest sample mean of discounted returns, with declaration order breaking
+ties. Holdout evaluates the baseline and frozen winner, or just the baseline
+when it wins. The service fixture selects `load-aware` after 16 training
+rollouts. Its holdout sample mean is 1.2 versus 0.3 for the baseline.
+
+The SQLite checkpoint commits each job in logical order and binds
+its prefix to the manifest. Resume verifies saved seeds and trajectories
+before deriving the remaining jobs. The manifest can reserve at most 512
+episodes. Workers run only pure local episodes. Up to 16 workers can share
+a window of up to 64 jobs, with a default window equal to the worker count.
+An interrupted job can be recomputed on resume, while committed jobs remain
+part of the same prefix. Reports record phase starts, completed batches, the
+winner freeze, and completion as deterministic events. Report replay checks
+both complete runs and saved prefixes.
+
 ### Evaluate a target policy from recorded experience
 
 Sample episodes with the behavior graph, then evaluate a separate target
@@ -540,6 +575,36 @@ replay accepted four before the next proposal failed its guards.
 | --- | ---: | ---: | ---: | ---: |
 | Service | −0.2864 | −0.4803 | −0.7340 | −0.2218 |
 | Shifted service | 0.2705 | 0.0382 | −0.0525 | 0.2862 |
+
+### Learn from weighted action demonstrations
+
+`ImitationTrainer` trains a neural actor on labeled states from supplied local
+environments. Run the service example to score independent holdout states before
+and after training. The saved checkpoint can resume the same minibatch sequence.
+
+```sh
+python examples/neural_imitation.py --steps 24 --save imitation.json
+python examples/neural_imitation.py --steps 8 --resume imitation.json
+```
+
+Load an `ImitationDataset` from a `ldp.neural-demonstrations.v2` document. Each
+case has an `id`, an `environment_sha256`, a `state`, a `target` mapping of
+actions to probabilities that sum to one, and an optional nonnegative `weight`.
+An action omitted from `target` is masked. An action listed with probability
+zero remains available. Positive-weight cases with a choice between at least two
+actions provide the training minibatches.
+
+The actor applies softmax over each case's available actions. The loss sums
+weighted squared probability residuals and divides by the total weight of the
+included action entries. `evaluate_holdout` requires input state encodings
+disjoint from the training set. Its top-action agreement compares the largest
+probabilities using the actor's action order to resolve ties.
+
+`gradient_report()` records the unclipped gradient of the next minibatch's
+positive loss, in named parameter order, with the actor, trainer, and dataset
+fingerprints. Use `verify_gradient_report()` on the same training step to
+recompute and compare it. `ImitationCheckpoint` binds the demonstrations, actor,
+Adam moments, and completed step count in portable JSON.
 
 ### Batch concurrent neural requests
 

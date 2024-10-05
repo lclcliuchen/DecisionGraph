@@ -27,6 +27,8 @@ from .formats import decode, encode
 from .gradient_report import GradientRequest, evaluate_gradient, verify_gradient_report
 from .off_policy import OffPolicySettings, evaluate_off_policy, verify_off_policy
 from .policy import CategoricalPolicy, PolicyEnvironment
+from .policy_batch import PolicyBatchManifest, run_policy_batch, verify_policy_batch
+from .policy_batch_checkpoint import MAX_BATCH_EPISODES
 from .policy_optimizer import optimize_policy
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode
 from .records import Case, Trace, read_records, write_document, write_traces
@@ -86,6 +88,7 @@ def _parser() -> argparse.ArgumentParser:
     _decision_parsers(commands.add_parser)
     _rollout_parsers(commands.add_parser)
     _policy_parsers(commands.add_parser)
+    _policy_batch_parsers(commands.add_parser)
     _neural_parsers(commands.add_parser)
     _replay_buffer_parsers(commands.add_parser)
     _tool_parsers(commands.add_parser)
@@ -241,6 +244,25 @@ def _policy_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
         for field in ("graph", "environment", "settings", "report"):
             command.add_argument(field, type=Path)
         command.set_defaults(handler=_trust_region)
+
+
+def _policy_batch_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    batch = add_parser(
+        "policy-batch",
+        help="collect and resume deterministic training and holdout batches",
+    )
+    replay = add_parser(
+        "replay-policy-batch", help="verify a policy batch report or committed prefix"
+    )
+    for command in (batch, replay):
+        command.add_argument("manifest", type=Path)
+        if command is batch:
+            command.add_argument("checkpoint", type=Path)
+        command.add_argument("report", type=Path)
+        command.set_defaults(handler=_policy_batch)
+    batch.add_argument("--workers", type=int, default=1)
+    batch.add_argument("--max-in-flight", type=int)
+    batch.add_argument("--max-new-jobs", type=int, default=MAX_BATCH_EPISODES)
 
 
 def _neural_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -524,6 +546,33 @@ def _rollout(command: argparse.Namespace) -> dict[str, object]:
             ) from error
         verified += 1
     return {"verified": verified}
+
+
+def _policy_batch(command: argparse.Namespace) -> dict[str, object]:
+    manifest = PolicyBatchManifest.from_dict(
+        _read_bounded_json(command.manifest, label="policy batch manifest")
+    )
+    if command.command == "policy-batch":
+        _protect_inputs(command.report, command.manifest, command.checkpoint)
+        _protect_inputs(command.checkpoint, command.manifest)
+        report = run_policy_batch(
+            manifest,
+            command.checkpoint,
+            workers=command.workers,
+            max_in_flight=command.max_in_flight,
+            max_new_jobs=command.max_new_jobs,
+        )
+        document = report.to_dict()
+        if len(encode(document)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
+            raise FormatError(
+                "policy batch report exceeds the replay document size limit"
+            )
+        write_document(command.report, document)
+    else:
+        report = verify_policy_batch(
+            manifest, _read_bounded_json(command.report, label="policy batch report")
+        )
+    return report.summary()
 
 
 def _policy(command: argparse.Namespace) -> dict[str, object]:

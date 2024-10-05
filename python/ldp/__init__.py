@@ -41,6 +41,12 @@ from .off_policy import (
     verify_off_policy,
 )
 from .policy import CategoricalPolicy, PolicyEnvironment, PolicyObjective
+from .policy_batch import (
+    PolicyBatchManifest,
+    PolicyBatchReport,
+    run_policy_batch,
+    verify_policy_batch,
+)
 from .policy_optimizer import PolicyOptimization, PolicyUpdate, optimize_policy
 from .policy_records import PolicyEpisode, PolicyStep
 from .records import Case, Trace
@@ -87,6 +93,8 @@ __all__ = [
     "ModuleOrigin",
     "OffPolicyReport",
     "OffPolicySettings",
+    "PolicyBatchManifest",
+    "PolicyBatchReport",
     "PolicyEnvironment",
     "PolicyEpisode",
     "PolicyFisher",
@@ -116,6 +124,7 @@ __all__ = [
     "policy_fisher",
     "run_case",
     "run_episode",
+    "run_policy_batch",
     "score_episodes",
     "score_traces",
     "solve_adaptive_policy",
@@ -125,6 +134,7 @@ __all__ = [
     "verify_episode",
     "verify_gradient_report",
     "verify_off_policy",
+    "verify_policy_batch",
     "verify_trace",
     "verify_trust_region",
 ]
