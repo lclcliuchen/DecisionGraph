@@ -21,8 +21,11 @@ if torch is not None:
     from ldp.neural import (
         ImitationCheckpoint,
         ImitationDataset,
+        ImitationSelectionCheckpoint,
+        ImitationSelectionSettings,
         ImitationTrainer,
         TrainerSpec,
+        ValidatedImitationTrainer,
         masked_weighted_mse,
     )
 
@@ -91,6 +94,27 @@ def heldout_data():
         ("cold", -2, {"defer": 0.85, "allocate": 0.10, "migrate": 0.05}, 1.0),
         ("warm", 2, {"allocate": 0.9, "defer": 0.04, "migrate": 0.06}, 1.0),
     ))
+
+
+def selection_runner(options, checkpoint=None, validation=None):
+    training_environment, training = training_data()
+    validation_environment, default_validation = heldout_data()
+    return ValidatedImitationTrainer(
+        settings(),
+        training,
+        [training_environment],
+        validation or default_validation,
+        [validation_environment],
+        options,
+        checkpoint=checkpoint,
+    )
+
+
+def reseal(record):
+    record["sha256"] = document_hash({
+        key: value for key, value in record.items() if key != "sha256"
+    })
+    return record
 
 
 def direct_scalar_loss(actor, env, dataset, ids):
@@ -348,6 +372,169 @@ class TestMaskedImitation:
         evaluated = trainer.evaluate()
         assert evaluated.top_action_agreement == pytest.approx(2 / 3)
         assert evaluated.mean_squared_error == pytest.approx(0.1475)
+
+    @pytest.mark.parametrize("weight_values", [(1.0, 3.5), (0.0, 2.0), (1e308, 1e308)])
+    def test_masked_loss_propagates_a_scaled_cotangent(self, weight_values):
+        initial = [[0.5, 0.2, 9.0], [0.6, 8.0, -0.4]]
+        labels = [[0.25, 0.75, 6.0], [0.2, 9.0, 0.8]]
+        mask = [[True, True, False], [True, False, True]]
+        prediction = torch.tensor(initial, dtype=torch.float64, requires_grad=True)
+        scale = -3.25
+        loss = masked_weighted_mse(
+            prediction,
+            torch.tensor(labels, dtype=torch.float64),
+            mask=torch.tensor(mask),
+            weights=torch.tensor(weight_values, dtype=torch.float64),
+        )
+        scaled_weights = [weight / max(weight_values) for weight in weight_values]
+        denominator = 2 * math.fsum(scaled_weights)
+        expected = [
+            [
+                2 * scale * weight / denominator * (value - target) if allowed else 0.0
+                for value, target, allowed in zip(row, targets, observed, strict=True)
+            ]
+            for row, targets, observed, weight in zip(
+                initial, labels, mask, scaled_weights, strict=True
+            )
+        ]
+        (grad,) = torch.autograd.grad(scale * loss, prediction)
+        torch.testing.assert_close(
+            grad, torch.tensor(expected, dtype=torch.float64), rtol=0, atol=1e-14
+        )
+
+    def test_validation_resume_preserves_current_optimizer_and_final_cadence(
+        self, tmp_path
+    ):
+        options = ImitationSelectionSettings(max_steps=14, eval_every=3, patience=24)
+        full = selection_runner(options)
+        losses = full.fit()
+        partial = selection_runner(options)
+        assert partial.fit(5) == losses[:5]
+        path = tmp_path / "selection.json"
+        partial.checkpoint().save(path)
+        stored = ImitationSelectionCheckpoint.load(path)
+        resumed = selection_runner(options, checkpoint=stored)
+        resumed.verify_checkpoint(stored)
+        assert resumed.fit() == losses[5:]
+        assert resumed.checkpoint().to_dict() == full.checkpoint().to_dict()
+        assert resumed.stop_reason == "step_limit"
+        assert [point.completed_steps for point in resumed.validation_history] == [
+            0,
+            3,
+            6,
+            9,
+            12,
+            14,
+        ]
+        best = min(
+            resumed.validation_history,
+            key=lambda point: (point.mean_squared_error, point.completed_steps),
+        )
+        assert (
+            resumed.selected_checkpoint.neural_checkpoint.completed_steps
+            == best.completed_steps
+        )
+
+    def test_validation_patience_keeps_the_earliest_selected_actor(self):
+        options = ImitationSelectionSettings(
+            max_steps=10, eval_every=2, patience=2, min_delta=1.0
+        )
+        runner = selection_runner(options)
+        assert len(runner.fit()) == 4
+        assert runner.completed_steps == 4
+        assert runner.stop_reason == "patience"
+        assert runner.fit() == ()
+        result = runner.checkpoint()
+        assert result.selected.neural_checkpoint.completed_steps == 0
+        assert result.current.actor().fingerprint != result.selected.actor().fingerprint
+        runner.verify_checkpoint(result)
+
+    def test_selected_holdout_requires_a_third_split_without_changing_selection(self):
+        runner = selection_runner(
+            ImitationSelectionSettings(max_steps=8, eval_every=2, patience=4)
+        )
+        runner.fit()
+        before = runner.checkpoint().to_dict()
+        environment, third = make_dataset((
+            ("fresh", -2.5, {"defer": 0.9, "allocate": 0.1}, 2.0),
+        ))
+        result = runner.evaluate_selected(third, [environment])
+        assert (
+            result.actor_fingerprint == runner.selected_checkpoint.actor().fingerprint
+        )
+        assert result.dataset_fingerprint == third.fingerprint
+        assert runner.checkpoint().to_dict() == before
+        alias_environment, alias = make_dataset((
+            ("alias", -2, {"allocate": 0.7, "defer": 0.3}, 1.0),
+        ))
+        with pytest.raises(FormatError, match="holdout and validation"):
+            runner.evaluate_selected(alias, [alias_environment])
+
+    @pytest.mark.parametrize("forgery", ["intermediate_error", "optimizer_moment"])
+    def test_full_replay_rejects_resigned_checkpoint_forgery(self, forgery):
+        options = ImitationSelectionSettings(
+            max_steps=14, eval_every=3, patience=6, min_delta=1.0
+        )
+        runner = selection_runner(options)
+        runner.fit(5)
+        payload = runner.checkpoint().to_dict()
+        if forgery == "intermediate_error":
+            payload["history"][1]["mean_squared_error"] += 0.02
+        else:
+            current = payload["current"]
+            adam = current["checkpoint"]
+            adam["adam_first"]["biases.0"]["values"][0] += 0.01
+            reseal(adam)
+            reseal(current)
+        falsified = ImitationSelectionCheckpoint.from_dict(reseal(payload))
+        restored = selection_runner(options, checkpoint=falsified)
+        with pytest.raises(ReplayMismatchError, match="deterministic replay"):
+            restored.verify_checkpoint(falsified)
+
+    def test_restore_checks_anchor_validation_digest_and_history(self):
+        options = ImitationSelectionSettings(
+            max_steps=14, eval_every=3, patience=6, min_delta=1.0
+        )
+        runner = selection_runner(options)
+        runner.fit(5)
+        checkpoint = runner.checkpoint()
+        payload = checkpoint.to_dict()
+        payload["history"][0]["mean_squared_error"] += 0.1
+        wrong_anchor = ImitationSelectionCheckpoint.from_dict(reseal(payload))
+        with pytest.raises(ReplayMismatchError, match="selected checkpoint"):
+            selection_runner(options, checkpoint=wrong_anchor)
+        payload = checkpoint.to_dict()
+        payload["history"][1]["completed_steps"] = 4
+        with pytest.raises(FormatError, match="evaluation schedule"):
+            ImitationSelectionCheckpoint.from_dict(reseal(payload))
+        _, validation = heldout_data()
+        altered = validation.to_dict()
+        altered["cases"][0]["weight"] = 2.0
+        with pytest.raises(FormatError, match="validation fingerprint differs"):
+            selection_runner(
+                options,
+                checkpoint=checkpoint,
+                validation=ImitationDataset.from_dict(altered),
+            )
+
+    def test_failed_validation_rolls_back_the_optimizer_and_cursor(self, monkeypatch):
+        options = ImitationSelectionSettings(max_steps=6, eval_every=2, patience=4)
+        runner = selection_runner(options)
+        runner.fit(1)
+        previous = runner.checkpoint().to_dict()
+
+        def fail(_actor, _step):
+            raise EvaluationError("injected validation failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "_score", fail)
+            with pytest.raises(EvaluationError, match="validation failure"):
+                runner.fit(1)
+        assert runner.checkpoint().to_dict() == previous
+        runner.fit()
+        uninterrupted = selection_runner(options)
+        uninterrupted.fit()
+        assert runner.checkpoint().to_dict() == uninterrupted.checkpoint().to_dict()
 
 
 def test_cpu_only_base_package_does_not_import_torch():

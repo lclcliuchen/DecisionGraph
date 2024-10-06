@@ -179,13 +179,19 @@ class ImitationTrainer:
     def evaluate_holdout(
         self, dataset: ImitationDataset, environments: Sequence[PolicyEnvironment]
     ) -> ImitationEvaluation:
+        holdout, batch = self._compile_holdout(dataset, environments)
+        return _evaluate(self.actor, batch, holdout.fingerprint)
+
+    def _compile_holdout(
+        self, dataset: ImitationDataset, environments: Sequence[PolicyEnvironment]
+    ) -> tuple[ImitationDataset, DemonstrationBatch]:
         holdout = ImitationDataset.from_dict(dataset.to_dict())
         batch = DemonstrationBatch.compile(self.spec.actor, holdout, environments)
         if not self._training_inputs.isdisjoint(map(tuple, batch.states.tolist())):
             raise FormatError(
                 "holdout and training demonstrations share encoded actor inputs"
             )
-        return _evaluate(self.actor, batch, holdout.fingerprint)
+        return holdout, batch
 
     def _minibatch(self) -> DemonstrationBatch:
         size = self.spec.batch_size

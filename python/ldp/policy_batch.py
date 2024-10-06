@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean
 from types import MappingProxyType
-from typing import TypeVar
+from typing import Protocol, TypeVar
 
 from .decision import DecisionGraph
 from .experiment import ReplayMismatch
@@ -49,6 +49,19 @@ def _assets(
 
 def _seed(root: int, split: str, environment: str, replicate: int) -> int:
     return int(document_hash([root, split, environment, replicate])[:16], 16)
+
+
+def _distinct_environments(
+    training: Mapping[str, PolicyEnvironment], holdout: Mapping[str, PolicyEnvironment]
+) -> tuple[PolicyEnvironment, ...]:
+    if training.keys() & holdout.keys():
+        raise FormatError("training and holdout environment IDs must be distinct")
+    environments = (*training.values(), *holdout.values())
+    if len({item.fingerprint for item in environments}) != len(environments):
+        raise FormatError(
+            "training and holdout require distinct environment fingerprints"
+        )
+    return environments
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,13 +134,7 @@ class PolicyBatchManifest:
         return next(iter(self.policies))
 
     def _validate(self) -> None:
-        if self.training.keys() & self.holdout.keys():
-            raise FormatError("training and holdout environment IDs must be distinct")
-        environments = (*self.training.values(), *self.holdout.values())
-        if len({item.fingerprint for item in environments}) != len(environments):
-            raise FormatError(
-                "training and holdout require distinct environment fingerprints"
-            )
+        environments = _distinct_environments(self.training, self.holdout)
         if self.reserved_episodes > MAX_BATCH_EPISODES:
             raise FormatError(
                 f"policy batch reserves more than {MAX_BATCH_EPISODES} episodes"
@@ -443,17 +450,7 @@ class _Campaign:
                     "policy batch checkpoint contains episodes beyond its plan"
                 )
             job = remaining[0]
-            if trace.id != job.episode_id or trace.seed != job.seed:
-                raise ReplayMismatch(
-                    f"policy batch episode {job.ordinal} differs from its assigned ID or seed"
-                )
-            policy = self.policy(job)
-            expected = policy.sample(job.episode_id, seed=job.seed)
-            if encode(trace.to_dict()) != encode(expected.to_dict()):
-                policy.verify(trace)
-                raise ReplayMismatch(
-                    f"policy batch episode {job.ordinal} differs from its canonical seeded trace"
-                )
+            _verify_job(self.policy(job), job, trace)
             self.accept(job, trace)
 
     def report(self) -> PolicyBatchReport:
@@ -466,9 +463,29 @@ class _Campaign:
         )
 
 
+def _verify_job(policy: CategoricalPolicy, job: _Job, trace: PolicyEpisode) -> None:
+    if trace.id != job.episode_id or trace.seed != job.seed:
+        raise ReplayMismatch(
+            f"policy batch episode {job.ordinal} differs from its assigned ID or seed"
+        )
+    expected = policy.sample(job.episode_id, seed=job.seed)
+    if encode(trace.to_dict()) != encode(expected.to_dict()):
+        policy.verify(trace)
+        raise ReplayMismatch(
+            f"policy batch episode {job.ordinal} differs from its canonical seeded trace"
+        )
+
+
+class _RolloutCampaign(Protocol):
+    def restore(self, traces: tuple[PolicyEpisode, ...]) -> None: ...
+    def pending(self) -> tuple[_Job, ...]: ...
+    def accept(self, job: _Job, trace: PolicyEpisode) -> None: ...
+    def policy(self, job: _Job) -> CategoricalPolicy: ...
+
+
 def _commit(
     checkpoint: PolicyBatchCheckpoint,
-    campaign: _Campaign,
+    campaign: _RolloutCampaign,
     job: _Job,
     trace: PolicyEpisode,
 ) -> None:
@@ -478,7 +495,7 @@ def _commit(
 
 def _dispatch(
     checkpoint: PolicyBatchCheckpoint,
-    campaign: _Campaign,
+    campaign: _RolloutCampaign,
     jobs: tuple[_Job, ...],
     executor: ThreadPoolExecutor | None,
     window: int,
@@ -510,6 +527,25 @@ def run_policy_batch(
     max_new_jobs: int = MAX_BATCH_EPISODES,
 ) -> PolicyBatchReport:
     """Resume a manifest-bound prefix and commit new seeds in declared order."""
+    campaign = _Campaign(manifest)
+    _collect(
+        campaign,
+        PolicyBatchCheckpoint(checkpoint_path, manifest.fingerprint),
+        workers=workers,
+        max_in_flight=max_in_flight,
+        max_new_jobs=max_new_jobs,
+    )
+    return campaign.report()
+
+
+def _collect(
+    campaign: _RolloutCampaign,
+    store: PolicyBatchCheckpoint,
+    *,
+    workers: int,
+    max_in_flight: int | None,
+    max_new_jobs: int,
+) -> None:
     workers = integer(workers, "policy batch workers", 1, _MAX_WORKERS)
     window = (
         workers
@@ -519,8 +555,6 @@ def run_policy_batch(
     remaining = integer(
         max_new_jobs, "policy batch max_new_jobs", 0, MAX_BATCH_EPISODES
     )
-    store = PolicyBatchCheckpoint(checkpoint_path, manifest.fingerprint)
-    campaign = _Campaign(manifest)
     campaign.restore(store.load())
     executor = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
     try:
@@ -531,7 +565,6 @@ def run_policy_batch(
     finally:
         if executor is not None:
             executor.shutdown(wait=True, cancel_futures=True)
-    return campaign.report()
 
 
 def verify_policy_batch(

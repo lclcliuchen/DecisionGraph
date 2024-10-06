@@ -1,0 +1,242 @@
+{
+  "schema": "ldp.policy-training.v2",
+  "graph": {
+    "schema": "ldp.graph.v2",
+    "nodes": [
+      {
+        "id": "load",
+        "op": "input",
+        "name": "load",
+        "type": "number"
+      },
+      {
+        "id": "gain",
+        "op": "literal",
+        "value": 0
+      },
+      {
+        "id": "bias",
+        "op": "literal",
+        "value": 0
+      },
+      {
+        "id": "base",
+        "op": "literal",
+        "value": 0
+      },
+      {
+        "id": "weighted",
+        "op": "multiply",
+        "args": [
+          "gain",
+          "load"
+        ]
+      },
+      {
+        "id": "score",
+        "op": "add",
+        "args": [
+          "weighted",
+          "bias"
+        ]
+      }
+    ],
+    "outputs": {
+      "allocate": "score",
+      "defer": "base"
+    }
+  },
+  "parameters": [
+    "gain",
+    "bias"
+  ],
+  "training": [
+    {
+      "id": "weekday",
+      "environment": {
+        "schema": "ldp.policy-environment.v2",
+        "initial": "request",
+        "horizon": 2,
+        "discount": 0.8,
+        "states": {
+          "request": {
+            "inputs": {
+              "load": 1
+            },
+            "actions": {
+              "allocate": {
+                "reward": -1,
+                "next": "served"
+              },
+              "defer": {
+                "reward": 0,
+                "next": "waiting"
+              }
+            }
+          },
+          "served": {
+            "inputs": {
+              "load": -1
+            },
+            "actions": {
+              "allocate": {
+                "reward": -2,
+                "next": null
+              },
+              "defer": {
+                "reward": 3,
+                "next": null
+              }
+            }
+          },
+          "waiting": {
+            "inputs": {
+              "load": 2
+            },
+            "actions": {
+              "allocate": {
+                "reward": 1,
+                "next": null
+              },
+              "defer": {
+                "reward": -1,
+                "next": null
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "surge",
+      "environment": {
+        "schema": "ldp.policy-environment.v2",
+        "initial": "request",
+        "horizon": 2,
+        "discount": 0.8,
+        "states": {
+          "request": {
+            "inputs": {
+              "load": 1
+            },
+            "actions": {
+              "allocate": {
+                "outcomes": [
+                  {
+                    "weight": 9,
+                    "reward": -1,
+                    "next": "served"
+                  },
+                  {
+                    "weight": 1,
+                    "reward": -4,
+                    "next": "waiting"
+                  }
+                ]
+              },
+              "defer": {
+                "reward": 0,
+                "next": "waiting"
+              }
+            }
+          },
+          "served": {
+            "inputs": {
+              "load": -1
+            },
+            "actions": {
+              "allocate": {
+                "reward": -2,
+                "next": null
+              },
+              "defer": {
+                "reward": 3,
+                "next": null
+              }
+            }
+          },
+          "waiting": {
+            "inputs": {
+              "load": 2
+            },
+            "actions": {
+              "allocate": {
+                "reward": 1,
+                "next": null
+              },
+              "defer": {
+                "reward": -1,
+                "next": null
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "holdout": [
+    {
+      "id": "weekend",
+      "environment": {
+        "schema": "ldp.policy-environment.v2",
+        "initial": "request",
+        "horizon": 2,
+        "discount": 0.6,
+        "states": {
+          "request": {
+            "inputs": {
+              "load": 1
+            },
+            "actions": {
+              "allocate": {
+                "reward": -1,
+                "next": "served"
+              },
+              "defer": {
+                "reward": 0,
+                "next": "waiting"
+              }
+            }
+          },
+          "served": {
+            "inputs": {
+              "load": -1
+            },
+            "actions": {
+              "allocate": {
+                "reward": -2,
+                "next": null
+              },
+              "defer": {
+                "reward": 4,
+                "next": null
+              }
+            }
+          },
+          "waiting": {
+            "inputs": {
+              "load": 2
+            },
+            "actions": {
+              "allocate": {
+                "reward": 1,
+                "next": null
+              },
+              "defer": {
+                "reward": -1,
+                "next": null
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "seed": 19,
+  "epochs": 3,
+  "repetitions": 4,
+  "max_total_steps": 64,
+  "learning_rate": 0.4,
+  "max_gradient_norm": 0.75,
+  "value_baseline": true
+}

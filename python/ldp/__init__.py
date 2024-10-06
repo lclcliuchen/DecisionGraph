@@ -49,6 +49,12 @@ from .policy_batch import (
 )
 from .policy_optimizer import PolicyOptimization, PolicyUpdate, optimize_policy
 from .policy_records import PolicyEpisode, PolicyStep
+from .policy_training import (
+    PolicyTrainingManifest,
+    PolicyTrainingReport,
+    run_policy_training,
+    verify_policy_training,
+)
 from .records import Case, Trace
 from .rollout import (
     Episode,
@@ -101,6 +107,8 @@ __all__ = [
     "PolicyObjective",
     "PolicyOptimization",
     "PolicyStep",
+    "PolicyTrainingManifest",
+    "PolicyTrainingReport",
     "PolicyUpdate",
     "ReplayMismatch",
     "ReplayMismatchError",
@@ -125,6 +133,7 @@ __all__ = [
     "run_case",
     "run_episode",
     "run_policy_batch",
+    "run_policy_training",
     "score_episodes",
     "score_traces",
     "solve_adaptive_policy",
@@ -135,6 +144,7 @@ __all__ = [
     "verify_gradient_report",
     "verify_off_policy",
     "verify_policy_batch",
+    "verify_policy_training",
     "verify_trace",
     "verify_trust_region",
 ]

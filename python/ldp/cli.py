@@ -31,6 +31,11 @@ from .policy_batch import PolicyBatchManifest, run_policy_batch, verify_policy_b
 from .policy_batch_checkpoint import MAX_BATCH_EPISODES
 from .policy_optimizer import optimize_policy
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode
+from .policy_training import (
+    PolicyTrainingManifest,
+    run_policy_training,
+    verify_policy_training,
+)
 from .records import Case, Trace, read_records, write_document, write_traces
 from .rollout import (
     Episode,
@@ -254,15 +259,25 @@ def _policy_batch_parsers(add_parser: Callable[..., argparse.ArgumentParser]) ->
     replay = add_parser(
         "replay-policy-batch", help="verify a policy batch report or committed prefix"
     )
-    for command in (batch, replay):
+    train = add_parser(
+        "policy-train", help="train graph literals on seeded on-policy rollouts"
+    )
+    replay_train = add_parser(
+        "replay-policy-train", help="rebuild and verify an on-policy training run"
+    )
+    for command in (batch, replay, train, replay_train):
         command.add_argument("manifest", type=Path)
-        if command is batch:
+        if command is batch or command is train:
             command.add_argument("checkpoint", type=Path)
+            command.add_argument("--workers", type=int, default=1)
+            command.add_argument("--max-in-flight", type=int)
+            command.add_argument("--max-new-jobs", type=int, default=MAX_BATCH_EPISODES)
         command.add_argument("report", type=Path)
-        command.set_defaults(handler=_policy_batch)
-    batch.add_argument("--workers", type=int, default=1)
-    batch.add_argument("--max-in-flight", type=int)
-    batch.add_argument("--max-new-jobs", type=int, default=MAX_BATCH_EPISODES)
+        command.set_defaults(
+            handler=_policy_batch
+            if command is batch or command is replay
+            else _policy_training
+        )
 
 
 def _neural_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -571,6 +586,33 @@ def _policy_batch(command: argparse.Namespace) -> dict[str, object]:
     else:
         report = verify_policy_batch(
             manifest, _read_bounded_json(command.report, label="policy batch report")
+        )
+    return report.summary()
+
+
+def _policy_training(command: argparse.Namespace) -> dict[str, object]:
+    manifest = PolicyTrainingManifest.from_dict(
+        _read_bounded_json(command.manifest, label="policy training manifest")
+    )
+    if command.command == "policy-train":
+        _protect_inputs(command.report, command.manifest, command.checkpoint)
+        _protect_inputs(command.checkpoint, command.manifest)
+        report = run_policy_training(
+            manifest,
+            command.checkpoint,
+            workers=command.workers,
+            max_in_flight=command.max_in_flight,
+            max_new_jobs=command.max_new_jobs,
+        )
+        document = report.to_dict()
+        if len(encode(document)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
+            raise FormatError(
+                "policy training report exceeds the replay document size limit"
+            )
+        write_document(command.report, document)
+    else:
+        report = verify_policy_training(
+            manifest, _read_bounded_json(command.report, label="policy training report")
         )
     return report.summary()
 

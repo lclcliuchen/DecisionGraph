@@ -293,6 +293,34 @@ part of the same prefix. Reports record phase starts, completed batches, the
 winner freeze, and completion as deterministic events. Report replay checks
 both complete runs and saved prefixes.
 
+### Train graph literals on seeded rollouts
+
+`policy-train` uses the current graph to sample a fresh training batch at
+each epoch, then updates named numeric literals using the sampled
+reward-to-go gradient. The `ldp.policy-training.v2` manifest includes a graph,
+parameters, disjoint training and holdout environments, a seed, epochs,
+repetitions, a step budget, and a learning rate. Set `value_baseline` to use
+the current policy's action-independent state value to reduce gradient
+variance. The optional `max_gradient_norm` caps the applied update.
+
+```sh
+ldp policy-train examples/service.policy-training.json service.train.sqlite3 service.train.json \
+  --max-new-jobs 5
+ldp policy-train examples/service.policy-training.json service.train.sqlite3 service.train.json \
+  --workers 2
+ldp replay-policy-train examples/service.policy-training.json service.train.json
+```
+
+A partial epoch keeps its original parameters. Each complete epoch records
+the sampled gradient, clipped update and resulting graph fingerprint.
+If an update leaves the graph's valid numerical domain, the runner tries
+smaller steps and retains the prior parameters if none works. Holdout
+runs only after the final graph is frozen, using paired seeds for the
+untuned and trained graphs. The service example saves 24 training episodes
+and eight holdout episodes. Its seeded holdout means are 0.3 and 0.8.
+Replay reconstructs every update from its original seed and trace. The
+report's `graph` field contains the latest graph declaration.
+
 ### Evaluate a target policy from recorded experience
 
 Sample episodes with the behavior graph, then evaluate a separate target
@@ -605,6 +633,27 @@ positive loss, in named parameter order, with the actor, trainer, and dataset
 fingerprints. Use `verify_gradient_report()` on the same training step to
 recompute and compare it. `ImitationCheckpoint` binds the demonstrations, actor,
 Adam moments, and completed step count in portable JSON.
+
+### Select a checkpoint on validation data
+
+`ValidatedImitationTrainer` evaluates a separate set of demonstrations before
+training, at `eval_every` updates, and at `max_steps` if it falls between checks.
+It updates the selection when validation loss improves by more than `min_delta`.
+Training stops after `patience` checks without such an improvement. Equal scores
+retain the earlier actor.
+
+```sh
+python examples/neural_imitation_validation.py --steps 7 --save selection.json
+python examples/neural_imitation_validation.py --resume selection.json --verify-resume
+```
+
+The checkpoint stores both the current training cursor and the selected actor
+with their optimizer states. Resume continues from the current cursor and
+recomputes the validation scores for the retained snapshots. `verify_checkpoint`
+also replays the full training history from the seed and compares the scores,
+weights, and optimizer moments. Use `evaluate_selected` to score a third set of
+demonstrations. Its encoded inputs must be disjoint from both training and
+validation. The example reports this score after training stops.
 
 ### Batch concurrent neural requests
 

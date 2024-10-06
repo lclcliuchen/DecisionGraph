@@ -338,3 +338,66 @@ def test_cli_partial_then_resume_and_check_existing_file_protection(tmp_path, ca
     assert main(("policy-batch", str(MANIFEST), str(state), str(state))) == 1
     assert "overwrite input" in capsys.readouterr().err
     assert state.read_bytes() == before
+
+
+@pytest.mark.parametrize("limits", [(0, 1, 4), (2, 1, 4), (1, 6, 7)])
+def test_batch_prefix_property_across_worker_windows(raw_manifest, tmp_path, limits):
+    manifest = PolicyBatchManifest.from_dict(raw_manifest)
+    path = tmp_path / "progress.sqlite"
+    original = run_policy_batch(manifest, tmp_path / "oracle.sqlite")
+    count = 0
+    for index, limit in enumerate(limits):
+        partial = run_policy_batch(
+            manifest,
+            path,
+            workers=index + 1,
+            max_in_flight=index + 2,
+            max_new_jobs=limit,
+        )
+        count += limit
+        assert partial.observations == original.observations[:count]
+        assert verify_policy_batch(manifest, partial.to_dict()) == partial
+    assert encode(run_policy_batch(manifest, path).to_dict()) == encode(
+        original.to_dict()
+    )
+
+
+@pytest.mark.parametrize(
+    "malformation", ["empty", "duplicate", "version", "non_numeric", "wrong_action"]
+)
+def test_batch_manifest_rejects_nonreplayable_shapes(raw_manifest, malformation):
+    if malformation == "empty":
+        raw_manifest["holdout"] = []
+        message = "must contain"
+    elif malformation == "duplicate":
+        raw_manifest["policies"].append(deepcopy(raw_manifest["policies"][0]))
+        message = "IDs must be unique"
+    elif malformation == "version":
+        raw_manifest["schema"] = "unrecognized"
+        message = "manifest schema"
+    elif malformation == "non_numeric":
+        graph = raw_manifest["policies"][0]["graph"]
+        graph["nodes"].append({"id": "flag", "op": "literal", "value": True})
+        graph["outputs"]["defer"] = "flag"
+        message = "requires numeric logit"
+    else:
+        graph = raw_manifest["policies"][0]["graph"]
+        graph["outputs"]["invalid"] = graph["outputs"].pop("allocate")
+        message = "outputs must match"
+    with pytest.raises(FormatError, match=message):
+        PolicyBatchManifest.from_dict(raw_manifest)
+
+
+def test_batch_checkpoint_rejects_oversized_trace_before_decode(
+    raw_manifest, tmp_path, monkeypatch
+):
+    from ldp import policy_batch_checkpoint
+
+    manifest = PolicyBatchManifest.from_dict(raw_manifest)
+    path = tmp_path / "trace-limit.sqlite"
+    run_policy_batch(manifest, path, max_new_jobs=1)
+    before = path.read_bytes()
+    monkeypatch.setattr(policy_batch_checkpoint, "_MAX_RECORD_BYTES", 1)
+    with pytest.raises(FormatError, match="exceeds its trace limits"):
+        run_policy_batch(manifest, path)
+    assert path.read_bytes() == before
