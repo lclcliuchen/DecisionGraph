@@ -36,10 +36,27 @@ def encode_states(
     return rows
 
 
-def action_probabilities(logits: torch.Tensor) -> torch.Tensor:
+def _masked_action_logits(
+    logits: torch.Tensor, available: torch.Tensor | None = None
+) -> torch.Tensor:
     if not torch.isfinite(logits).all().item():
         raise EvaluationError("actor logits are not finite")
-    return logits.softmax(dim=-1)
+    if available is None:
+        return logits
+    if (
+        available.shape != logits.shape
+        or available.dtype != torch.bool
+        or available.device != logits.device
+        or not available.any(dim=-1).all().item()
+    ):
+        raise FormatError(
+            "action mask must match the logits and allow an action per state"
+        )
+    return logits.masked_fill(~available, -math.inf)
+
+
+def action_probabilities(logits: torch.Tensor) -> torch.Tensor:
+    return _masked_action_logits(logits).softmax(dim=-1)
 
 
 class NeuralActor(nn.Module):

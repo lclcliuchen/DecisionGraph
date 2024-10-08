@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from urllib.parse import urlsplit
 
-from ldp.formats import decode, fields
+from ldp.formats import decode, document_hash, fields
 from ldp.values import FormatError, number
 
 from .episode import MAX_MODEL_TURNS
@@ -56,6 +56,42 @@ class _Step:
         except ValueError as error:
             raise FormatError("unknown fixture model error") from error
 
+    def to_dict(self) -> dict[str, object]:
+        if self.reply is not None:
+            result: dict[str, object] = {"reply": self.reply.to_dict()}
+        else:
+            result = {"error": self.error}
+        if self.fingerprint is not None:
+            result["request_sha256"] = self.fingerprint
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ToolFixture:
+    """Immutable recorded replies with independent repeatable cursors."""
+
+    _steps: tuple[_Step, ...]
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ToolFixture:
+        value = fields(raw, "model fixture", required={"schema", "steps"})
+        if value["schema"] != _FIXTURE_SCHEMA:
+            raise FormatError(f"model fixture schema must be {_FIXTURE_SCHEMA!r}")
+        steps = value["steps"]
+        if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_MODEL_TURNS:
+            raise FormatError(f"fixture steps must have 1 to {MAX_MODEL_TURNS} entries")
+        return cls(tuple(_Step.from_dict(step) for step in steps))
+
+    def transport(self) -> FixtureTransport:
+        return FixtureTransport(self._steps)
+
+    @property
+    def fingerprint(self) -> str:
+        return document_hash({
+            "schema": _FIXTURE_SCHEMA,
+            "steps": [item.to_dict() for item in self._steps],
+        })
+
 
 class FixtureTransport:
     """Read recorded model replies in order, optionally pinned to request hashes."""
@@ -65,13 +101,7 @@ class FixtureTransport:
 
     @classmethod
     def from_dict(cls, raw: object) -> FixtureTransport:
-        value = fields(raw, "model fixture", required={"schema", "steps"})
-        if value["schema"] != _FIXTURE_SCHEMA:
-            raise FormatError(f"model fixture schema must be {_FIXTURE_SCHEMA!r}")
-        steps = value["steps"]
-        if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_MODEL_TURNS:
-            raise FormatError(f"fixture steps must have 1 to {MAX_MODEL_TURNS} entries")
-        return cls(tuple(_Step.from_dict(step) for step in steps))
+        return ToolFixture.from_dict(raw).transport()
 
     def complete(self, request: ModelRequest) -> object:
         item = next(self._steps, None)

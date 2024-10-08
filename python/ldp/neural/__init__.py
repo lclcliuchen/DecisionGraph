@@ -23,6 +23,13 @@ from .imitation_selection_records import (
     ImitationSelectionSettings,
 )
 from .losses import masked_weighted_mse
+from .on_policy import (
+    NeuralOnPolicyReport,
+    run_neural_on_policy_training,
+    verify_neural_on_policy_training,
+)
+from .on_policy_math import on_policy_objective
+from .on_policy_plan import NeuralOnPolicyManifest, NeuralRolloutDomain
 from .replay_buffer import ReplayBuffer
 from .replay_training import ReplayCheckpoint, ReplayTrainer
 from .specification import ActorSpec, Feature, TrainerSpec
@@ -51,6 +58,9 @@ __all__ = [
     "NeuralActor",
     "NeuralCheckpoint",
     "NeuralEvaluation",
+    "NeuralOnPolicyManifest",
+    "NeuralOnPolicyReport",
+    "NeuralRolloutDomain",
     "PolicyTrainer",
     "ReplayBuffer",
     "ReplayCheckpoint",
@@ -59,4 +69,7 @@ __all__ = [
     "ValidatedImitationTrainer",
     "evaluate_actor",
     "masked_weighted_mse",
+    "on_policy_objective",
+    "run_neural_on_policy_training",
+    "verify_neural_on_policy_training",
 ]

@@ -1,0 +1,105 @@
+{
+  "schema": "ldp.neural-on-policy.v2",
+  "trainer": {
+    "schema": "ldp.neural-trainer.v2",
+    "actor": {
+      "schema": "ldp.neural-actor.v2",
+      "features": [{"name": "load", "type": "number", "scale": 2}],
+      "actions": ["allocate", "defer", "hold"],
+      "hidden": [8, 8]
+    },
+    "seed": 21,
+    "learning_rate": 0.025,
+    "batch_size": 1,
+    "gradient_clip": 1
+  },
+  "epochs": 16,
+  "repetitions": 12,
+  "max_total_steps": 432,
+  "training": [
+    {
+      "id": "service",
+      "domain": {
+        "environment": {
+          "schema": "ldp.policy-environment.v2",
+          "initial": "request",
+          "horizon": 2,
+          "discount": 0.8,
+          "states": {
+            "request": {
+              "inputs": {"load": 1},
+              "actions": {
+                "allocate": {"outcomes": [
+                  {"weight": 9, "reward": -0.3, "next": "served"},
+                  {"weight": 1, "reward": -2, "next": "waiting"}
+                ]},
+                "defer": {"reward": 0, "next": "waiting"},
+                "hold": {"reward": -3, "next": "waiting"}
+              }
+            },
+            "served": {
+              "inputs": {"load": -1},
+              "actions": {
+                "allocate": {"reward": -2, "next": null},
+                "defer": {"reward": 3, "next": null},
+                "hold": {"reward": 1, "next": null}
+              }
+            },
+            "waiting": {
+              "inputs": {"load": 2},
+              "actions": {
+                "allocate": {"reward": 0.4, "next": null},
+                "defer": {"reward": -1.5, "next": null},
+                "hold": {"reward": -1, "next": null}
+              }
+            }
+          }
+        },
+        "available_actions": {"request": ["allocate", "defer"], "served": ["defer", "hold"], "waiting": ["allocate"]}
+      }
+    }
+  ],
+  "holdout": [
+    {
+      "id": "shifted-service",
+      "domain": {
+        "environment": {
+          "schema": "ldp.policy-environment.v2",
+          "initial": "intake",
+          "horizon": 2,
+          "discount": 0.7,
+          "states": {
+            "intake": {
+              "inputs": {"load": 0.6},
+              "actions": {
+                "allocate": {"outcomes": [
+                  {"weight": 3, "reward": -0.4, "next": "relieved"},
+                  {"weight": 1, "reward": -1.4, "next": "congested"}
+                ]},
+                "defer": {"reward": 0.1, "next": "congested"},
+                "hold": {"reward": -3, "next": "congested"}
+              }
+            },
+            "relieved": {
+              "inputs": {"load": -1.4},
+              "actions": {
+                "allocate": {"reward": -1, "next": null},
+                "defer": {"reward": 2.8, "next": null},
+                "hold": {"reward": 0.9, "next": null}
+              }
+            },
+            "congested": {
+              "inputs": {"load": 2.4},
+              "actions": {
+                "allocate": {"reward": 0.3, "next": null},
+                "defer": {"reward": -0.6, "next": null},
+                "hold": {"reward": -1.2, "next": null}
+              }
+            }
+          }
+        },
+        "available_actions": {"intake": ["allocate", "defer"], "relieved": ["defer", "hold"], "congested": ["allocate"]}
+      }
+    }
+  ]
+}

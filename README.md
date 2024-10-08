@@ -503,6 +503,31 @@ configuration fixed. [PyTorch reproducibility notes](https://docs.pytorch.org/do
 scalar policies. The trace's `graph_sha256` identifies the actor architecture
 and weights. Resume state and optimizer settings are kept in the checkpoint.
 
+### Train from the actor's own rollouts
+
+`neural-policy-train` samples from a frozen actor for each training minibatch.
+The manifest declares the trainer, training and holdout environments, epochs,
+repetitions, and a rollout step cap. Per-state `available_actions` may restrict
+the actor's choices. Empty action masks are invalid.
+
+```sh
+ldp neural-policy-train examples/service.neural-on-policy.json policy.sqlite3 run.json --max-new-jobs 7
+ldp neural-policy-train examples/service.neural-on-policy.json policy.sqlite3 run.json --actor actor.json
+ldp replay-neural-policy-train examples/service.neural-on-policy.json run.json
+```
+
+The sampled update weights each chosen action's log probability by its reward
+to go, discounted from the start of the episode and averaged across episodes.
+Adam and gradient clipping use the neural trainer configuration. This objective
+requires an entropy weight of zero. The SQLite checkpoint commits one verified
+episode at a time, so a restart can resume within a minibatch. The report records
+the completed updates and can be rebuilt from the traced seeds.
+
+After training, the initial and final actors use the same holdout seeds. The
+report includes sampled returns and separate exact finite-environment returns.
+The optional actor export uses the ordinary neural checkpoint format. Apply
+the manifest's action masks when replaying its masked policies.
+
 ### Train from recorded experience
 
 Create a behavior checkpoint and log its sampled decisions on the two-step
@@ -1024,6 +1049,26 @@ Import `ToolEpisode`, `FixtureTransport`, `run_tool_episode`, and
 `from_dict`, pass them to `run_tool_episode`, then pass the episode and trace
 to `verify_tool_episode`. A caller can inspect the immutable wire requests in
 a custom model transport without changing the episode's local tool allowlist.
+
+For a recorded episode that needs a durable pause point, use `ToolFixture`
+and `iter_tool_fixture` from `ldp.tooling`. A checkpoint records the complete
+prefix after each attempt, including errors that can be retried. Save its
+`to_dict()` value as JSON and load it with `ToolFixtureProgress.from_dict`.
+Resuming verifies the fixture, episode, optional memory selection, and every
+saved attempt before advancing. This repeats earlier pure tool operations
+locally to verify their results. A checkpoint with no stop reason can resume.
+A completed checkpoint provides the existing `ToolTranscript` format.
+
+```python
+from ldp.tooling import ToolFixture, ToolFixtureProgress, iter_tool_fixture
+
+tape = ToolFixture.from_dict(fixture_document)
+first = next(iter_tool_fixture(episode, tape, max_new_attempts=1))
+restored = ToolFixtureProgress.from_dict(first.to_dict())
+for checkpoint in iter_tool_fixture(episode, tape, resume=restored):
+    if checkpoint.complete:
+        transcript = checkpoint.transcript()
+```
 
 Use `MemoryStore(path).learn(episode, trace, MemoryFeedback.from_dict(label))`
 to record labelled evidence. Pass `memory=store.select(next_episode)` to

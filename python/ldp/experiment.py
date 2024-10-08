@@ -28,6 +28,12 @@ def _same(left: Value, right: Value) -> bool:
     return kind_of(left) == kind_of(right) and left == right
 
 
+def _same_replay_value(left: Value, right: Value) -> bool:
+    if isinstance(left, float) and isinstance(right, float):
+        return left.hex() == right.hex()
+    return _same(left, right)
+
+
 def verify_trace(graph: DecisionGraph, trace: Trace) -> None:
     if trace.graph_fingerprint != graph.fingerprint:
         raise ReplayMismatch(
@@ -38,12 +44,14 @@ def verify_trace(graph: DecisionGraph, trace: Trace) -> None:
     if recorded.outputs.keys() != current.outputs.keys():
         raise ReplayMismatch(f"case {trace.case.id!r} has different output names")
     for name, value in current.outputs.items():
-        if not _same(recorded.outputs[name], value):
+        if not _same_replay_value(recorded.outputs[name], value):
             raise ReplayMismatch(f"case {trace.case.id!r} output {name!r} differs")
     if len(recorded.steps) != len(current.steps):
         raise ReplayMismatch(f"case {trace.case.id!r} has a different number of steps")
     for saved, computed in zip(recorded.steps, current.steps, strict=True):
-        if saved.node != computed.node or not _same(saved.value, computed.value):
+        if saved.node != computed.node or not _same_replay_value(
+            saved.value, computed.value
+        ):
             raise ReplayMismatch(
                 f"case {trace.case.id!r} step {computed.node!r} differs"
             )

@@ -13,7 +13,7 @@ from typing import Protocol, TypeVar
 from .decision import DecisionGraph
 from .experiment import ReplayMismatch
 from .formats import document_hash, encode, fields
-from .policy import CategoricalPolicy, PolicyEnvironment
+from .policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
 from .policy_batch_checkpoint import MAX_BATCH_EPISODES, PolicyBatchCheckpoint
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode
 from .values import FormatError, Kind, identifier, integer
@@ -463,7 +463,9 @@ class _Campaign:
         )
 
 
-def _verify_job(policy: CategoricalPolicy, job: _Job, trace: PolicyEpisode) -> None:
+def _verify_job(
+    policy: CategoricalPolicy | PolicyDistribution, job: _Job, trace: PolicyEpisode
+) -> None:
     if trace.id != job.episode_id or trace.seed != job.seed:
         raise ReplayMismatch(
             f"policy batch episode {job.ordinal} differs from its assigned ID or seed"
@@ -480,7 +482,7 @@ class _RolloutCampaign(Protocol):
     def restore(self, traces: tuple[PolicyEpisode, ...]) -> None: ...
     def pending(self) -> tuple[_Job, ...]: ...
     def accept(self, job: _Job, trace: PolicyEpisode) -> None: ...
-    def policy(self, job: _Job) -> CategoricalPolicy: ...
+    def policy(self, job: _Job) -> CategoricalPolicy | PolicyDistribution: ...
 
 
 def _commit(
@@ -488,7 +490,11 @@ def _commit(
     campaign: _RolloutCampaign,
     job: _Job,
     trace: PolicyEpisode,
+    *,
+    verify_live: bool,
 ) -> None:
+    if verify_live:
+        _verify_job(campaign.policy(job), job, trace)
     checkpoint.append(job.ordinal, trace)
     campaign.accept(job, trace)
 
@@ -499,12 +505,18 @@ def _dispatch(
     jobs: tuple[_Job, ...],
     executor: ThreadPoolExecutor | None,
     window: int,
+    *,
+    verify_live: bool,
 ) -> None:
     if executor is None:
         for job in jobs:
             policy = campaign.policy(job)
             _commit(
-                checkpoint, campaign, job, policy.sample(job.episode_id, seed=job.seed)
+                checkpoint,
+                campaign,
+                job,
+                policy.sample(job.episode_id, seed=job.seed),
+                verify_live=verify_live,
             )
         return
 
@@ -515,7 +527,7 @@ def _dispatch(
             for job in chunk
         ]
         for job, future in zip(chunk, futures, strict=True):
-            _commit(checkpoint, campaign, job, future.result())
+            _commit(checkpoint, campaign, job, future.result(), verify_live=verify_live)
 
 
 def run_policy_batch(
@@ -545,6 +557,7 @@ def _collect(
     workers: int,
     max_in_flight: int | None,
     max_new_jobs: int,
+    verify_live: bool = False,
 ) -> None:
     workers = integer(workers, "policy batch workers", 1, _MAX_WORKERS)
     window = (
@@ -560,7 +573,9 @@ def _collect(
     try:
         while remaining and (pending := campaign.pending()):
             selected = pending[:remaining]
-            _dispatch(store, campaign, selected, executor, window)
+            _dispatch(
+                store, campaign, selected, executor, window, verify_live=verify_live
+            )
             remaining -= len(selected)
     finally:
         if executor is not None:

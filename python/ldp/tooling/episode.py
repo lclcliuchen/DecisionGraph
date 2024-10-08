@@ -347,6 +347,80 @@ def _request_fields(
     return fields_for_request
 
 
+class _ToolEpisodeRunner:
+    """Drive the same single-attempt transitions for regular and staged runs."""
+
+    def __init__(self, episode: ToolEpisode, memory: MemorySelection | None):
+        self.episode = episode
+        self.memory = memory
+        self.conversation = _conversation(episode, memory)
+        self.registry = {tool.name: tool for tool in episode.tools}
+        self.fields = _request_fields(episode, self.conversation)
+        self.attempts: list[ModelAttempt] = []
+        self.call_ids: set[str] = set()
+        self.model_errors = 0
+        self.calls_used = 0
+        self.tool_errors = 0
+        self.stop: StopReason | None = None
+
+    def request(self) -> ModelRequest | None:
+        if self.stop is not None:
+            return None
+        request = ModelRequest(encode(self.fields).encode("ascii"))
+        if len(request.payload) > MAX_REQUEST_BYTES:
+            self.stop = StopReason.REQUEST_LIMIT
+            return None
+        return request
+
+    def _tool_results(self, reply: AssistantReply) -> tuple[ToolResult, ...]:
+        limits = self.episode.limits
+        if len(reply.calls) > limits.tool_calls - self.calls_used:
+            self.stop = StopReason.TOOL_CALLS
+            return ()
+        results, errors = _execute_calls(
+            reply, self.registry, limits.tool_errors - self.tool_errors
+        )
+        self.calls_used += len(results)
+        self.tool_errors += errors
+        self.call_ids.update(call.id for call in reply.calls[: len(results)])
+        if errors and self.tool_errors >= limits.tool_errors:
+            self.stop = StopReason.TOOL_ERRORS
+        else:
+            self.conversation.append(reply.message())
+            self.conversation.extend(result.message() for result in results)
+        return results
+
+    def advance(self, transport: ModelTransport) -> ModelAttempt | None:
+        request = self.request()
+        if request is None:
+            return None
+        reply, error = _reply(transport, request, self.call_ids)
+        results: tuple[ToolResult, ...] = ()
+        if reply is None:
+            self.model_errors += 1
+            if self.model_errors > self.episode.limits.model_retries:
+                self.stop = StopReason.MODEL_ERRORS
+        elif reply.finish_reason is FinishReason.CALLS:
+            results = self._tool_results(reply)
+        else:
+            self.stop = _terminal(reply)
+        attempt = ModelAttempt(request.fingerprint, reply, error, results)
+        self.attempts.append(attempt)
+        if self.stop is None and len(self.attempts) == self.episode.limits.model_turns:
+            self.stop = StopReason.MODEL_TURNS
+        return attempt
+
+    def transcript(self) -> ToolTranscript:
+        assert self.stop is not None
+        return ToolTranscript(
+            self.episode.id,
+            self.episode.fingerprint,
+            self.stop,
+            tuple(self.attempts),
+            self.memory,
+        )
+
+
 def run_tool_episode(
     episode: ToolEpisode,
     transport: ModelTransport,
@@ -354,51 +428,10 @@ def run_tool_episode(
     memory: MemorySelection | None = None,
 ) -> ToolTranscript:
     """Run one episode with explicit limits on attempts, calls and failures."""
-    conversation = _conversation(episode, memory)
-    registry = {tool.name: tool for tool in episode.tools}
-    fields_for_request = _request_fields(episode, conversation)
-    attempts: list[ModelAttempt] = []
-    call_ids: set[str] = set()
-    model_errors = calls_used = tool_errors = 0
-    stop = StopReason.MODEL_TURNS
-    for _ in range(episode.limits.model_turns):
-        request = ModelRequest(encode(fields_for_request).encode("ascii"))
-        if len(request.payload) > MAX_REQUEST_BYTES:
-            stop = StopReason.REQUEST_LIMIT
-            break
-        reply, error = _reply(transport, request, call_ids)
-        if reply is None:
-            attempts.append(ModelAttempt(request.fingerprint, None, error))
-            model_errors += 1
-            if model_errors > episode.limits.model_retries:
-                stop = StopReason.MODEL_ERRORS
-                break
-            continue
-
-        if reply.finish_reason is not FinishReason.CALLS:
-            attempts.append(ModelAttempt(request.fingerprint, reply, None))
-            stop = _terminal(reply)
-            break
-        if len(reply.calls) > episode.limits.tool_calls - calls_used:
-            attempts.append(ModelAttempt(request.fingerprint, reply, None))
-            stop = StopReason.TOOL_CALLS
-            break
-
-        results, errors = _execute_calls(
-            reply, registry, episode.limits.tool_errors - tool_errors
-        )
-        calls_used += len(results)
-        tool_errors += errors
-        call_ids.update(call.id for call in reply.calls[: len(results)])
-        attempts.append(ModelAttempt(request.fingerprint, reply, None, results))
-        if errors and tool_errors >= episode.limits.tool_errors:
-            stop = StopReason.TOOL_ERRORS
-            break
-        conversation.append(reply.message())
-        conversation.extend(result.message() for result in results)
-    return ToolTranscript(
-        episode.id, episode.fingerprint, stop, tuple(attempts), memory
-    )
+    runner = _ToolEpisodeRunner(episode, memory)
+    while runner.advance(transport) is not None:
+        pass
+    return runner.transcript()
 
 
 class _RecordedTransport:

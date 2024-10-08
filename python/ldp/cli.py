@@ -95,6 +95,7 @@ def _parser() -> argparse.ArgumentParser:
     _policy_parsers(commands.add_parser)
     _policy_batch_parsers(commands.add_parser)
     _neural_parsers(commands.add_parser)
+    _neural_policy_training_parsers(commands.add_parser)
     _replay_buffer_parsers(commands.add_parser)
     _tool_parsers(commands.add_parser)
     _evaluation_parsers(commands.add_parser)
@@ -309,6 +310,30 @@ def _neural_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     neural_evaluate.set_defaults(handler=_neural)
     neural_sample.set_defaults(handler=_neural)
     replay_neural.set_defaults(handler=_neural)
+
+
+def _neural_policy_training_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    train = add_parser(
+        "neural-policy-train",
+        help="train a neural actor on verified on-policy rollouts",
+    )
+    replay = add_parser(
+        "replay-neural-policy-train", help="verify and replay neural on-policy training"
+    )
+    for command in (train, replay):
+        command.add_argument("manifest", type=Path)
+        if command is train:
+            command.add_argument("checkpoint", type=Path)
+            command.add_argument(
+                "--actor", type=Path, help="save a portable neural actor checkpoint"
+            )
+            command.add_argument("--workers", type=int, default=1)
+            command.add_argument("--max-in-flight", type=int)
+            command.add_argument("--max-new-jobs", type=int, default=MAX_BATCH_EPISODES)
+        command.add_argument("report", type=Path)
+        command.set_defaults(handler=_neural_policy_training)
 
 
 def _replay_buffer_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -831,6 +856,45 @@ def _neural(command: argparse.Namespace) -> dict[str, object]:
     return _policy_records(
         command, actor.bind(environment), (command.checkpoint, command.environment)
     )
+
+
+def _neural_policy_training(command: argparse.Namespace) -> dict[str, object]:
+    try:
+        from .neural import (
+            NeuralOnPolicyManifest,
+            run_neural_on_policy_training,
+            verify_neural_on_policy_training,
+        )
+    except ModuleNotFoundError as error:
+        if error.name != "torch":
+            raise
+        raise FormatError(
+            "neural policies require PyTorch. Install ldp[neural]."
+        ) from error
+
+    manifest = NeuralOnPolicyManifest.from_dict(
+        _read_bounded_json(command.manifest, label="neural on-policy manifest")
+    )
+    if command.command == "replay-neural-policy-train":
+        raw = _read_bounded_json(command.report, label="neural on-policy report")
+        return verify_neural_on_policy_training(manifest, raw).summary()
+    _protect_inputs(command.checkpoint, command.manifest)
+    _protect_inputs(command.report, command.manifest, command.checkpoint)
+    if command.actor is not None:
+        _protect_inputs(
+            command.actor, command.manifest, command.checkpoint, command.report
+        )
+    report = run_neural_on_policy_training(
+        manifest,
+        command.checkpoint,
+        workers=command.workers,
+        max_in_flight=command.max_in_flight,
+        max_new_jobs=command.max_new_jobs,
+    )
+    write_document(command.report, report.to_dict())
+    if command.actor is not None:
+        report.actor_checkpoint.save(command.actor)
+    return report.summary()
 
 
 def _environments(paths: Sequence[Path]) -> list[PolicyEnvironment]:

@@ -11,7 +11,7 @@ from ldp.decision import EvaluationError
 from ldp.policy import PolicyEnvironment
 from ldp.values import FormatError, number
 
-from .actor import NeuralActor, action_probabilities, encode_states
+from .actor import NeuralActor, _masked_action_logits, encode_states
 from .specification import MAX_ENVIRONMENTS, ActorSpec
 
 _MAX_TRANSITION_STEPS = 2_000_000
@@ -111,7 +111,11 @@ class EnvironmentBatch:
         )
 
     def returns_from_logits(
-        self, logits: torch.Tensor, *, entropy_weight: float = 0
+        self,
+        logits: torch.Tensor,
+        *,
+        entropy_weight: float = 0,
+        available: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute each initial state's model-based return, with an optional entropy bonus."""
         state_count = self.features.shape[0]
@@ -124,14 +128,15 @@ class EnvironmentBatch:
         entropy_weight = number(entropy_weight, "entropy weight")
         if entropy_weight < 0:
             raise FormatError("entropy weight must be nonnegative")
-        policies = action_probabilities(logits)
+        masked = _masked_action_logits(logits, available)
+        policies = masked.softmax(dim=-1)
         weight = self._weights * policies.flatten().index_select(
             0, self._action_indices
         )
         base = torch.zeros(state_count + 1, dtype=torch.float64, device="cpu")
         rewards = base.index_add(0, self._sources, weight * self._rewards)
         if entropy_weight:
-            log_probabilities = logits.log_softmax(dim=-1)
+            log_probabilities = masked.log_softmax(dim=-1)
             log_probabilities = torch.where(
                 log_probabilities.isfinite(), log_probabilities, 0.0
             )
