@@ -69,6 +69,11 @@ from .tooling.evaluation import (
     verify_tool_evaluation,
     verify_tool_prompt_search,
 )
+from .tooling.evaluation_checkpoint import (
+    ToolEvaluationCheckpoint,
+    advance_tool_evaluation,
+    verify_tool_evaluation_checkpoint,
+)
 from .tooling.prompt_repair import (
     PromptRepairSettings,
     propose_tool_prompts,
@@ -500,6 +505,25 @@ def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
         parser.add_argument(
             "--fixtures", type=Path, help="also verify the original reply cache"
         )
+
+    stage = add_parser(
+        "tool-evaluate-stage", help="advance a verified offline evaluation checkpoint"
+    )
+    stage_replay = add_parser(
+        "replay-tool-evaluation-stage", help="verify a saved evaluation prefix"
+    )
+    for parser in (stage, stage_replay):
+        parser.add_argument("suite", type=Path)
+        parser.add_argument("fixtures", type=Path)
+        parser.add_argument("checkpoint", type=Path)
+        parser.set_defaults(handler=_tool_evaluation_stage)
+    stage.add_argument("--resume", action="store_true", help="advance the saved prefix")
+    stage.add_argument("--max-new-cases", type=int, default=1)
+    stage.add_argument("--workers", type=int, default=1)
+    stage.add_argument("--max-in-flight", type=int)
+    stage_replay.add_argument(
+        "--report", type=Path, help="export a completed evaluation"
+    )
 
     propose = add_parser(
         "prompt-propose", help="derive prompt repairs from verified failed examples"
@@ -1164,6 +1188,38 @@ def _tool_evaluation(command: argparse.Namespace) -> dict[str, object]:
         _read_tool_json(command.report),
         fixtures=original,
     ).summary()
+
+
+def _tool_evaluation_stage(command: argparse.Namespace) -> dict[str, object]:
+    suite = ToolSuite.from_dict(_read_tool_json(command.suite))
+    fixtures = ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
+    if command.command == "tool-evaluate-stage":
+        _protect_inputs(command.checkpoint, command.suite, command.fixtures)
+        previous = (
+            ToolEvaluationCheckpoint.from_dict(_read_tool_json(command.checkpoint))
+            if command.resume
+            else None
+        )
+        checkpoint = advance_tool_evaluation(
+            suite,
+            fixtures,
+            resume=previous,
+            max_new_cases=command.max_new_cases,
+            workers=command.workers,
+            max_in_flight=command.max_in_flight,
+        )
+        write_document(command.checkpoint, checkpoint.to_dict())
+    else:
+        checkpoint = ToolEvaluationCheckpoint.from_dict(
+            _read_tool_json(command.checkpoint)
+        )
+        verify_tool_evaluation_checkpoint(suite, fixtures, checkpoint)
+        if command.report is not None:
+            _protect_inputs(
+                command.report, command.suite, command.fixtures, command.checkpoint
+            )
+            write_traces(command.report, (checkpoint.report(),))
+    return checkpoint.summary()
 
 
 def _tool_prompt_search(command: argparse.Namespace) -> dict[str, object]:

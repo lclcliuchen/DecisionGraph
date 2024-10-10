@@ -939,6 +939,24 @@ A tape can be empty for an episode whose initial request exceeds its size limit.
 Replay reconstructs requests and reruns local tools. Adding `--fixtures` also
 compares recorded model replies with the bound cache.
 
+Save a suite in stages when the full evaluation will span several runs. Each
+stage replays the saved case prefix against the original reply cache before
+running up to `--max-new-cases` further cases. The default is one new case.
+Changing the suite, reply cache, saved transcript, or score causes replay to
+fail. A successful stage atomically replaces the checkpoint.
+
+```sh
+ldp tool-evaluate-stage examples/catalog.training.tool-suite.json \
+  examples/catalog.tool-reply-cache.json evaluation.checkpoint.json
+ldp tool-evaluate-stage examples/catalog.training.tool-suite.json \
+  examples/catalog.tool-reply-cache.json evaluation.checkpoint.json --resume
+ldp replay-tool-evaluation-stage examples/catalog.training.tool-suite.json \
+  examples/catalog.tool-reply-cache.json evaluation.checkpoint.json --report baseline.report.json
+```
+
+Replay works on a partial checkpoint. Exporting a report requires all cases
+and produces the same report as `tool-evaluate`.
+
 Search settings list up to eight candidate instructions. Each replaces the
 leading instruction or adds a system instruction within the episode's message
 limit. Training and held-out suites must have distinct episode IDs and normalized

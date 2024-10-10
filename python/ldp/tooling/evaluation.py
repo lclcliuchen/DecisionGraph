@@ -258,12 +258,16 @@ class _EvaluationRun:
             executor.shutdown(wait=True, cancel_futures=True)
         return tuple(records)
 
+    def records(
+        self, jobs: Iterator[tuple[ToolCase, PromptVariant]]
+    ) -> Iterator[EvaluatedCase]:
+        return self._serial(jobs) if self.workers == 1 else iter(self._concurrent(jobs))
+
     def evaluate(
         self, suite: ToolSuite, prompts: tuple[PromptVariant, ...]
     ) -> tuple[ToolEvaluation, ...]:
-        jobs = ((case, prompt) for prompt in prompts for case in suite.cases)
-        records = (
-            self._serial(jobs) if self.workers == 1 else iter(self._concurrent(jobs))
+        records = self.records(
+            (case, prompt) for prompt in prompts for case in suite.cases
         )
         suite_fingerprint = suite.fingerprint
         return tuple(
