@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncGenerator, Iterator
 from dataclasses import dataclass
 
 from ldp.experiment import ReplayMismatch
 from ldp.formats import encode, fields
 from ldp.values import FormatError, integer
 
+from .async_episode import AsyncToolExecutor, _advance_tool_episode_async, _parallelism
 from .episode import (
     MAX_MODEL_TURNS,
     ModelAttempt,
@@ -19,7 +20,7 @@ from .episode import (
 )
 from .memory import MemorySelection
 from .protocol import ModelErrorCode, bounded_text, digest
-from .transport import FixtureTransport, ToolFixture
+from .transport import AsyncFixtureTransport, FixtureTransport, ToolFixture
 
 _PROGRESS_SCHEMA = "ldp.tool-fixture-progress.v2"
 _BINDING_ERRORS = {ModelErrorCode.FIXTURE_REQUEST, ModelErrorCode.FIXTURE_END}
@@ -121,11 +122,15 @@ def _advance(
     runner: _ToolEpisodeRunner, transport: FixtureTransport
 ) -> ModelAttempt | None:
     attempt = runner.advance(transport)
+    _check_attempt(runner, attempt)
+    return attempt
+
+
+def _check_attempt(runner: _ToolEpisodeRunner, attempt: ModelAttempt | None) -> None:
     if attempt is not None and attempt.error in _BINDING_ERRORS:
         raise ReplayMismatch(
             f"tool fixture does not bind attempt {len(runner.attempts)}: {attempt.error}"
         )
-    return attempt
 
 
 def _restore(
@@ -156,6 +161,23 @@ def _restore(
         raise ReplayMismatch("tool fixture progress stopping point differs")
 
 
+def _fixture_state(
+    episode: ToolEpisode,
+    fixture: ToolFixture,
+    memory: MemorySelection | None,
+    resume: ToolFixtureProgress | None,
+) -> tuple[_ToolEpisodeRunner, FixtureTransport, str]:
+    effective_memory = (
+        resume.memory if memory is None and resume is not None else memory
+    )
+    runner = _ToolEpisodeRunner(episode, effective_memory)
+    transport = fixture.transport()
+    identity = fixture.fingerprint
+    if resume is not None:
+        _restore(runner, transport, identity, resume)
+    return runner, transport, identity
+
+
 def iter_tool_fixture(
     episode: ToolEpisode,
     fixture: ToolFixture,
@@ -166,14 +188,7 @@ def iter_tool_fixture(
 ) -> Iterator[ToolFixtureProgress]:
     """Yield immutable checkpoints after each attempt; resume by proving the prefix."""
     limit = integer(max_new_attempts, "new fixture attempts", 0, MAX_MODEL_TURNS)
-    effective_memory = (
-        resume.memory if memory is None and resume is not None else memory
-    )
-    runner = _ToolEpisodeRunner(episode, effective_memory)
-    transport = fixture.transport()
-    identity = fixture.fingerprint
-    if resume is not None:
-        _restore(runner, transport, identity, resume)
+    runner, transport, identity = _fixture_state(episode, fixture, memory, resume)
     if limit == 0 or runner.stop is not None:
         yield _snapshot(runner, identity)
         return
@@ -189,3 +204,31 @@ def verify_tool_fixture_progress(
 ) -> None:
     """Verify a serialized prefix without consuming its next model reply."""
     next(iter_tool_fixture(episode, fixture, resume=progress, max_new_attempts=0))
+
+
+async def iter_tool_fixture_async(
+    episode: ToolEpisode,
+    fixture: ToolFixture,
+    *,
+    memory: MemorySelection | None = None,
+    resume: ToolFixtureProgress | None = None,
+    max_new_attempts: int = MAX_MODEL_TURNS,
+    executor: AsyncToolExecutor | None = None,
+    tool_parallelism: int = 1,
+) -> AsyncGenerator[ToolFixtureProgress, None]:
+    """Yield the same durable fixture checkpoints while awaiting new tool calls."""
+    limit = integer(max_new_attempts, "new fixture attempts", 0, MAX_MODEL_TURNS)
+    parallelism = _parallelism(executor, tool_parallelism)
+    runner, transport, identity = _fixture_state(episode, fixture, memory, resume)
+    if limit == 0 or runner.stop is not None:
+        yield _snapshot(runner, identity)
+        return
+    async_transport = AsyncFixtureTransport(transport)
+    for _ in range(limit):
+        attempt = await _advance_tool_episode_async(
+            runner, async_transport, executor, parallelism
+        )
+        _check_attempt(runner, attempt)
+        yield _snapshot(runner, identity)
+        if runner.stop is not None:
+            break

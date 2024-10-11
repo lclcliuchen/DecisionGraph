@@ -85,6 +85,9 @@ class ToolFixture:
     def transport(self) -> FixtureTransport:
         return FixtureTransport(self._steps)
 
+    def async_transport(self) -> AsyncFixtureTransport:
+        return AsyncFixtureTransport(self.transport())
+
     @property
     def fingerprint(self) -> str:
         return document_hash({
@@ -113,6 +116,16 @@ class FixtureTransport:
             raise ModelError(item.error)
         assert item.reply is not None
         return item.reply.to_dict()
+
+
+class AsyncFixtureTransport:
+    """Expose a private recorded reply cursor through the async transport interface."""
+
+    def __init__(self, transport: FixtureTransport):
+        self._transport = transport
+
+    async def complete(self, request: ModelRequest) -> object:
+        return self._transport.complete(request)
 
 
 def _base_endpoint(base_url: str) -> tuple[bool, str, int | None, str]:

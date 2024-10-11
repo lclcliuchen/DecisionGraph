@@ -24,6 +24,7 @@ from .protocol import (
     ModelRequest,
     ModelTransport,
     PromptMessage,
+    ToolCall,
     bounded_text,
     digest,
     token,
@@ -310,18 +311,22 @@ def _conversation(
     return messages
 
 
+def _execute_call(call: ToolCall, registry: Mapping[str, ToolSpec]) -> ToolResult:
+    tool = registry.get(call.name)
+    return (
+        tool.execute(call)
+        if tool
+        else ToolResult(call.id, error=ToolError.UNKNOWN_TOOL)
+    )
+
+
 def _execute_calls(
     reply: AssistantReply, registry: Mapping[str, ToolSpec], remaining_errors: int
 ) -> tuple[tuple[ToolResult, ...], int]:
     results = []
     errors = 0
     for call in reply.calls:
-        tool = registry.get(call.name)
-        result = (
-            tool.execute(call)
-            if tool
-            else ToolResult(call.id, error=ToolError.UNKNOWN_TOOL)
-        )
+        result = _execute_call(call, registry)
         results.append(result)
         if result.error is not None:
             errors += 1
@@ -372,36 +377,40 @@ class _ToolEpisodeRunner:
             return None
         return request
 
-    def _tool_results(self, reply: AssistantReply) -> tuple[ToolResult, ...]:
+    def remaining_tool_errors(self, reply: AssistantReply) -> int:
         limits = self.episode.limits
         if len(reply.calls) > limits.tool_calls - self.calls_used:
+            return 0
+        return limits.tool_errors - self.tool_errors
+
+    def _record_tool_results(
+        self, reply: AssistantReply, results: tuple[ToolResult, ...]
+    ) -> None:
+        if not results:
             self.stop = StopReason.TOOL_CALLS
-            return ()
-        results, errors = _execute_calls(
-            reply, self.registry, limits.tool_errors - self.tool_errors
-        )
+            return
         self.calls_used += len(results)
-        self.tool_errors += errors
+        self.tool_errors += sum(result.error is not None for result in results)
         self.call_ids.update(call.id for call in reply.calls[: len(results)])
-        if errors and self.tool_errors >= limits.tool_errors:
+        if self.tool_errors >= self.episode.limits.tool_errors:
             self.stop = StopReason.TOOL_ERRORS
         else:
             self.conversation.append(reply.message())
             self.conversation.extend(result.message() for result in results)
-        return results
 
-    def advance(self, transport: ModelTransport) -> ModelAttempt | None:
-        request = self.request()
-        if request is None:
-            return None
-        reply, error = _reply(transport, request, self.call_ids)
-        results: tuple[ToolResult, ...] = ()
+    def record_attempt(
+        self,
+        request: ModelRequest,
+        reply: AssistantReply | None,
+        error: ModelErrorCode | None,
+        results: tuple[ToolResult, ...],
+    ) -> ModelAttempt:
         if reply is None:
             self.model_errors += 1
             if self.model_errors > self.episode.limits.model_retries:
                 self.stop = StopReason.MODEL_ERRORS
         elif reply.finish_reason is FinishReason.CALLS:
-            results = self._tool_results(reply)
+            self._record_tool_results(reply, results)
         else:
             self.stop = _terminal(reply)
         attempt = ModelAttempt(request.fingerprint, reply, error, results)
@@ -409,6 +418,20 @@ class _ToolEpisodeRunner:
         if self.stop is None and len(self.attempts) == self.episode.limits.model_turns:
             self.stop = StopReason.MODEL_TURNS
         return attempt
+
+    def advance(self, transport: ModelTransport) -> ModelAttempt | None:
+        request = self.request()
+        if request is None:
+            return None
+        reply, error = _reply(transport, request, self.call_ids)
+        results: tuple[ToolResult, ...] = ()
+        if (
+            reply is not None
+            and reply.calls
+            and (remaining := self.remaining_tool_errors(reply))
+        ):
+            results, _ = _execute_calls(reply, self.registry, remaining)
+        return self.record_attempt(request, reply, error, results)
 
     def transcript(self) -> ToolTranscript:
         assert self.stop is not None

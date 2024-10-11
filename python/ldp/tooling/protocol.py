@@ -229,3 +229,9 @@ class ModelTransport(Protocol):
     def complete(self, request: ModelRequest) -> object:
         """Return a reply document or raise a typed ModelError."""
         ...
+
+
+class AsyncModelTransport(Protocol):
+    async def complete(self, request: ModelRequest) -> object:
+        """Await a reply document or raise a typed ModelError."""
+        ...

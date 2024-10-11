@@ -1,5 +1,6 @@
 """Bounded text and local tool episodes with deterministic replay."""
 
+from .async_episode import AsyncToolExecutor, run_tool_episode_async
 from .episode import (
     EpisodeLimits,
     ModelAttempt,
@@ -12,17 +13,32 @@ from .episode import (
 from .fixture_progress import (
     ToolFixtureProgress,
     iter_tool_fixture,
+    iter_tool_fixture_async,
     verify_tool_fixture_progress,
 )
 from .memory import MemoryFeedback, MemorySelection, RetrievalLimits
 from .memory_embeddings import MemoryEmbeddingTable, memory_input_fingerprint
 from .memory_store import MemoryStore
-from .protocol import ModelError, ModelErrorCode, ModelRequest, ModelTransport
+from .protocol import (
+    AsyncModelTransport,
+    ModelError,
+    ModelErrorCode,
+    ModelRequest,
+    ModelTransport,
+)
 from .search import ToolSearchReport, search_tool_episode, verify_tool_search
 from .search_data import ToolSearchFixtures, ToolSearchSettings
-from .transport import ChatCompletionsTransport, FixtureTransport, ToolFixture
+from .transport import (
+    AsyncFixtureTransport,
+    ChatCompletionsTransport,
+    FixtureTransport,
+    ToolFixture,
+)
 
 __all__ = [
+    "AsyncFixtureTransport",
+    "AsyncModelTransport",
+    "AsyncToolExecutor",
     "ChatCompletionsTransport",
     "EpisodeLimits",
     "FixtureTransport",
@@ -45,8 +61,10 @@ __all__ = [
     "ToolSearchSettings",
     "ToolTranscript",
     "iter_tool_fixture",
+    "iter_tool_fixture_async",
     "memory_input_fingerprint",
     "run_tool_episode",
+    "run_tool_episode_async",
     "search_tool_episode",
     "verify_tool_episode",
     "verify_tool_fixture_progress",

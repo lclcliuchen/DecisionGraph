@@ -773,6 +773,59 @@ the recorded model replies. It reruns the local tools and verifies their
 values, call IDs, request hashes, and stopping point without contacting a
 model server. Replay verifies transcript consistency given those replies.
 
+### Await model replies and tool calls
+
+Use `run_tool_episode_async` with an `AsyncModelTransport` when model replies
+are awaitable. For recorded replies, `ToolFixture.async_transport()` opens an
+independent cursor. An optional `AsyncToolExecutor` can dispatch validated local
+calls. Its result must match the declared operation so the transcript remains
+verifiable by `replay-tools`.
+
+The executor can overlap independent calls from one assistant reply up to
+`tool_parallelism`. The remaining tool error allowance also bounds each group,
+so reaching the failure limit never dispatches a subsequent call. Results and
+request hashes follow the assistant's original order. Cancellation drains
+in-flight executor calls before the episode returns control to the caller.
+
+`iter_tool_fixture_async` accepts the same `ToolFixtureProgress` documents as
+`iter_tool_fixture`. It verifies saved attempts with local replay and uses the
+async executor only for new attempts. The following example saves the first
+catalog turn and verifies the resumed result.
+
+```python
+import asyncio
+import json
+from contextlib import aclosing
+from pathlib import Path
+
+from ldp.tooling import (
+    ToolEpisode,
+    ToolFixture,
+    ToolFixtureProgress,
+    iter_tool_fixture_async,
+    verify_tool_episode,
+)
+
+
+async def catalog():
+    episode = ToolEpisode.from_dict(
+        json.loads(Path("examples/catalog.tool-episode.json").read_text(encoding="utf-8"))
+    )
+    fixture = ToolFixture.from_dict(
+        json.loads(Path("examples/catalog.tool-fixture.json").read_text(encoding="utf-8"))
+    )
+    async with aclosing(iter_tool_fixture_async(episode, fixture)) as stages:
+        first = await anext(stages)
+    checkpoint = ToolFixtureProgress.from_dict(json.loads(json.dumps(first.to_dict())))
+    async for stage in iter_tool_fixture_async(episode, fixture, resume=checkpoint):
+        if stage.complete:
+            verify_tool_episode(episode, stage.transcript())
+            return stage.transcript().summary()
+
+
+print(asyncio.run(catalog()))
+```
+
 ### Search offline tool branches
 
 ```sh
