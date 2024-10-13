@@ -1,0 +1,16 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {"id": "matched", "op": "input", "type": "boolean", "name": "matched"},
+    {"id": "calls", "op": "input", "type": "number", "name": "tool_calls"},
+    {"id": "errors", "op": "input", "type": "number", "name": "tool_errors"},
+    {"id": "one", "op": "literal", "value": 1},
+    {"id": "zero", "op": "literal", "value": 0},
+    {"id": "call_charge", "op": "literal", "value": 0.75},
+    {"id": "reward", "op": "select", "args": ["matched", "one", "zero"]},
+    {"id": "cost", "op": "multiply", "args": ["calls", "call_charge"]},
+    {"id": "utility", "op": "subtract", "args": ["reward", "cost"]},
+    {"id": "no_errors", "op": "equals", "args": ["errors", "zero"]}
+  ],
+  "outputs": {"utility": "utility", "eligible": "no_errors"}
+}

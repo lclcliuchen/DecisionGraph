@@ -1,0 +1,141 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from ldp.decision import DecisionGraph
+from ldp.experiment import ReplayMismatch, verify_trace
+from ldp.formats import encode
+from ldp.tooling.evaluation import (
+    PromptSearchSettings,
+    ToolReplyCache,
+    ToolSuite,
+    search_tool_prompts,
+)
+from ldp.tooling.prompt_objective import (
+    optimize_tool_prompts,
+    verify_tool_prompt_optimization,
+)
+from ldp.values import FormatError
+
+_EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+_INPUTS = (
+    "catalog.prompt-utility.graph.json",
+    "catalog.prompt-search.json",
+    "catalog.training.tool-suite.json",
+    "catalog.holdout.tool-suite.json",
+    "catalog.tool-reply-cache.json",
+)
+
+
+def _read(name):
+    return json.loads((_EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def prompt_inputs():
+    _, settings, training, holdout, cache = _INPUTS
+    return (
+        PromptSearchSettings.from_dict(_read(settings)),
+        ToolSuite.from_dict(_read(training)),
+        ToolSuite.from_dict(_read(holdout)),
+        ToolReplyCache.from_dict(_read(cache)),
+    )
+
+
+def _graph(*, cost=0.75):
+    document = _read(_INPUTS[0])
+    next(item for item in document["nodes"] if item["id"] == "call_charge")["value"] = (
+        cost
+    )
+    return document
+
+
+def test_graph_cost_changes_selection_and_binds_individual_case_evidence(prompt_inputs):
+    graph = DecisionGraph.from_dict(_graph())
+    result = optimize_tool_prompts(graph, *prompt_inputs)
+    assert search_tool_prompts(*prompt_inputs).selected_id == "use-catalog"
+    assert result.search.selected_id == "baseline"
+    assert [trial.utility for trial in result.training] == [0, -0.5, 0]
+    assert [trial.prompt_id for trial in result.heldout] == ["baseline"]
+    for trial, evaluation in zip(result.training, result.search.training, strict=True):
+        for trace, case in zip(trial.traces, evaluation.records, strict=True):
+            verify_trace(graph, trace)
+            count = sum(
+                len(attempt.tool_results) for attempt in case.transcript.attempts
+            )
+            assert trace.case.inputs["tool_calls"] == count
+            assert trace.evaluation.outputs["utility"] == case.matched - 0.75 * count
+
+    raw_report = json.loads(encode(result.to_dict()))
+    assert verify_tool_prompt_optimization(graph, *prompt_inputs, raw_report) == result
+    raw_report["training_utility"][0]["cases"][0]["outputs"]["utility"] = 3
+    with pytest.raises(ReplayMismatch, match="differs from deterministic replay"):
+        verify_tool_prompt_optimization(graph, *prompt_inputs, raw_report)
+
+
+def test_holdout_cannot_reselect_a_prompt_even_if_its_utility_is_lower(prompt_inputs):
+    graph = DecisionGraph.from_dict(_graph(cost=0.25))
+    settings, training, holdout, cache = prompt_inputs
+    fixed = optimize_tool_prompts(graph, *prompt_inputs)
+    changed = holdout.to_dict()
+    for case, baseline in zip(
+        changed["cases"], fixed.search.heldout[0].records, strict=True
+    ):
+        case["expected_final"] = baseline.transcript.attempts[-1].reply.content
+        case["expected_tools"] = []
+    harmed = optimize_tool_prompts(
+        graph, settings, training, ToolSuite.from_dict(changed), cache
+    )
+    assert harmed.training == fixed.training
+    assert harmed.search.selected_id == fixed.search.selected_id == "use-catalog"
+    assert [score.utility for score in harmed.heldout] == [1, -0.5]
+
+
+def test_eligibility_filters_higher_scoring_training_prompts(prompt_inputs):
+    document = _graph()
+    document["nodes"].append({
+        "id": "used_tool",
+        "op": "at_least",
+        "args": ["calls", "one"],
+    })
+    document["outputs"]["eligible"] = "used_tool"
+    result = optimize_tool_prompts(DecisionGraph.from_dict(document), *prompt_inputs)
+    assert [score.eligible for score in result.training] == [False, True, False]
+    assert result.search.selected_id == "use-catalog"
+    assert [score.utility for score in result.heldout] == [0, -0.5]
+
+
+def test_all_ineligible_aborts_before_consuming_holdout(prompt_inputs, monkeypatch):
+    document = _graph()
+    document["nodes"].append({"id": "reject", "op": "literal", "value": False})
+    document["outputs"]["eligible"] = "reject"
+    _, training, _, _ = prompt_inputs
+    training_ids = {case.episode.id for case in training.cases}
+    play = ToolReplyCache.play
+
+    def training_only(self, episode):
+        assert episode.id in training_ids
+        return play(self, episode)
+
+    monkeypatch.setattr(ToolReplyCache, "play", training_only)
+    with pytest.raises(FormatError, match="excluded every training prompt"):
+        optimize_tool_prompts(DecisionGraph.from_dict(document), *prompt_inputs)
+
+
+@pytest.mark.parametrize("change", ["bad-input", "bad-output"])
+def test_objective_schema_fails_before_fixture_playback(
+    prompt_inputs, monkeypatch, change
+):
+    document = _graph()
+    if change == "bad-input":
+        document["nodes"][0]["name"] = "unavailable"
+    else:
+        document["outputs"]["utility"] = "no_errors"
+
+    def unexpected_play(*_args):
+        pytest.fail("invalid graph used a model fixture")
+
+    monkeypatch.setattr(ToolReplyCache, "play", unexpected_play)
+    with pytest.raises(FormatError, match="prompt objective"):
+        optimize_tool_prompts(DecisionGraph.from_dict(document), *prompt_inputs)
