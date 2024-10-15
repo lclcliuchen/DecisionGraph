@@ -74,6 +74,10 @@ from .tooling.evaluation_checkpoint import (
     advance_tool_evaluation,
     verify_tool_evaluation_checkpoint,
 )
+from .tooling.prompt_objective import (
+    optimize_tool_prompts,
+    verify_tool_prompt_optimization,
+)
 from .tooling.prompt_repair import (
     PromptRepairSettings,
     propose_tool_prompts,
@@ -489,6 +493,8 @@ def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
         parser.add_argument("training", type=Path)
         parser.add_argument("holdout", type=Path)
         parser.set_defaults(handler=_tool_prompt_search)
+
+    _prompt_optimization_parsers(add_parser)
     for parser in (evaluate, search):
         parser.add_argument("fixtures", type=Path)
         parser.add_argument("report", type=Path)
@@ -506,24 +512,7 @@ def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
             "--fixtures", type=Path, help="also verify the original reply cache"
         )
 
-    stage = add_parser(
-        "tool-evaluate-stage", help="advance a verified offline evaluation checkpoint"
-    )
-    stage_replay = add_parser(
-        "replay-tool-evaluation-stage", help="verify a saved evaluation prefix"
-    )
-    for parser in (stage, stage_replay):
-        parser.add_argument("suite", type=Path)
-        parser.add_argument("fixtures", type=Path)
-        parser.add_argument("checkpoint", type=Path)
-        parser.set_defaults(handler=_tool_evaluation_stage)
-    stage.add_argument("--resume", action="store_true", help="advance the saved prefix")
-    stage.add_argument("--max-new-cases", type=int, default=1)
-    stage.add_argument("--workers", type=int, default=1)
-    stage.add_argument("--max-in-flight", type=int)
-    stage_replay.add_argument(
-        "--report", type=Path, help="export a completed evaluation"
-    )
+    _evaluation_stage_parsers(add_parser)
 
     propose = add_parser(
         "prompt-propose", help="derive prompt repairs from verified failed examples"
@@ -554,6 +543,45 @@ def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
         for path in ("episode", "fixtures", "settings", "report"):
             parser.add_argument(path, type=Path)
         parser.set_defaults(handler=_tool_beam)
+
+
+def _prompt_optimization_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    optimize = add_parser(
+        "prompt-optimize", help="select a prompt using a decision graph objective"
+    )
+    replay = add_parser(
+        "replay-prompt-optimization",
+        help="verify prompt utility and selection evidence",
+    )
+    for parser in (optimize, replay):
+        for path in ("graph", "settings", "training", "holdout", "fixtures", "report"):
+            parser.add_argument(path, type=Path)
+        parser.set_defaults(handler=_tool_prompt_optimization)
+    optimize.add_argument("--workers", type=int, default=1)
+    optimize.add_argument("--max-in-flight", type=int)
+
+
+def _evaluation_stage_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    stage = add_parser(
+        "tool-evaluate-stage", help="advance a verified offline evaluation checkpoint"
+    )
+    replay = add_parser(
+        "replay-tool-evaluation-stage", help="verify a saved evaluation prefix"
+    )
+    for parser in (stage, replay):
+        parser.add_argument("suite", type=Path)
+        parser.add_argument("fixtures", type=Path)
+        parser.add_argument("checkpoint", type=Path)
+        parser.set_defaults(handler=_tool_evaluation_stage)
+    stage.add_argument("--resume", action="store_true", help="advance the saved prefix")
+    stage.add_argument("--max-new-cases", type=int, default=1)
+    stage.add_argument("--workers", type=int, default=1)
+    stage.add_argument("--max-in-flight", type=int)
+    replay.add_argument("--report", type=Path, help="export a completed evaluation")
 
 
 def _run(graph: DecisionGraph, cases: Path) -> Iterator[Trace]:
@@ -1220,6 +1248,43 @@ def _tool_evaluation_stage(command: argparse.Namespace) -> dict[str, object]:
             )
             write_traces(command.report, (checkpoint.report(),))
     return checkpoint.summary()
+
+
+def _tool_prompt_optimization(command: argparse.Namespace) -> dict[str, object]:
+    graph = DecisionGraph.from_dict(_read_tool_json(command.graph))
+    settings = PromptSearchSettings.from_dict(_read_tool_json(command.settings))
+    training = ToolSuite.from_dict(_read_tool_json(command.training))
+    holdout = ToolSuite.from_dict(_read_tool_json(command.holdout))
+    fixtures = ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
+    if command.command == "prompt-optimize":
+        _protect_inputs(
+            command.report,
+            command.graph,
+            command.settings,
+            command.training,
+            command.holdout,
+            command.fixtures,
+        )
+        result = optimize_tool_prompts(
+            graph,
+            settings,
+            training,
+            holdout,
+            fixtures,
+            workers=command.workers,
+            max_in_flight=command.max_in_flight,
+        )
+        write_document(command.report, result.to_dict())
+    else:
+        result = verify_tool_prompt_optimization(
+            graph,
+            settings,
+            training,
+            holdout,
+            fixtures,
+            _read_tool_json(command.report),
+        )
+    return result.summary()
 
 
 def _tool_prompt_search(command: argparse.Namespace) -> dict[str, object]:
