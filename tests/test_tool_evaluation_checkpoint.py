@@ -74,7 +74,7 @@ def test_stage_validates_identity_and_quota_before_playback(
     prefix = advance_tool_evaluation(suite, cache)
     changed_cache = replace(cache, fingerprint="a" * 64)
 
-    def unexpected_play(*args):
+    def unexpected_play(*_args):
         pytest.fail("checkpoint rejected after consuming a fixture")
 
     monkeypatch.setattr(ToolReplyCache, "play", unexpected_play)
@@ -86,6 +86,24 @@ def test_stage_validates_identity_and_quota_before_playback(
         )
     with pytest.raises(FormatError, match="new evaluation cases"):
         advance_tool_evaluation(suite, cache, resume=prefix, max_new_cases=True)
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement", "message"),
+    [
+        ("schema", "ldp.tool-evaluation.v2", "checkpoint schema"),
+        ("total_cases", True, "checkpoint total cases"),
+        ("total_cases", 1, "contain a case prefix"),
+    ],
+)
+def test_invalid_checkpoint_headers_fail_at_load(
+    evaluation_inputs, field, replacement, message
+):
+    suite, cache = evaluation_inputs
+    saved = advance_tool_evaluation(suite, cache, max_new_cases=2).to_dict()
+    saved[field] = replacement
+    with pytest.raises(FormatError, match=message):
+        ToolEvaluationCheckpoint.from_dict(saved)
 
 
 def test_cli_exports_only_complete_checkpoint_and_preserves_failed_stage(
