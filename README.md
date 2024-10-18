@@ -1020,6 +1020,32 @@ room for two held-out evaluations before running. It evaluates only the baseline
 and winner on holdout, or one prompt when the baseline wins. Reports show the
 reserved budgets and actual logical model turns and tool calls.
 
+### Optimize prompts with a decision graph
+
+`prompt-optimize` ranks cached training trials by a decision graph's mean
+`utility`. The graph may read `matched` and `completed` as booleans, and
+`model_turns`, `model_errors`, `tool_calls`, and `tool_errors` as numbers.
+When it outputs `eligible`, every training case must be eligible for the
+prompt to qualify. Exact ties keep the baseline or the earlier candidate.
+After selection, the evaluator scores only the frozen baseline and selected
+prompt on held-out cases.
+
+```sh
+ldp prompt-optimize examples/catalog.prompt-utility.graph.json \
+  examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
+  examples/catalog.holdout.tool-suite.json examples/catalog.tool-reply-cache.json objective.report.json
+ldp replay-prompt-optimization examples/catalog.prompt-utility.graph.json \
+  examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
+  examples/catalog.holdout.tool-suite.json examples/catalog.tool-reply-cache.json objective.report.json
+```
+
+The example rewards each exact match with 1 and charges 0.75 per tool call.
+`use-catalog` matches both training cases and uses two calls per case, for
+mean utility −0.5. The baseline has mean utility 0 and is selected under
+this objective. The report contains conversations, case-level graph traces,
+and eligibility decisions. Replay uses the original graph, suites, settings,
+and reply cache to recompute the complete report.
+
 ### Propose and verify prompt repairs offline
 
 Use `prompt-propose` when the baseline has verified failures and candidate
