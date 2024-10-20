@@ -1,0 +1,38 @@
+{
+  "schema": "ldp.tool-episode.v2",
+  "id": "graph-quote",
+  "model": "local-quote",
+  "messages": [
+    {"role": "user", "content": "Quote four units for a member with local delivery."}
+  ],
+  "tools": [
+    {
+      "name": "quote",
+      "operation": "graph",
+      "description": "Calculate the total from quantity, membership and delivery zone.",
+      "output": "amount",
+      "graph": {
+        "schema": "ldp.graph.v2",
+        "nodes": [
+          {"id": "quantity", "op": "input", "type": "number", "name": "quantity"},
+          {"id": "member", "op": "input", "type": "boolean", "name": "member"},
+          {"id": "zone", "op": "input", "type": "label", "name": "zone"},
+          {"id": "unit_price", "op": "literal", "value": 12},
+          {"id": "member_rate", "op": "literal", "value": 0.75},
+          {"id": "retail_rate", "op": "literal", "value": 1},
+          {"id": "local_zone", "op": "literal", "value": "local"},
+          {"id": "local_shipping", "op": "literal", "value": 3},
+          {"id": "remote_shipping", "op": "literal", "value": 7},
+          {"id": "base", "op": "multiply", "args": ["quantity", "unit_price"]},
+          {"id": "rate", "op": "select", "args": ["member", "member_rate", "retail_rate"]},
+          {"id": "subtotal", "op": "multiply", "args": ["base", "rate"]},
+          {"id": "is_local", "op": "equals", "args": ["zone", "local_zone"]},
+          {"id": "shipping", "op": "select", "args": ["is_local", "local_shipping", "remote_shipping"]},
+          {"id": "total", "op": "add", "args": ["subtotal", "shipping"]}
+        ],
+        "outputs": {"amount": "total", "eligible": "member", "destination": "zone"}
+      }
+    }
+  ],
+  "limits": {"model_turns": 2, "tool_calls": 2, "model_retries": 0, "tool_errors": 2}
+}

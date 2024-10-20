@@ -8,9 +8,11 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 
+from ldp.decision import EvaluationError
 from ldp.formats import decode, encode, fields
 from ldp.values import FormatError, Value, number, scalar
 
+from .graph_tool import GraphTool
 from .protocol import ToolCall, bounded_text, function_name, token
 
 _MAX_LOOKUP_ENTRIES = 128
@@ -22,6 +24,7 @@ class Operation(StrEnum):
     LOOKUP = "lookup"
     ADD = "add"
     MULTIPLY = "multiply"
+    GRAPH = "graph"
 
 
 class ToolError(StrEnum):
@@ -29,6 +32,8 @@ class ToolError(StrEnum):
     INVALID_ARGUMENTS = "invalid_arguments"
     UNKNOWN_KEY = "unknown_key"
     NONFINITE = "nonfinite_result"
+    GRAPH_EVALUATION = "graph_evaluation"
+    RESULT_LIMIT = "result_limit"
 
 
 def _value(raw: object, where: str) -> Value:
@@ -85,6 +90,11 @@ class ToolSpec:
     name: str
     operation: Operation
     entries: Mapping[str, Value] = field(default_factory=lambda: MappingProxyType({}))
+    graph: GraphTool | None = None
+
+    def __post_init__(self) -> None:
+        if (self.operation is Operation.GRAPH) != (self.graph is not None):
+            raise FormatError("graph tool operation requires a bound decision graph")
 
     @classmethod
     def from_dict(cls, raw: object) -> ToolSpec:
@@ -92,16 +102,35 @@ class ToolSpec:
             raw,
             "tool declaration",
             required={"name", "operation"},
-            optional={"entries"},
+            optional={"entries", "graph", "output", "description"},
         )
         name = function_name(value["name"], "tool name")
         try:
             operation = Operation(value["operation"])
         except ValueError as error:
             raise FormatError(f"tool {name!r} has an unknown operation") from error
+        if operation is Operation.GRAPH:
+            fields(
+                raw,
+                f"graph tool {name!r}",
+                required={"name", "operation", "graph", "output", "description"},
+            )
+            return cls(
+                name,
+                operation,
+                graph=GraphTool.compile(
+                    value["graph"], value["output"], value["description"]
+                ),
+            )
         if operation is not Operation.LOOKUP:
             fields(raw, f"tool {name!r}", required={"name", "operation"})
             return cls(name, operation)
+        fields(
+            raw,
+            f"lookup tool {name!r}",
+            required={"name", "operation"},
+            optional={"entries"},
+        )
         entries = value.get("entries")
         if (
             not isinstance(entries, dict)
@@ -125,10 +154,15 @@ class ToolSpec:
         result: dict[str, object] = {"name": self.name, "operation": self.operation}
         if self.operation is Operation.LOOKUP:
             result["entries"] = dict(self.entries)
+        if self.graph is not None:
+            result.update(self.graph.to_dict())
         return result
 
     def model_definition(self) -> dict[str, object]:
-        if self.operation is Operation.LOOKUP:
+        if self.graph is not None:
+            description = self.graph.description
+            parameters = self.graph.parameters()
+        elif self.operation is Operation.LOOKUP:
             description = "Read a scalar from the declared catalog by exact key."
             parameters = {"key": {"type": "string"}}
         else:
@@ -156,6 +190,8 @@ class ToolSpec:
     def execute(self, call: ToolCall) -> ToolResult:
         try:
             raw = decode(call.arguments.encode("utf-8"))
+            if self.graph is not None:
+                return self._execute_graph(call.id, raw)
             if self.operation is Operation.LOOKUP:
                 arguments = fields(raw, "lookup arguments", required={"key"})
                 key = bounded_text(
@@ -178,3 +214,14 @@ class ToolSpec:
         if not math.isfinite(result):
             return ToolResult(call.id, error=ToolError.NONFINITE)
         return ToolResult(call.id, result)
+
+    def _execute_graph(self, call_id: str, raw: object) -> ToolResult:
+        assert self.graph is not None
+        try:
+            result = self.graph.evaluate(raw)
+        except EvaluationError:
+            return ToolResult(call_id, error=ToolError.GRAPH_EVALUATION)
+        try:
+            return ToolResult(call_id, _value(result, "tool graph result"))
+        except FormatError:
+            return ToolResult(call_id, error=ToolError.RESULT_LIMIT)

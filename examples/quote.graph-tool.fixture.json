@@ -1,0 +1,34 @@
+{
+  "schema": "ldp.tool-fixture.v2",
+  "steps": [
+    {
+      "reply": {
+        "finish_reason": "tool_calls",
+        "message": {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "quote-four",
+              "type": "function",
+              "function": {
+                "name": "quote",
+                "arguments": "{\"quantity\":4,\"member\":true,\"zone\":\"local\"}"
+              }
+            }
+          ]
+        }
+      },
+      "request_sha256": "a30dd554c6e4186ccc9a7273d31f4765674e37c5ce824b1b86e04768f6442154"
+    },
+    {
+      "reply": {
+        "finish_reason": "stop",
+        "message": {
+          "role": "assistant",
+          "content": "The total is 39."
+        }
+      },
+      "request_sha256": "fa5d08440846c03798689eb3d06cb80096ede0c6651fd11a45051ce1b6916318"
+    }
+  ]
+}

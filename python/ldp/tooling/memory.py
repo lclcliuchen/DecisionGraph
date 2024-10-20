@@ -11,7 +11,7 @@ from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from ldp.formats import decode, document_hash, encode, fields
-from ldp.values import FormatError, integer, number
+from ldp.values import FormatError, integer, number, scalar_fields
 
 from .memory_embeddings import (
     MAX_COSINE_DENOMINATOR,
@@ -130,11 +130,22 @@ class DemonstratedCall:
     operation: Operation
     call: ToolCall
     result: ToolResult
+    graph_fingerprint: str | None = None
+
+    @classmethod
+    def from_execution(
+        cls, tool: ToolSpec, call: ToolCall, result: ToolResult
+    ) -> DemonstratedCall:
+        identity = None if tool.graph is None else tool.graph.fingerprint
+        return cls(tool.operation, call, result, identity)
 
     @classmethod
     def from_dict(cls, raw: object) -> DemonstratedCall:
         value = fields(
-            raw, "demonstrated call", required={"operation", "call", "result"}
+            raw,
+            "demonstrated call",
+            required={"operation", "call", "result"},
+            optional={"graph_sha256"},
         )
         try:
             operation = Operation(value["operation"])
@@ -146,7 +157,17 @@ class DemonstratedCall:
             raise FormatError(
                 "demonstrated calls require their associated successful results"
             )
-        if operation is Operation.LOOKUP:
+        if (operation is Operation.GRAPH) != ("graph_sha256" in value):
+            raise FormatError("graph demonstrations require a graph binding SHA-256")
+        fingerprint = None
+        if operation is Operation.GRAPH:
+            fingerprint = digest(
+                value["graph_sha256"], "demonstrated graph binding SHA-256"
+            )
+            scalar_fields(
+                decode(call.arguments.encode("utf-8")), "demonstrated graph arguments"
+            )
+        elif operation is Operation.LOOKUP:
             arguments = decode(call.arguments.encode("utf-8"))
             item = fields(arguments, "demonstrated lookup arguments", required={"key"})
             bounded_text(item["key"], "demonstrated lookup key", 256, nonempty=True)
@@ -156,14 +177,29 @@ class DemonstratedCall:
                 raise FormatError(
                     "demonstrated arithmetic result differs from its arguments"
                 )
-        return cls(operation, call, result)
+        return cls(operation, call, result, fingerprint)
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "operation": self.operation,
             "call": self.call.to_dict(),
             "result": self.result.to_dict(),
         }
+        if self.graph_fingerprint is not None:
+            document["graph_sha256"] = self.graph_fingerprint
+        return document
+
+    def compatible(self, tool: ToolSpec) -> bool:
+        if self.operation is not tool.operation:
+            return False
+        if self.operation is not Operation.GRAPH:
+            return True
+        return (
+            tool.graph is not None
+            and self.graph_fingerprint == tool.graph.fingerprint
+            and encode(tool.execute(self.call).to_dict())
+            == encode(self.result.to_dict())
+        )
 
     def prompt_value(self) -> dict[str, object]:
         return {
@@ -366,12 +402,15 @@ def _eligible(
     episode: ToolEpisode, entries: Iterable[MemoryEntry]
 ) -> Iterator[MemoryEntry]:
     fingerprint = episode.fingerprint
-    allowed = {(tool.name, tool.operation) for tool in episode.tools}
+    allowed = {tool.name: tool for tool in episode.tools}
     for entry in entries:
         demo = entry.demonstration
         if entry.quality <= 0 or demo.episode_fingerprint == fingerprint:
             continue
-        if any((step.call.name, step.operation) not in allowed for step in demo.calls):
+        if any(
+            (tool := allowed.get(step.call.name)) is None or not step.compatible(tool)
+            for step in demo.calls
+        ):
             continue
         yield entry
 

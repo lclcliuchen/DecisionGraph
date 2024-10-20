@@ -39,12 +39,12 @@ def _demonstration(episode: ToolEpisode, transcript: ToolTranscript) -> Demonstr
     final = transcript.attempts[-1].reply
     assert final is not None
     assert final.content is not None
-    operations = {tool.name: tool.operation for tool in episode.tools}
+    tools = {tool.name: tool for tool in episode.tools}
     calls: list[DemonstratedCall] = []
     for attempt in transcript.attempts:
         if attempt.reply is not None:
             calls.extend(
-                DemonstratedCall(operations[call.name], call, result)
+                DemonstratedCall.from_execution(tools[call.name], call, result)
                 for call, result in zip(
                     attempt.reply.calls, attempt.tool_results, strict=False
                 )
