@@ -418,6 +418,17 @@ def _replay_buffer_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -
 
 
 def _tool_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    bind = add_parser(
+        "tool-bind-graph", help="attach a local decision graph to a tool episode"
+    )
+    for argument in ("episode", "graph", "bound_episode"):
+        bind.add_argument(argument, type=Path)
+    bind.add_argument("--name", required=True, help="tool function name")
+    bind.add_argument(
+        "--graph-output", required=True, help="scalar output of the decision graph"
+    )
+    bind.add_argument("--description", required=True, help="model-visible description")
+    bind.set_defaults(handler=_bind_graph_tool)
     tool_run = add_parser("tool-run", help="run a bounded text and tool episode")
     tool_run.add_argument("episode", type=Path)
     tool_run.add_argument("trace", type=Path)
@@ -1454,6 +1465,35 @@ def _run_tools(command: argparse.Namespace) -> dict[str, object]:
     transcript = run_tool_episode(episode, _tool_transport(command), memory=selection)
     write_traces(command.trace, (transcript,))
     return transcript.summary()
+
+
+def _bind_graph_tool(command: argparse.Namespace) -> dict[str, object]:
+    _protect_inputs(command.bound_episode, command.episode, command.graph)
+    episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
+    declaration = {
+        "name": command.name,
+        "operation": "graph",
+        "description": command.description,
+        "output": command.graph_output,
+        "graph": _read_tool_json(command.graph),
+    }
+    updated = ToolEpisode.from_dict({
+        **episode.to_dict(),
+        "tools": [*(tool.to_dict() for tool in episode.tools), declaration],
+    })
+    graph = updated.tools[-1].graph
+    assert graph is not None
+    document = updated.to_dict()
+    if len(encode(document)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
+        raise FormatError("bound tool episode exceeds the document size limit")
+    write_document(command.bound_episode, document)
+    return {
+        "episode_sha256": updated.fingerprint,
+        "tool": command.name,
+        "graph_output": graph.output,
+        "graph_sha256": graph.graph.fingerprint,
+        "binding_sha256": graph.fingerprint,
+    }
 
 
 def _graph_inspect(command: argparse.Namespace) -> dict[str, object]:
