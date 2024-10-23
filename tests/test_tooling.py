@@ -23,6 +23,7 @@ from ldp.tooling import (
     run_tool_episode,
     verify_tool_episode,
 )
+from ldp.tooling.tools import ToolResult, ToolSpec
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 EPISODE = EXAMPLES / "catalog.tool-episode.json"
@@ -47,6 +48,24 @@ def reply(*calls, text=None, finish=None, refusal=None):
         "finish_reason": finish or ("tool_calls" if calls else "stop"),
         "message": message,
     }
+
+
+@pytest.mark.parametrize(
+    ("payload", "error"),
+    [
+        ({"ok": False, "error": "unrecognized"}, "unknown tool result error"),
+        ({"ok": 1, "value": "number"}, "ok must be a boolean"),
+        ({"ok": True, "value": "x" * 4097}, "tool result value exceeds"),
+    ],
+)
+def test_tool_result_rejects_invalid_wires(payload, error):
+    with pytest.raises(FormatError, match=error):
+        ToolResult.from_dict({"call_id": "result", **payload})
+
+
+def test_empty_lookup_catalog_is_rejected_before_dispatch():
+    with pytest.raises(FormatError, match="entries must contain 1 to 128 keys"):
+        ToolSpec.from_dict({"name": "catalog", "operation": "lookup", "entries": {}})
 
 
 def test_evaluation_commands_write_and_verify_reports(tmp_path, capsys):

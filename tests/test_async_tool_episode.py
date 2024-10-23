@@ -269,3 +269,18 @@ def test_awaited_transport_retry_preserves_request_and_attempt_limits():
     ]
     assert requests[0] == requests[1] != requests[2]
     verify_tool_episode(episode, trace)
+
+
+def test_async_transport_records_an_invalid_reply_before_dispatch():
+    episode, _ = _input([_call("ok", "a")])
+
+    class InvalidTransport:
+        async def complete(self, _request):
+            return {"finish_reason": "tool_calls", "message": {"role": "assistant"}}
+
+    trace = asyncio.run(run_tool_episode_async(episode, InvalidTransport()))
+    assert trace.stop_reason is StopReason.MODEL_ERRORS
+    assert len(trace.attempts) == 1
+    assert trace.attempts[0].error is ModelErrorCode.INVALID_REPLY
+    assert trace.attempts[0].tool_results == ()
+    verify_tool_episode(episode, trace)

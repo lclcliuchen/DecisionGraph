@@ -19,6 +19,7 @@ from ldp.tooling import (
     run_tool_episode,
     verify_tool_episode,
 )
+from ldp.tooling.memory import DemonstratedCall
 from ldp.tooling.protocol import ToolCall
 from ldp.tooling.tools import ToolError, ToolResult, ToolSpec
 from ldp.values import FormatError
@@ -244,3 +245,42 @@ def test_memory_revalidates_the_exact_graph_output_binding(tmp_path, quote_docum
     )
     with pytest.raises(FormatError, match="does not match the episode"):
         replace(selection, matches=(forged,)).validate_for(same)
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("missing-output", "missing fields: output"),
+        ("unknown-output", "does not declare output"),
+        ("oversize-nodes", "1 to 128 nodes"),
+        ("oversize-source", "graph exceeds"),
+    ],
+)
+def test_graph_admission_rejects_invalid_or_unbounded_programs(
+    quote_document, change, error
+):
+    tool = quote_document["tools"][0]
+    if change == "missing-output":
+        del tool["output"]
+    elif change == "unknown-output":
+        tool["output"] = "unknown"
+    elif change == "oversize-nodes":
+        tool["graph"]["nodes"] *= 129
+    else:
+        tool["graph"]["nodes"].append({
+            "id": "extra",
+            "op": "literal",
+            "value": "x" * 65536,
+        })
+    with pytest.raises(FormatError, match=error):
+        ToolEpisode.from_dict(quote_document)
+
+
+def test_graph_demonstration_requires_an_output_binding(quote_document):
+    tool = ToolSpec.from_dict(quote_document["tools"][0])
+    call = _call('{"quantity":4,"member":true,"zone":"local"}')
+    observed = DemonstratedCall.from_execution(tool, call, tool.execute(call))
+    document = observed.to_dict()
+    del document["graph_sha256"]
+    with pytest.raises(FormatError, match="require a graph binding"):
+        DemonstratedCall.from_dict(document)
