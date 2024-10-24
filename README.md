@@ -751,6 +751,7 @@ unique function names and one of these operations.
 | `lookup` | String `key` | The scalar at that key in the declaration's `entries` |
 | `add` | Numeric `left` and `right` | Their finite sum |
 | `multiply` | Numeric `left` and `right` | Their finite product |
+| `graph` | The inputs declared by a decision graph | One selected scalar graph output |
 
 Calls run in the order proposed. Each tool result references its call ID and
 carries either a typed value or an error code. Undeclared tools, malformed
@@ -772,6 +773,37 @@ trace. `replay-tools` rebuilds each request from the supplied episode and
 the recorded model replies. It reruns the local tools and verifies their
 values, call IDs, request hashes, and stopping point without contacting a
 model server. Replay verifies transcript consistency given those replies.
+
+### Bind a decision graph as a tool
+
+A `graph` tool declares an `ldp.graph.v2` document, a selected `output`, and a
+model-visible `description`. The model receives the description and the graph's
+typed parameter names. LDP evaluates the graph locally and returns the selected
+number, boolean, or string. Graph tools accept up to 128 nodes and 64 KiB of
+graph JSON. Invalid arguments, evaluation errors, and oversized result strings
+produce typed tool failures that count against the episode's budget.
+
+```sh
+ldp tool-run examples/quote.graph-tool.episode.json quote.trace.json \
+  --fixture examples/quote.graph-tool.fixture.json
+ldp replay-tools examples/quote.graph-tool.episode.json quote.trace.json
+```
+
+The quote graph computes a total of 39 for four units, a membership discount,
+and local delivery. The trace binds the original graph declaration. Learning
+from the quote binds the selected graph output, and recall rechecks the result
+against that binding before inserting a historical example.
+
+`tool-bind-graph` can attach a standalone or compiled graph to another episode.
+
+```sh
+ldp compile-modules examples/shared.modules.json score.graph.json
+ldp tool-bind-graph examples/quote.graph-tool.episode.json score.graph.json with-score.episode.json \
+  --name score --graph-output score --description 'Compute the score for x and y.'
+```
+
+The new episode includes the quote tool and the compiled score tool. Fixture
+request hashes for that episode bind the updated tool definitions.
 
 ### Await model replies and tool calls
 
