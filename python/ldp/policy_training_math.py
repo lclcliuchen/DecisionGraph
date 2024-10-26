@@ -8,18 +8,17 @@ from collections.abc import Mapping, Sequence
 
 from .decision import EvaluationError
 from .gradients import LiteralGradient
-from .policy import CategoricalPolicy, _finite_sum
+from .policy import CategoricalPolicy, PolicyEnvironment, _finite_sum
 from .policy_batch import PolicyBatchObservation
 from .policy_records import PolicyEpisode
 
 
 def _weighted_returns(
     trace: PolicyEpisode,
-    policy: CategoricalPolicy,
+    environment: PolicyEnvironment,
     baseline: list[dict[str, float]] | None,
     count: int,
 ) -> list[float]:
-    environment = policy.environment
     returns = []
     future = 0.0
     for index in reversed(range(len(trace.steps))):
@@ -87,7 +86,7 @@ def sampled_gradient(
         environment = item.job.environment
         policy = policies[environment]
         coefficients = _weighted_returns(
-            item.trace, policy, values.get(environment), len(batch)
+            item.trace, policy.environment, values.get(environment), len(batch)
         )
         for step, weight in zip(item.trace.steps, coefficients, strict=True):
             weights[environment][step.state][step.action].append(weight)

@@ -252,37 +252,8 @@ class CategoricalPolicy:
             ),
         )
 
-    def _outcome_value(self, edge: Transition, futures: Mapping[str, float]) -> float:
-        if edge.next_state is None:
-            return edge.reward
-        return edge.reward + self.environment.discount * futures[edge.next_state]
-
-    def _action_value(
-        self, outcomes: tuple[Transition, ...], futures: Mapping[str, float]
-    ) -> float:
-        if len(outcomes) == 1:
-            return self._outcome_value(outcomes[0], futures)
-        return math.fsum(
-            edge.probability * self._outcome_value(edge, futures) for edge in outcomes
-        )
-
     def _value_table(self) -> list[dict[str, float]]:
-        environment = self.environment
-        values = [dict.fromkeys(environment.states, 0.0)]
-        for _ in range(environment.horizon):
-            future = values[-1]
-            values.append({
-                name: _finite_sum(
-                    (
-                        probability * self._action_value(state.actions[action], future)
-                        for action, probability in self.probabilities[name].items()
-                        if probability
-                    ),
-                    f"expected return at state {name!r}",
-                )
-                for name, state in environment.states.items()
-            })
-        return values
+        return self._distribution._value_table()
 
     def _logit_adjoints(
         self, values: list[dict[str, float]]
@@ -302,7 +273,9 @@ class CategoricalPolicy:
                     if not weight:
                         continue
                     outcomes = environment.states[name].actions[action]
-                    q_value = self._action_value(outcomes, values[remaining - 1])
+                    q_value = self._distribution._action_value(
+                        outcomes, values[remaining - 1]
+                    )
                     # Scale each term before subtracting. Q - V can overflow
                     # even when the discounted contribution is finite.
                     change = weight * q_value - weight * values[remaining][name]
@@ -351,6 +324,38 @@ class PolicyDistribution:
     fingerprint: str
     environment: PolicyEnvironment
     probabilities: Mapping[str, Mapping[str, float]]
+
+    def _outcome_value(self, edge: Transition, futures: Mapping[str, float]) -> float:
+        if edge.next_state is None:
+            return edge.reward
+        return edge.reward + self.environment.discount * futures[edge.next_state]
+
+    def _action_value(
+        self, outcomes: tuple[Transition, ...], futures: Mapping[str, float]
+    ) -> float:
+        if len(outcomes) == 1:
+            return self._outcome_value(outcomes[0], futures)
+        return math.fsum(
+            edge.probability * self._outcome_value(edge, futures) for edge in outcomes
+        )
+
+    def _value_table(self) -> list[dict[str, float]]:
+        environment = self.environment
+        values = [dict.fromkeys(environment.states, 0.0)]
+        for _ in range(environment.horizon):
+            future = values[-1]
+            values.append({
+                name: _finite_sum(
+                    (
+                        probability * self._action_value(state.actions[action], future)
+                        for action, probability in self.probabilities[name].items()
+                        if probability
+                    ),
+                    f"expected return at state {name!r}",
+                )
+                for name, state in environment.states.items()
+            })
+        return values
 
     def sample(self, episode_id: str, *, seed: int) -> PolicyEpisode:
         """Sample one reproducible trajectory without altering the policy."""
