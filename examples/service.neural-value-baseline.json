@@ -1,0 +1,94 @@
+{
+  "schema": "ldp.neural-on-policy.v2",
+  "trainer": {
+    "schema": "ldp.neural-trainer.v2",
+    "actor": {
+      "schema": "ldp.neural-actor.v2",
+      "features": [{"name": "load", "type": "number"}],
+      "actions": ["allocate", "defer"],
+      "hidden": [4]
+    },
+    "seed": 21,
+    "learning_rate": 0.05,
+    "batch_size": 1,
+    "gradient_clip": 1
+  },
+  "epochs": 8,
+  "repetitions": 1,
+  "max_total_steps": 20,
+  "value_baseline": true,
+  "training": [
+    {
+      "id": "offset-training",
+      "domain": {
+        "environment": {
+          "schema": "ldp.policy-environment.v2",
+          "initial": "request",
+          "horizon": 2,
+          "discount": 1,
+          "states": {
+            "request": {
+              "inputs": {"load": 1},
+              "actions": {
+                "allocate": {"reward": 1000, "next": "served"},
+                "defer": {"reward": 1000, "next": "waiting"}
+              }
+            },
+            "served": {
+              "inputs": {"load": 0},
+              "actions": {
+                "allocate": {"reward": 2, "next": null},
+                "defer": {"reward": 0, "next": null}
+              }
+            },
+            "waiting": {
+              "inputs": {"load": 0},
+              "actions": {
+                "allocate": {"reward": 0, "next": null},
+                "defer": {"reward": 0, "next": null}
+              }
+            }
+          }
+        },
+        "available_actions": {"served": ["allocate"], "waiting": ["allocate"]}
+      }
+    }
+  ],
+  "holdout": [
+    {
+      "id": "smaller-load",
+      "domain": {
+        "environment": {
+          "schema": "ldp.policy-environment.v2",
+          "initial": "request",
+          "horizon": 2,
+          "discount": 1,
+          "states": {
+            "request": {
+              "inputs": {"load": 0.5},
+              "actions": {
+                "allocate": {"reward": 0, "next": "served"},
+                "defer": {"reward": 0, "next": "waiting"}
+              }
+            },
+            "served": {
+              "inputs": {"load": 0},
+              "actions": {
+                "allocate": {"reward": 1.5, "next": null},
+                "defer": {"reward": 0, "next": null}
+              }
+            },
+            "waiting": {
+              "inputs": {"load": 0},
+              "actions": {
+                "allocate": {"reward": 0, "next": null},
+                "defer": {"reward": 0, "next": null}
+              }
+            }
+          }
+        },
+        "available_actions": {"served": ["allocate"], "waiting": ["allocate"]}
+      }
+    }
+  ]
+}

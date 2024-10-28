@@ -11,6 +11,7 @@ from ldp.decision import EvaluationError
 from ldp.policy import _finite_sum
 from ldp.policy_batch_checkpoint import MAX_BATCH_EPISODES
 from ldp.policy_records import PolicyEpisode
+from ldp.policy_training_math import _weighted_returns
 from ldp.values import FormatError
 
 from .actor import NeuralActor
@@ -33,6 +34,8 @@ def _sampled_objective(
     actor: NeuralActor,
     domains: Mapping[str, PreparedDomain],
     samples: Sequence[tuple[str, PolicyEpisode]],
+    *,
+    baseline_values: Mapping[str, list[dict[str, float]]] | None = None,
 ) -> torch.Tensor:
     grouped: dict[str, list[PolicyEpisode]] = defaultdict(list)
     for name, trace in samples:
@@ -43,19 +46,24 @@ def _sampled_objective(
         domain = domains[name]
         environment = domain.domain.environment
         states = {state: index for index, state in enumerate(environment.states)}
-        rows, columns, coefficients = [], [], []
+        rows: list[int] = []
+        columns: list[int] = []
+        coefficients: list[float] = []
         for episode in episodes:
-            for time, (step, future) in enumerate(
-                zip(
-                    episode.steps,
-                    reward_to_go(episode, environment.discount),
-                    strict=True,
-                )
-            ):
-                rows.append(states[step.state])
-                columns.append(actions[step.action])
-                coefficients.append(
+            rows.extend(states[step.state] for step in episode.steps)
+            columns.extend(actions[step.action] for step in episode.steps)
+            if baseline_values is None:
+                coefficients.extend(
                     (environment.discount**time / len(samples)) * future
+                    for time, future in enumerate(
+                        reward_to_go(episode, environment.discount)
+                    )
+                )
+            else:
+                coefficients.extend(
+                    _weighted_returns(
+                        episode, environment, baseline_values[name], len(samples)
+                    )
                 )
         logits = domain.logits(actor).log_softmax(dim=-1)
         selected = logits[rows, columns]
@@ -72,12 +80,16 @@ def on_policy_objective(
     actor: NeuralActor,
     domain: NeuralRolloutDomain,
     episodes: Sequence[PolicyEpisode],
+    *,
+    value_baseline: bool = False,
 ) -> torch.Tensor:
     """Differentiable return-weighted log probability of verified actor rollouts."""
     if not 1 <= len(episodes) <= MAX_BATCH_EPISODES:
         raise FormatError(
             "on-policy objective requires a bounded nonempty episode batch"
         )
+    if not isinstance(value_baseline, bool):
+        raise FormatError("neural on-policy value_baseline must be a boolean")
     if len({item.id for item in episodes}) != len(episodes) or len({
         item.seed for item in episodes
     }) != len(episodes):
@@ -86,6 +98,10 @@ def on_policy_objective(
     policy = prepared.distribution(actor)
     for item in episodes:
         policy.verify(item)
+    baseline_values = {"domain": policy._value_table()} if value_baseline else None
     return _sampled_objective(
-        actor, {"domain": prepared}, [("domain", item) for item in episodes]
+        actor,
+        {"domain": prepared},
+        [("domain", item) for item in episodes],
+        baseline_values=baseline_values,
     )

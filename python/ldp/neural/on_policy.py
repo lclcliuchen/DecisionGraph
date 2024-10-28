@@ -222,8 +222,16 @@ class _NeuralOnPolicyRun:
         batch = self.observations[self._batch_start :]
         before = self.trainer.actor.fingerprint
         samples = [(item.job.environment, item.trace) for item in batch]
+        baselines = None
+        if self.manifest.value_baseline:
+            policies = {item.job.environment: self.policy(item.job) for item in batch}
+            baselines = {
+                name: policy._value_table() for name, policy in policies.items()
+            }
         surrogate = self.trainer._train_step(
-            lambda: _sampled_objective(self.trainer.actor, self.domains, samples),
+            lambda: _sampled_objective(
+                self.trainer.actor, self.domains, samples, baseline_values=baselines
+            ),
             select_weights=self._validate_weights,
         )
         self.updates.append(

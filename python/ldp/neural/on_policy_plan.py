@@ -25,6 +25,7 @@ from .specification import ActorSpec, TrainerSpec
 
 _SCHEMA = "ldp.neural-on-policy.v2"
 _MAX_FEATURE_CELLS = 4_000_000
+_MAX_BASELINE_TERMS = 2_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +154,7 @@ class NeuralOnPolicyManifest:
     epochs: int
     repetitions: int
     max_total_steps: int
+    value_baseline: bool = False
 
     @classmethod
     def from_dict(cls, raw: object) -> NeuralOnPolicyManifest:
@@ -168,6 +170,7 @@ class NeuralOnPolicyManifest:
                 "repetitions",
                 "max_total_steps",
             },
+            optional={"value_baseline"},
         )
         if record["schema"] != _SCHEMA:
             raise FormatError(f"neural on-policy schema must be {_SCHEMA!r}")
@@ -183,6 +186,7 @@ class NeuralOnPolicyManifest:
                 1,
                 _MAX_STEPS,
             ),
+            record.get("value_baseline", False),
         )
         result.validate()
         return result
@@ -194,6 +198,8 @@ class NeuralOnPolicyManifest:
         )
         if self.spec.entropy_weight:
             raise FormatError("neural on-policy training requires zero entropy weight")
+        if not isinstance(self.value_baseline, bool):
+            raise FormatError("neural on-policy value_baseline must be a boolean")
         if any(
             set(environment.actions) != set(self.spec.actor.actions)
             for environment in environments
@@ -212,6 +218,19 @@ class NeuralOnPolicyManifest:
         )
         if features > _MAX_FEATURE_CELLS:
             raise FormatError("neural on-policy plan exceeds its encoded state limit")
+        if self.value_baseline and self._baseline_terms() > _MAX_BASELINE_TERMS:
+            raise FormatError("neural on-policy plan exceeds its value baseline budget")
+
+    def _baseline_terms(self) -> int:
+        return self.epochs * sum(
+            item.environment.horizon
+            * sum(
+                len(outcomes)
+                for state in item.environment.states.values()
+                for outcomes in state.actions.values()
+            )
+            for item in self.training.values()
+        )
 
     @property
     def reserved_episodes(self) -> int:
@@ -226,7 +245,7 @@ class NeuralOnPolicyManifest:
         return self.repetitions * (self.epochs * training + 2 * holdout)
 
     def bindings(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "schema": _SCHEMA,
             "trainer": self.spec.to_dict(),
             "epochs": self.epochs,
@@ -237,6 +256,9 @@ class NeuralOnPolicyManifest:
             },
             "holdout": {name: item.fingerprint for name, item in self.holdout.items()},
         }
+        if self.value_baseline:
+            document["value_baseline"] = True
+        return document
 
     @property
     def fingerprint(self) -> str:
