@@ -528,6 +528,26 @@ report includes sampled returns and separate exact finite-environment returns.
 The optional actor export uses the ordinary neural checkpoint format. Apply
 the manifest's action masks when replaying its masked policies.
 
+Set `value_baseline` to `true` to center each training return with the frozen
+behavior policy's expected value for the visited state and remaining horizon.
+The baseline respects action masks and the declared transition weights. The
+optimizer treats it as fixed during differentiation. The report and SQLite
+checkpoint bind this objective to the training manifest. The baseline adds
+at most two million Bellman transition terms per training plan.
+
+```sh
+ldp neural-policy-train examples/service.neural-value-baseline.json centered.sqlite3 centered.report.json \
+  --max-new-jobs 7
+ldp neural-policy-train examples/service.neural-value-baseline.json centered.sqlite3 centered.report.json \
+  --actor centered.actor.json
+ldp replay-neural-policy-train examples/service.neural-value-baseline.json centered.report.json
+```
+
+The training environment in this example adds 1,000 to either initial action.
+The centered update uses the difference between the observed trajectory and
+the behavior policy's expected return. With seed 21, the frozen actor's
+held-out expected return rises from about 0.685 to 1.307 in eight updates.
+
 ### Train from recorded experience
 
 Create a behavior checkpoint and log its sampled decisions on the two-step
