@@ -17,6 +17,7 @@ if torch is not None:
     from ldp.neural import (
         NeuralActor,
         NeuralOnPolicyManifest,
+        NeuralRolloutDomain,
         on_policy_objective,
         on_policy_plan,
         run_neural_on_policy_training,
@@ -187,3 +188,37 @@ def test_value_baseline_checks_type_and_work_budget_before_running(
     with pytest.raises(FormatError, match="value baseline budget"):
         run_neural_on_policy_training(manifest, checkpoint)
     assert not checkpoint.exists()
+
+
+@pytest.mark.parametrize(
+    ("masks", "message"),
+    [
+        ((("missing", ("allocate",)),), "unknown action mask state"),
+        (
+            (("served", ("allocate",)), ("served", ("defer",))),
+            "duplicate action mask state",
+        ),
+        ((("served", ()),), "nonempty bounded action list"),
+        ((("served", ("unknown",)),), "duplicate or unknown actions"),
+    ],
+)
+def test_direct_neural_domain_rejects_invalid_masks(configuration, masks, message):
+    manifest = NeuralOnPolicyManifest.from_dict(configuration)
+    domain = manifest.training["offset-training"]
+    with pytest.raises(FormatError, match=message):
+        NeuralRolloutDomain(domain.environment, masks)
+
+
+def test_direct_neural_domain_matches_normalized_manifest_binding(configuration):
+    manifest = NeuralOnPolicyManifest.from_dict(configuration)
+    expected = manifest.training["offset-training"]
+    constructed = NeuralRolloutDomain(
+        expected.environment,
+        (
+            ("waiting", ("allocate",)),
+            ("request", ("defer", "allocate")),
+            ("served", ("allocate",)),
+        ),
+    )
+    assert constructed.masks == expected.masks
+    assert constructed.fingerprint == expected.fingerprint

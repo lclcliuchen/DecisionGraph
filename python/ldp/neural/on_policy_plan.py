@@ -35,6 +35,36 @@ class NeuralRolloutDomain:
     environment: PolicyEnvironment
     masks: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
+    def __post_init__(self) -> None:
+        known_actions = set(self.environment.actions)
+        seen = set()
+        restricted = []
+        for state, values in self.masks:
+            state = identifier(state, "action mask state")
+            if state not in self.environment.states:
+                raise FormatError(f"unknown action mask state {state!r}")
+            if state in seen:
+                raise FormatError(f"duplicate action mask state {state!r}")
+            seen.add(state)
+            if not isinstance(values, (list, tuple)) or not 1 <= len(values) <= len(
+                known_actions
+            ):
+                raise FormatError(
+                    f"action mask for {state!r} requires a nonempty bounded action list"
+                )
+            actions = tuple(
+                sorted(identifier(value, "available action") for value in values)
+            )
+            if len(set(actions)) != len(actions) or not known_actions.issuperset(
+                actions
+            ):
+                raise FormatError(
+                    f"action mask for {state!r} has duplicate or unknown actions"
+                )
+            if actions != self.environment.actions:
+                restricted.append((state, actions))
+        object.__setattr__(self, "masks", tuple(sorted(restricted)))
+
     @classmethod
     def from_dict(cls, raw: object) -> NeuralRolloutDomain:
         record = fields(
@@ -49,29 +79,14 @@ class NeuralRolloutDomain:
             raise FormatError(
                 "available_actions must map states to nonempty action lists"
             )
-        restricted = []
+        explicit = []
         for state, values in masks.items():
-            state = identifier(state, "action mask state")
-            if state not in environment.states:
-                raise FormatError(f"unknown action mask state {state!r}")
-            if not isinstance(values, list) or not 1 <= len(values) <= len(
-                environment.actions
-            ):
+            if not isinstance(values, list):
                 raise FormatError(
                     f"action mask for {state!r} requires a nonempty bounded action list"
                 )
-            actions = tuple(
-                sorted(identifier(value, "available action") for value in values)
-            )
-            if len(set(actions)) != len(actions) or not set(actions) <= set(
-                environment.actions
-            ):
-                raise FormatError(
-                    f"action mask for {state!r} has duplicate or unknown actions"
-                )
-            if actions != environment.actions:
-                restricted.append((state, actions))
-        return cls(environment, tuple(sorted(restricted)))
+            explicit.append((state, tuple(values)))
+        return cls(environment, tuple(explicit))
 
     @property
     def fingerprint(self) -> str:
