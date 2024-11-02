@@ -38,7 +38,7 @@ class NeuralRolloutDomain:
     def __post_init__(self) -> None:
         known_actions = set(self.environment.actions)
         seen = set()
-        restricted = []
+        validated = []
         for state, values in self.masks:
             state = identifier(state, "action mask state")
             if state not in self.environment.states:
@@ -52,18 +52,15 @@ class NeuralRolloutDomain:
                 raise FormatError(
                     f"action mask for {state!r} requires a nonempty bounded action list"
                 )
-            actions = tuple(
-                sorted(identifier(value, "available action") for value in values)
-            )
+            actions = tuple(identifier(value, "available action") for value in values)
             if len(set(actions)) != len(actions) or not known_actions.issuperset(
                 actions
             ):
                 raise FormatError(
                     f"action mask for {state!r} has duplicate or unknown actions"
                 )
-            if actions != self.environment.actions:
-                restricted.append((state, actions))
-        object.__setattr__(self, "masks", tuple(sorted(restricted)))
+            validated.append((state, actions))
+        object.__setattr__(self, "masks", tuple(validated))
 
     @classmethod
     def from_dict(cls, raw: object) -> NeuralRolloutDomain:
@@ -86,7 +83,13 @@ class NeuralRolloutDomain:
                     f"action mask for {state!r} requires a nonempty bounded action list"
                 )
             explicit.append((state, tuple(values)))
-        return cls(environment, tuple(explicit))
+        parsed = cls(environment, tuple(explicit))
+        restricted = (
+            (state, tuple(sorted(actions)))
+            for state, actions in parsed.masks
+            if len(actions) < len(environment.actions)
+        )
+        return cls(environment, tuple(sorted(restricted)))
 
     @property
     def fingerprint(self) -> str:

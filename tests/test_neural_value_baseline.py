@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from ldp.experiment import ReplayMismatchError
+from ldp.formats import document_hash
 from ldp.values import FormatError
 
 try:
@@ -209,16 +210,25 @@ def test_direct_neural_domain_rejects_invalid_masks(configuration, masks, messag
         NeuralRolloutDomain(domain.environment, masks)
 
 
-def test_direct_neural_domain_matches_normalized_manifest_binding(configuration):
+def test_direct_neural_domain_keeps_the_legacy_mask_identity(configuration):
     manifest = NeuralOnPolicyManifest.from_dict(configuration)
     expected = manifest.training["offset-training"]
-    constructed = NeuralRolloutDomain(
-        expected.environment,
-        (
-            ("waiting", ("allocate",)),
-            ("request", ("defer", "allocate")),
-            ("served", ("allocate",)),
-        ),
+    masks = (
+        ("waiting", ("allocate",)),
+        ("request", ("defer", "allocate")),
+        ("served", ("allocate",)),
     )
-    assert constructed.masks == expected.masks
-    assert constructed.fingerprint == expected.fingerprint
+    constructed = NeuralRolloutDomain(expected.environment, masks)
+    legacy_identity = document_hash({
+        "environment_sha256": expected.environment.fingerprint,
+        "masks": dict(masks),
+    })
+    assert constructed.fingerprint == legacy_identity
+    actor = NeuralActor(manifest.spec.actor, seed=manifest.spec.seed)
+    binding = constructed.bind(actor)
+    assert binding.probabilities == expected.bind(actor).probabilities
+    assert binding.fingerprint == document_hash([
+        "ldp.masked-neural-policy.v2",
+        actor.fingerprint,
+        legacy_identity,
+    ])
