@@ -17,7 +17,7 @@ from ldp.policy_batch import (
     _distinct_environments,
 )
 from ldp.policy_batch_checkpoint import MAX_BATCH_EPISODES
-from ldp.values import FormatError, identifier, integer
+from ldp.values import FormatError, identifier, integer, number
 
 from .actor import NeuralActor, _masked_action_logits
 from .batch import EnvironmentBatch
@@ -26,6 +26,7 @@ from .specification import ActorSpec, TrainerSpec
 _SCHEMA = "ldp.neural-on-policy.v2"
 _MAX_FEATURE_CELLS = 4_000_000
 _MAX_BASELINE_TERMS = 2_000_000
+_MAX_REUSE_DECISIONS = 1_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +163,33 @@ def _domains(raw: object) -> Mapping[str, NeuralRolloutDomain]:
     return MappingProxyType(dict(sorted(domains.items())))
 
 
+def _clip_ratio(value: object) -> float:
+    clip = number(value, "rollout reuse clip ratio")
+    if not 0 < clip < 1:
+        raise FormatError("rollout reuse clip ratio must be between zero and one")
+    return clip
+
+
+@dataclass(frozen=True, slots=True)
+class RolloutReuseSettings:
+    """Bound updates and clipping around a sampled actor's probabilities."""
+
+    updates: int
+    clip_ratio: float
+
+    def __post_init__(self) -> None:
+        integer(self.updates, "rollout reuse updates", 2, 8)
+        _clip_ratio(self.clip_ratio)
+
+    @classmethod
+    def from_dict(cls, raw: object) -> RolloutReuseSettings:
+        data = fields(raw, "rollout reuse settings", required={"updates", "clip_ratio"})
+        return cls(data["updates"], data["clip_ratio"])
+
+    def to_dict(self) -> dict[str, object]:
+        return {"updates": self.updates, "clip_ratio": self.clip_ratio}
+
+
 @dataclass(frozen=True, slots=True)
 class NeuralOnPolicyManifest:
     """Fixed training epochs and independent evaluation with bounded rollouts."""
@@ -173,6 +201,7 @@ class NeuralOnPolicyManifest:
     repetitions: int
     max_total_steps: int
     value_baseline: bool = False
+    rollout_reuse: RolloutReuseSettings | None = None
 
     @classmethod
     def from_dict(cls, raw: object) -> NeuralOnPolicyManifest:
@@ -188,7 +217,7 @@ class NeuralOnPolicyManifest:
                 "repetitions",
                 "max_total_steps",
             },
-            optional={"value_baseline"},
+            optional={"value_baseline", "rollout_reuse"},
         )
         if record["schema"] != _SCHEMA:
             raise FormatError(f"neural on-policy schema must be {_SCHEMA!r}")
@@ -205,6 +234,9 @@ class NeuralOnPolicyManifest:
                 _MAX_STEPS,
             ),
             record.get("value_baseline", False),
+            RolloutReuseSettings.from_dict(record["rollout_reuse"])
+            if "rollout_reuse" in record
+            else None,
         )
         result.validate()
         return result
@@ -238,6 +270,18 @@ class NeuralOnPolicyManifest:
             raise FormatError("neural on-policy plan exceeds its encoded state limit")
         if self.value_baseline and self._baseline_terms() > _MAX_BASELINE_TERMS:
             raise FormatError("neural on-policy plan exceeds its value baseline budget")
+        if self.rollout_reuse is not None:
+            if not isinstance(self.rollout_reuse, RolloutReuseSettings):
+                raise FormatError(
+                    "neural on-policy rollout reuse must use rollout reuse settings"
+                )
+            if (
+                self._reserved_training_steps * self.rollout_reuse.updates
+                > _MAX_REUSE_DECISIONS
+            ):
+                raise FormatError(
+                    "neural on-policy plan exceeds its rollout reuse decision budget"
+                )
 
     def _baseline_terms(self) -> int:
         return self.epochs * sum(
@@ -257,10 +301,23 @@ class NeuralOnPolicyManifest:
         )
 
     @property
-    def reserved_steps(self) -> int:
+    def _reserved_training_steps(self) -> int:
         training = sum(item.environment.horizon for item in self.training.values())
+        return self.repetitions * self.epochs * training
+
+    @property
+    def reserved_steps(self) -> int:
         holdout = sum(item.environment.horizon for item in self.holdout.values())
-        return self.repetitions * (self.epochs * training + 2 * holdout)
+        return self._reserved_training_steps + 2 * self.repetitions * holdout
+
+    @property
+    def reserved_updates(self) -> int:
+        size = self.spec.batch_size
+        batches_per_epoch = (len(self.training) + size - 1) // size
+        steps_per_batch = (
+            1 if self.rollout_reuse is None else self.rollout_reuse.updates
+        )
+        return self.epochs * batches_per_epoch * steps_per_batch
 
     def bindings(self) -> dict[str, object]:
         document: dict[str, object] = {
@@ -276,6 +333,8 @@ class NeuralOnPolicyManifest:
         }
         if self.value_baseline:
             document["value_baseline"] = True
+        if self.rollout_reuse is not None:
+            document["rollout_reuse"] = self.rollout_reuse.to_dict()
         return document
 
     @property

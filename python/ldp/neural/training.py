@@ -197,7 +197,7 @@ class PolicyTrainer:
 
     def _train_step(
         self,
-        objective: Callable[[], torch.Tensor],
+        objective: Callable[[], torch.Tensor] | torch.Tensor,
         *,
         select_weights: _WeightSelector | None = None,
     ) -> float:
@@ -208,7 +208,7 @@ class PolicyTrainer:
         self.actor.zero_grad(set_to_none=True)
         try:
             with torch.enable_grad():
-                mean = objective()
+                mean = objective() if callable(objective) else objective
                 value = mean.item()
                 if not math.isfinite(value):
                     raise EvaluationError("minibatch objective is not finite")

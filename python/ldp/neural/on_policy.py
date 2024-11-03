@@ -27,8 +27,9 @@ from ldp.values import FormatError
 
 from .actor import NeuralActor, _masked_action_logits
 from .checkpoint import NeuralCheckpoint
-from .on_policy_math import _sampled_objective
+from .on_policy_math import _rollout_credits, _sampled_objective
 from .on_policy_plan import NeuralOnPolicyManifest, PreparedDomain
+from .rollout_reuse import ClippedRolloutMetrics, _ClippedBatch
 from .training import PolicyTrainer
 
 _REPORT_SCHEMA = "ldp.neural-on-policy-report.v2"
@@ -118,9 +119,11 @@ class NeuralOnPolicyUpdate:
     episodes: int
     mean_return: float
     surrogate: float
+    reuse_iteration: int | None = None
+    clipping: ClippedRolloutMetrics | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "step": self.step,
             "behavior_actor_sha256": self.behavior_fingerprint,
             "updated_actor_sha256": self.updated_fingerprint,
@@ -128,6 +131,12 @@ class NeuralOnPolicyUpdate:
             "mean_discounted_return": self.mean_return,
             "sampled_surrogate": self.surrogate,
         }
+        if self.clipping is not None:
+            result["rollout_reuse"] = {
+                "iteration": self.reuse_iteration,
+                **self.clipping.to_dict(),
+            }
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +149,7 @@ class NeuralOnPolicyReport:
     complete: bool
 
     def summary(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "complete": self.complete,
             "updates": len(self.updates),
             "committed_episodes": len(self.observations),
@@ -152,6 +161,9 @@ class NeuralOnPolicyReport:
             ],
             "exact_holdout": list(self.exact_holdout),
         }
+        if self.manifest.rollout_reuse is not None:
+            result["reserved_updates"] = self.manifest.reserved_updates
+        return result
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -228,22 +240,43 @@ class _NeuralOnPolicyRun:
             baselines = {
                 name: policy._value_table() for name, policy in policies.items()
             }
-        surrogate = self.trainer._train_step(
-            lambda: _sampled_objective(
-                self.trainer.actor, self.domains, samples, baseline_values=baselines
-            ),
-            select_weights=self._validate_weights,
+        actor = self.trainer.actor
+        credit_batches = _rollout_credits(
+            actor, self.domains, samples, baseline_values=baselines
         )
-        self.updates.append(
-            NeuralOnPolicyUpdate(
-                self.trainer.completed_steps,
-                before,
-                self.trainer.actor.fingerprint,
-                len(samples),
-                mean(trace.discounted_return for _, trace in samples),
-                surrogate,
+        mean_return = mean(trace.discounted_return for _, trace in samples)
+        settings = self.manifest.rollout_reuse
+        reuse = (
+            None
+            if settings is None
+            else _ClippedBatch.freeze(actor, credit_batches, settings.clip_ratio)
+        )
+        steps = 1 if settings is None else settings.updates
+        for iteration in range(1, steps + 1):
+            if reuse is None:
+                clipping = None
+                surrogate = self.trainer._train_step(
+                    lambda: _sampled_objective(actor, credit_batches),
+                    select_weights=self._validate_weights,
+                )
+            else:
+                with torch.enable_grad():
+                    objective, clipping = reuse.objective(actor)
+                surrogate = self.trainer._train_step(
+                    objective, select_weights=self._validate_weights
+                )
+            self.updates.append(
+                NeuralOnPolicyUpdate(
+                    self.trainer.completed_steps,
+                    before,
+                    actor.fingerprint,
+                    len(samples),
+                    mean_return,
+                    surrogate,
+                    iteration if clipping is not None else None,
+                    clipping,
+                )
             )
-        )
         self._batch_start = len(self.observations)
         self._policies.clear()
 

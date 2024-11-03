@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 import torch
 
 from ldp.decision import EvaluationError
-from ldp.policy import _finite_sum
+from ldp.policy import PolicyDistribution, _finite_sum
 from ldp.policy_batch_checkpoint import MAX_BATCH_EPISODES
 from ldp.policy_records import PolicyEpisode
 from ldp.policy_training_math import _weighted_returns
@@ -30,17 +31,35 @@ def reward_to_go(episode: PolicyEpisode, discount: float) -> tuple[float, ...]:
     return tuple(reversed(result))
 
 
-def _sampled_objective(
+@dataclass(frozen=True, slots=True)
+class _RolloutCredits:
+    domain: PreparedDomain
+    rows: torch.Tensor
+    columns: torch.Tensor
+    weights: torch.Tensor
+
+    def log_probabilities(self, actor: NeuralActor) -> torch.Tensor:
+        selected = self.domain.logits(actor).log_softmax(dim=-1)[
+            self.rows, self.columns
+        ]
+        if not selected.isfinite().all().item():
+            raise EvaluationError(
+                "on-policy sampled action log probabilities are not finite"
+            )
+        return selected
+
+
+def _rollout_credits(
     actor: NeuralActor,
     domains: Mapping[str, PreparedDomain],
     samples: Sequence[tuple[str, PolicyEpisode]],
     *,
     baseline_values: Mapping[str, list[dict[str, float]]] | None = None,
-) -> torch.Tensor:
+) -> tuple[_RolloutCredits, ...]:
     grouped: dict[str, list[PolicyEpisode]] = defaultdict(list)
     for name, trace in samples:
         grouped[name].append(trace)
-    terms = []
+    credit_batches = []
     actions = {name: index for index, name in enumerate(actor.spec.actions)}
     for name, episodes in sorted(grouped.items()):
         domain = domains[name]
@@ -65,25 +84,31 @@ def _sampled_objective(
                         episode, environment, baseline_values[name], len(samples)
                     )
                 )
-        logits = domain.logits(actor).log_softmax(dim=-1)
-        selected = logits[rows, columns]
-        if not selected.isfinite().all().item():
-            raise EvaluationError(
-                "on-policy sampled action log probabilities are not finite"
+        credit_batches.append(
+            _RolloutCredits(
+                domain,
+                torch.tensor(rows, dtype=torch.long, device="cpu"),
+                torch.tensor(columns, dtype=torch.long, device="cpu"),
+                torch.tensor(coefficients, dtype=torch.float64, device="cpu"),
             )
-        weights = torch.tensor(coefficients, dtype=torch.float64, device="cpu")
-        terms.append((selected * weights).sum())
-    return torch.stack(terms).sum()
+        )
+    return tuple(credit_batches)
 
 
-def on_policy_objective(
+def _sampled_objective(
+    actor: NeuralActor, credit_batches: tuple[_RolloutCredits, ...]
+) -> torch.Tensor:
+    return torch.stack([
+        (pack.log_probabilities(actor) * pack.weights).sum() for pack in credit_batches
+    ]).sum()
+
+
+def _verify_rollout_batch(
     actor: NeuralActor,
     domain: NeuralRolloutDomain,
     episodes: Sequence[PolicyEpisode],
-    *,
-    value_baseline: bool = False,
-) -> torch.Tensor:
-    """Differentiable return-weighted log probability of verified actor rollouts."""
+    value_baseline: bool,
+) -> tuple[PreparedDomain, PolicyDistribution]:
     if not 1 <= len(episodes) <= MAX_BATCH_EPISODES:
         raise FormatError(
             "on-policy objective requires a bounded nonempty episode batch"
@@ -98,10 +123,23 @@ def on_policy_objective(
     policy = prepared.distribution(actor)
     for item in episodes:
         policy.verify(item)
+    return prepared, policy
+
+
+def on_policy_objective(
+    actor: NeuralActor,
+    domain: NeuralRolloutDomain,
+    episodes: Sequence[PolicyEpisode],
+    *,
+    value_baseline: bool = False,
+) -> torch.Tensor:
+    """Differentiable return-weighted log probability of verified actor rollouts."""
+    prepared, policy = _verify_rollout_batch(actor, domain, episodes, value_baseline)
     baseline_values = {"domain": policy._value_table()} if value_baseline else None
-    return _sampled_objective(
+    credit_batches = _rollout_credits(
         actor,
         {"domain": prepared},
         [("domain", item) for item in episodes],
         baseline_values=baseline_values,
     )
+    return _sampled_objective(actor, credit_batches)

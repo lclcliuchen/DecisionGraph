@@ -29,9 +29,14 @@ from .on_policy import (
     verify_neural_on_policy_training,
 )
 from .on_policy_math import on_policy_objective
-from .on_policy_plan import NeuralOnPolicyManifest, NeuralRolloutDomain
+from .on_policy_plan import (
+    NeuralOnPolicyManifest,
+    NeuralRolloutDomain,
+    RolloutReuseSettings,
+)
 from .replay_buffer import ReplayBuffer
 from .replay_training import ReplayCheckpoint, ReplayTrainer
+from .rollout_reuse import ClippedRolloutMetrics, clipped_rollout_objective
 from .specification import ActorSpec, Feature, TrainerSpec
 from .training import NeuralEvaluation, PolicyTrainer, evaluate_actor
 
@@ -43,6 +48,7 @@ __all__ = [
     "AdaptiveReplayTrainer",
     "AsyncNeuralActor",
     "BatchTimingStats",
+    "ClippedRolloutMetrics",
     "ConservativeReplayCheckpoint",
     "ConservativeReplaySettings",
     "ConservativeReplayTrainer",
@@ -65,8 +71,10 @@ __all__ = [
     "ReplayBuffer",
     "ReplayCheckpoint",
     "ReplayTrainer",
+    "RolloutReuseSettings",
     "TrainerSpec",
     "ValidatedImitationTrainer",
+    "clipped_rollout_objective",
     "evaluate_actor",
     "masked_weighted_mse",
     "on_policy_objective",
