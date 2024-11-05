@@ -940,7 +940,9 @@ def _neural_policy_training(command: argparse.Namespace) -> dict[str, object]:
     )
     if command.command == "replay-neural-policy-train":
         raw = _read_bounded_json(command.report, label="neural on-policy report")
-        return verify_neural_on_policy_training(manifest, raw).summary()
+        return verify_neural_on_policy_training(manifest, raw).summary(
+            include_reuse_diagnostics=True
+        )
     _protect_inputs(command.checkpoint, command.manifest)
     _protect_inputs(command.report, command.manifest, command.checkpoint)
     if command.actor is not None:
@@ -957,7 +959,7 @@ def _neural_policy_training(command: argparse.Namespace) -> dict[str, object]:
     write_document(command.report, report.to_dict())
     if command.actor is not None:
         report.actor_checkpoint.save(command.actor)
-    return report.summary()
+    return report.summary(include_reuse_diagnostics=True)
 
 
 def _environments(paths: Sequence[Path]) -> list[PolicyEnvironment]:

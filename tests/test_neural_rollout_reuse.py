@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.experiment import ReplayMismatchError
+from ldp.policy_batch_checkpoint import PolicyBatchCheckpoint
 from ldp.values import FormatError
 
 try:
@@ -18,6 +20,7 @@ if torch is not None:
     from ldp.neural import (
         NeuralActor,
         NeuralOnPolicyManifest,
+        PolicyTrainer,
         RolloutReuseSettings,
         clipped_rollout_objective,
         on_policy_plan,
@@ -39,14 +42,19 @@ def one_torch_thread():
 
 
 @pytest.fixture
-def manifest():
+def manifest_document():
     fixture = (
         Path(__file__).resolve().parents[1]
         / "examples/service.neural-value-baseline.json"
     )
     data = json.loads(fixture.read_text(encoding="utf-8"))
     data["rollout_reuse"] = {"updates": 3, "clip_ratio": 0.2}
-    return NeuralOnPolicyManifest.from_dict(data)
+    return data
+
+
+@pytest.fixture
+def manifest(manifest_document):
+    return NeuralOnPolicyManifest.from_dict(manifest_document)
 
 
 def _traces(actor, domain):
@@ -176,3 +184,52 @@ def test_optimizer_reuse_validates_bounds_before_checkpoint_creation(
     with pytest.raises(FormatError, match="reuse decision budget"):
         run_neural_on_policy_training(manifest, checkpoint)
     assert not checkpoint.exists()
+
+
+def test_restart_replays_optimizer_passes_after_an_interrupted_batch(
+    manifest, tmp_path, monkeypatch
+):
+    checkpoint = tmp_path / "interrupted.sqlite3"
+    apply = PolicyTrainer._train_step
+
+    def interrupt_after_first_pass(self, objective, *, select_weights):
+        if self.completed_steps == 1:
+            raise RuntimeError("interrupted second optimizer pass")
+        return apply(self, objective, select_weights=select_weights)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(PolicyTrainer, "_train_step", interrupt_after_first_pass)
+        with pytest.raises(RuntimeError, match="interrupted second optimizer pass"):
+            run_neural_on_policy_training(manifest, checkpoint)
+    committed = PolicyBatchCheckpoint(checkpoint, manifest.fingerprint).load()
+    assert len(committed) == 1
+    resumed = run_neural_on_policy_training(manifest, checkpoint)
+    direct = run_neural_on_policy_training(manifest, tmp_path / "fresh.sqlite3")
+    assert resumed.observations[0].trace == committed[0]
+    assert resumed.to_dict() == direct.to_dict()
+
+
+def test_cli_reports_clipping_at_partial_and_complete_boundaries(
+    manifest_document, tmp_path, capsys
+):
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest_document), encoding="utf-8")
+    report = tmp_path / "report.json"
+    command = [
+        "neural-policy-train",
+        str(manifest_path),
+        str(tmp_path / "run.sqlite3"),
+        str(report),
+    ]
+
+    assert main([*command, "--max-new-jobs", "0"]) == 0
+    pending = json.loads(capsys.readouterr().out)["rollout_reuse"]
+    assert pending["decisions"] == 0
+    assert pending["clip_fraction"] is None
+    assert pending["min_log_ratio"] is None
+    assert main(command) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert main(["replay-neural-policy-train", str(manifest_path), str(report)]) == 0
+    assert json.loads(capsys.readouterr().out) == summary
+    assert summary["rollout_reuse"]["decisions"] == 48
+    assert summary["rollout_reuse"]["clipped"] > 0

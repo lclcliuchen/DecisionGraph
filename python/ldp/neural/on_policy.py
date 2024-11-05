@@ -148,7 +148,7 @@ class NeuralOnPolicyReport:
     exact_holdout: tuple[dict[str, object], ...]
     complete: bool
 
-    def summary(self) -> dict[str, object]:
+    def summary(self, *, include_reuse_diagnostics: bool = False) -> dict[str, object]:
         result: dict[str, object] = {
             "complete": self.complete,
             "updates": len(self.updates),
@@ -161,8 +161,27 @@ class NeuralOnPolicyReport:
             ],
             "exact_holdout": list(self.exact_holdout),
         }
-        if self.manifest.rollout_reuse is not None:
+        settings = self.manifest.rollout_reuse
+        if settings is not None:
             result["reserved_updates"] = self.manifest.reserved_updates
+            if include_reuse_diagnostics:
+                metrics = [
+                    item.clipping for item in self.updates if item.clipping is not None
+                ]
+                decisions = sum(item.decisions for item in metrics)
+                clipped = sum(item.clipped for item in metrics)
+                result["rollout_reuse"] = {
+                    **settings.to_dict(),
+                    "decisions": decisions,
+                    "clipped": clipped,
+                    "clip_fraction": clipped / decisions if decisions else None,
+                    "min_log_ratio": min(
+                        (item.min_log_ratio for item in metrics), default=None
+                    ),
+                    "max_log_ratio": max(
+                        (item.max_log_ratio for item in metrics), default=None
+                    ),
+                }
         return result
 
     def to_dict(self) -> dict[str, object]:
