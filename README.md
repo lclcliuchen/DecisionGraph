@@ -548,6 +548,38 @@ The centered update uses the difference between the observed trajectory and
 the behavior policy's expected return. With seed 21, the frozen actor's
 held-out expected return rises from about 0.685 to 1.307 in eight updates.
 
+### Reuse a frozen rollout batch
+
+`rollout_reuse` sets the number of optimizer updates per sampled batch, from
+two to eight, and a `clip_ratio` between zero and one. Each update compares
+its selected-action probabilities with those of the actor that sampled the
+batch. The objective caps the contribution of a positive advantage when its
+probability ratio is too high, and a negative advantage when its ratio is too
+low. An enabled value baseline is computed once from the frozen actor.
+
+```sh
+python - <<'PY'
+import json
+from pathlib import Path
+
+settings = json.loads(
+    Path("examples/service.neural-value-baseline.json").read_text(encoding="utf-8")
+)
+settings["rollout_reuse"] = {"updates": 3, "clip_ratio": 0.2}
+Path("rollout-reuse.json").write_text(json.dumps(settings), encoding="utf-8")
+PY
+ldp neural-policy-train rollout-reuse.json reuse.sqlite3 reuse.report.json --max-new-jobs 3
+ldp neural-policy-train rollout-reuse.json reuse.sqlite3 reuse.report.json
+ldp replay-neural-policy-train rollout-reuse.json reuse.report.json
+```
+
+The example reuses eight training episodes for 24 optimizer updates. The
+SQLite log keeps one entry per episode, and resume rebuilds every optimizer
+pass from those entries. The CLI summarizes how many decision terms were
+clipped and the observed range of log probability ratios. The report records
+those diagnostics per update. The training plan caps the total number of
+decision terms processed by all reuse passes.
+
 ### Train from recorded experience
 
 Create a behavior checkpoint and log its sampled decisions on the two-step
