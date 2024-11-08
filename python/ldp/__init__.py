@@ -48,6 +48,11 @@ from .policy_batch import (
     verify_policy_batch,
 )
 from .policy_optimizer import PolicyOptimization, PolicyUpdate, optimize_policy
+from .policy_pairing import (
+    HoldoutReturnPair,
+    PairedHoldoutReturns,
+    pair_holdout_returns,
+)
 from .policy_records import PolicyEpisode, PolicyStep
 from .policy_training import (
     PolicyTrainingManifest,
@@ -94,11 +99,13 @@ __all__ = [
     "GradientRequest",
     "GraphAdjoints",
     "HoldoutResult",
+    "HoldoutReturnPair",
     "Kind",
     "ModuleGraph",
     "ModuleOrigin",
     "OffPolicyReport",
     "OffPolicySettings",
+    "PairedHoldoutReturns",
     "PolicyBatchManifest",
     "PolicyBatchReport",
     "PolicyEnvironment",
@@ -129,6 +136,7 @@ __all__ = [
     "evaluate_off_policy",
     "optimize_policy",
     "optimize_trust_region",
+    "pair_holdout_returns",
     "policy_fisher",
     "run_case",
     "run_episode",
