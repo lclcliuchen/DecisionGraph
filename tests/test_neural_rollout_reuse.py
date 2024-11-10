@@ -233,3 +233,44 @@ def test_cli_reports_clipping_at_partial_and_complete_boundaries(
     assert json.loads(capsys.readouterr().out) == summary
     assert summary["rollout_reuse"]["decisions"] == 48
     assert summary["rollout_reuse"]["clipped"] > 0
+
+
+def test_neural_cli_pairs_holdout_only_after_both_actors_are_observed(
+    manifest_document, tmp_path, capsys
+):
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest_document), encoding="utf-8")
+    report = tmp_path / "report.json"
+    command = [
+        "neural-policy-train",
+        str(manifest_path),
+        str(tmp_path / "run.sqlite3"),
+        str(report),
+        "--paired-holdout",
+    ]
+    assert main([*command, "--max-new-jobs", "9"]) == 0
+    [partial] = json.loads(capsys.readouterr().out)["paired_holdout"]
+    assert partial["paired_episodes"] == 0
+    assert partial["baseline_unpaired"] == 1
+    assert partial["trained_unpaired"] == 0
+    assert partial["exact_return_change"] is None
+
+    assert main(command) == 0
+    summary = json.loads(capsys.readouterr().out)
+    [paired] = summary["paired_holdout"]
+    [baseline, trained] = summary["exact_holdout"]
+    assert paired["paired_episodes"] == paired["expected_pairs"] == 1
+    assert paired["exact_return_change"] == pytest.approx(
+        trained["expected_return"] - baseline["expected_return"]
+    )
+    assert paired["standard_error"] is None
+    assert (
+        main([
+            "replay-neural-policy-train",
+            str(manifest_path),
+            str(report),
+            "--paired-holdout",
+        ])
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out) == summary

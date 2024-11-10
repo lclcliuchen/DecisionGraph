@@ -31,6 +31,7 @@ from .policy_batch import (
 )
 from .policy_batch_checkpoint import MAX_BATCH_EPISODES, PolicyBatchCheckpoint
 from .policy_optimizer import _with_literals
+from .policy_pairing import pair_holdout_returns
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode
 from .policy_training_math import clip_gradient, sampled_gradient
 from .values import FormatError, Kind, identifier, integer, number
@@ -314,8 +315,8 @@ class PolicyTrainingReport:
     graph_fingerprint: str
     complete: bool
 
-    def summary(self) -> dict[str, object]:
-        return {
+    def summary(self, *, include_holdout_pairs: bool = False) -> dict[str, object]:
+        result: dict[str, object] = {
             "complete": self.complete,
             "committed_episodes": len(self.observations),
             "reserved_episodes": self.manifest.reserved_episodes,
@@ -326,6 +327,14 @@ class PolicyTrainingReport:
                 metric.to_dict() for metric in _metrics(self.observations, "holdout")
             ],
         }
+        if include_holdout_pairs:
+            result["paired_holdout"] = [
+                row.to_dict()
+                for row in pair_holdout_returns(
+                    self.observations, self.manifest.holdout, self.manifest.repetitions
+                )
+            ]
+        return result
 
     def to_dict(self) -> dict[str, object]:
         return {

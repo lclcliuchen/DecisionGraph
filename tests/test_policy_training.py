@@ -283,9 +283,19 @@ def test_training_cli_partial_resume_and_holdout_replay(tmp_path, capsys):
     before = json.loads(capsys.readouterr().out)
     assert before["trained_epochs"] == 0
     assert before["holdout"] == []
-    assert main(("policy-train", *arguments, "--workers", "2")) == 0
+    assert main(("policy-train", *arguments, "--workers", "2", "--paired-holdout")) == 0
     done = json.loads(capsys.readouterr().out)
     assert done["trained_epochs"] == 3
     assert math.isclose(done["holdout"][-1]["mean_discounted_return"], 0.8)
-    assert main(("replay-policy-train", str(EXAMPLE), str(report))) == 0
+    [paired] = done["paired_holdout"]
+    assert paired["paired_episodes"] == paired["expected_pairs"] == 4
+    assert paired["exact_return_change"] is None
+    assert (
+        "paired_holdout"
+        not in json.loads(report.read_text(encoding="utf-8"))["summary"]
+    )
+    assert (
+        main(("replay-policy-train", str(EXAMPLE), str(report), "--paired-holdout"))
+        == 0
+    )
     assert json.loads(capsys.readouterr().out) == done

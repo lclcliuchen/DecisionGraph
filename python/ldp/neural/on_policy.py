@@ -22,8 +22,9 @@ from ldp.policy_batch import (
     _verify_job,
 )
 from ldp.policy_batch_checkpoint import MAX_BATCH_EPISODES, PolicyBatchCheckpoint
+from ldp.policy_pairing import PairedHoldoutReturns, pair_holdout_returns
 from ldp.policy_records import PolicyEpisode
-from ldp.values import FormatError
+from ldp.values import FormatError, number
 
 from .actor import NeuralActor, _masked_action_logits
 from .checkpoint import NeuralCheckpoint
@@ -148,7 +149,32 @@ class NeuralOnPolicyReport:
     exact_holdout: tuple[dict[str, object], ...]
     complete: bool
 
-    def summary(self, *, include_reuse_diagnostics: bool = False) -> dict[str, object]:
+    def _paired_holdout(self) -> tuple[PairedHoldoutReturns, ...]:
+        exact_returns = None
+        if self.complete:
+            values = {
+                (row["environment"], row["policy"]): number(
+                    row["expected_return"], "exact holdout return"
+                )
+                for row in self.exact_holdout
+            }
+            exact_returns = {
+                name: (values[name, "baseline"], values[name, "trained"])
+                for name in self.manifest.holdout
+            }
+        return pair_holdout_returns(
+            self.observations,
+            self.manifest.holdout,
+            self.manifest.repetitions,
+            exact_returns=exact_returns,
+        )
+
+    def summary(
+        self,
+        *,
+        include_reuse_diagnostics: bool = False,
+        include_holdout_pairs: bool = False,
+    ) -> dict[str, object]:
         result: dict[str, object] = {
             "complete": self.complete,
             "updates": len(self.updates),
@@ -182,6 +208,8 @@ class NeuralOnPolicyReport:
                         (item.max_log_ratio for item in metrics), default=None
                     ),
                 }
+        if include_holdout_pairs:
+            result["paired_holdout"] = [row.to_dict() for row in self._paired_holdout()]
         return result
 
     def to_dict(self) -> dict[str, object]:

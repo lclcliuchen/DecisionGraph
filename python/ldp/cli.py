@@ -288,6 +288,12 @@ def _policy_batch_parsers(add_parser: Callable[..., argparse.ArgumentParser]) ->
             if command is batch or command is replay
             else _policy_training
         )
+    for command in (train, replay_train):
+        command.add_argument(
+            "--paired-holdout",
+            action="store_true",
+            help="report matched holdout return changes",
+        )
 
 
 def _neural_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -342,6 +348,11 @@ def _neural_policy_training_parsers(
             command.add_argument("--max-in-flight", type=int)
             command.add_argument("--max-new-jobs", type=int, default=MAX_BATCH_EPISODES)
         command.add_argument("report", type=Path)
+        command.add_argument(
+            "--paired-holdout",
+            action="store_true",
+            help="report matched holdout return changes",
+        )
         command.set_defaults(handler=_neural_policy_training)
 
 
@@ -697,12 +708,13 @@ def _policy_training(command: argparse.Namespace) -> dict[str, object]:
             raise FormatError(
                 "policy training report exceeds the replay document size limit"
             )
+        summary = report.summary(include_holdout_pairs=command.paired_holdout)
         write_document(command.report, document)
-    else:
-        report = verify_policy_training(
-            manifest, _read_bounded_json(command.report, label="policy training report")
-        )
-    return report.summary()
+        return summary
+    report = verify_policy_training(
+        manifest, _read_bounded_json(command.report, label="policy training report")
+    )
+    return report.summary(include_holdout_pairs=command.paired_holdout)
 
 
 def _policy(command: argparse.Namespace) -> dict[str, object]:
@@ -941,7 +953,7 @@ def _neural_policy_training(command: argparse.Namespace) -> dict[str, object]:
     if command.command == "replay-neural-policy-train":
         raw = _read_bounded_json(command.report, label="neural on-policy report")
         return verify_neural_on_policy_training(manifest, raw).summary(
-            include_reuse_diagnostics=True
+            include_reuse_diagnostics=True, include_holdout_pairs=command.paired_holdout
         )
     _protect_inputs(command.checkpoint, command.manifest)
     _protect_inputs(command.report, command.manifest, command.checkpoint)
@@ -956,10 +968,13 @@ def _neural_policy_training(command: argparse.Namespace) -> dict[str, object]:
         max_in_flight=command.max_in_flight,
         max_new_jobs=command.max_new_jobs,
     )
+    summary = report.summary(
+        include_reuse_diagnostics=True, include_holdout_pairs=command.paired_holdout
+    )
     write_document(command.report, report.to_dict())
     if command.actor is not None:
         report.actor_checkpoint.save(command.actor)
-    return report.summary(include_reuse_diagnostics=True)
+    return summary
 
 
 def _environments(paths: Sequence[Path]) -> list[PolicyEnvironment]:
