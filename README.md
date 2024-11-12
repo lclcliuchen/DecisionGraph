@@ -580,6 +580,23 @@ clipped and the observed range of log probability ratios. The report records
 those diagnostics per update. The training plan caps the total number of
 decision terms processed by all reuse passes.
 
+### Compare paired holdout returns
+
+Use `--paired-holdout` with scalar or neural training and replay. The CLI
+pairs the baseline and trained episodes by environment, repetition, and
+seed. It reports each return change, the mean change, and the standard
+error of that mean when at least two pairs exist.
+
+```sh
+ldp replay-policy-train examples/service.policy-training.json scalar.report.json --paired-holdout
+ldp replay-neural-policy-train rollout-reuse.json reuse.report.json --paired-holdout
+```
+
+If a run pauses during holdout, unpaired episodes appear in separate counts
+and complete pairs contribute to the statistics. For a completed neural run,
+the summary also includes the exact expected return change in the declared
+environment. Replay derives these summaries from the saved observations.
+
 ### Train from recorded experience
 
 Create a behavior checkpoint and log its sampled decisions on the two-step
