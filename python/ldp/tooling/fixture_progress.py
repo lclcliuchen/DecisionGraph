@@ -81,6 +81,16 @@ class ToolFixtureProgress:
     def complete(self) -> bool:
         return self.stop_reason is not None
 
+    def summary(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "episode_sha256": self.episode_fingerprint,
+            "fixture_sha256": self.fixture_fingerprint,
+            "attempts": len(self.attempts),
+            "complete": self.complete,
+            "stop_reason": self.stop_reason,
+        }
+
     def to_dict(self) -> dict[str, object]:
         document: dict[str, object] = {
             "schema": _PROGRESS_SCHEMA,

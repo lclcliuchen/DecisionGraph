@@ -56,9 +56,13 @@ from .tooling import (
     ModelTransport,
     RetrievalLimits,
     ToolEpisode,
+    ToolFixture,
+    ToolFixtureProgress,
     ToolTranscript,
+    iter_tool_fixture,
     run_tool_episode,
     verify_tool_episode,
+    verify_tool_fixture_progress,
 )
 from .tooling.evaluation import (
     PromptSearchSettings,
@@ -107,6 +111,7 @@ def _parser() -> argparse.ArgumentParser:
     _neural_policy_training_parsers(commands.add_parser)
     _replay_buffer_parsers(commands.add_parser)
     _tool_parsers(commands.add_parser)
+    _tool_stage_parsers(commands.add_parser)
     _evaluation_parsers(commands.add_parser)
     return parser
 
@@ -492,6 +497,21 @@ def _tool_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     tool_replay.set_defaults(handler=_replay_tools)
     learn.set_defaults(handler=_learn_memory)
     search.set_defaults(handler=_search_memory)
+
+
+def _tool_stage_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    stage = add_parser(
+        "tool-stage", help="advance a local tool episode one attempt at a time"
+    )
+    replay = add_parser("replay-tool-stage", help="verify a saved tool episode prefix")
+    for parser in (stage, replay):
+        parser.add_argument("episode", type=Path)
+        parser.add_argument("checkpoint", type=Path)
+        parser.add_argument("--fixture", type=Path, required=True)
+        parser.set_defaults(handler=_tool_stage)
+    stage.add_argument("--resume", action="store_true", help="advance the saved prefix")
+    stage.add_argument("--max-new-attempts", type=int, default=1)
+    replay.add_argument("--trace", type=Path, help="export a completed tool transcript")
 
 
 def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -1482,6 +1502,39 @@ def _run_tools(command: argparse.Namespace) -> dict[str, object]:
     transcript = run_tool_episode(episode, _tool_transport(command), memory=selection)
     write_traces(command.trace, (transcript,))
     return transcript.summary()
+
+
+def _tool_stage(command: argparse.Namespace) -> dict[str, object]:
+    episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
+    fixture = ToolFixture.from_dict(_read_tool_json(command.fixture))
+    if command.command == "tool-stage":
+        _protect_inputs(command.checkpoint, command.episode, command.fixture)
+        previous = (
+            ToolFixtureProgress.from_dict(_read_tool_json(command.checkpoint))
+            if command.resume
+            else None
+        )
+        for progress in iter_tool_fixture(
+            episode,
+            fixture,
+            resume=previous,
+            max_new_attempts=command.max_new_attempts,
+        ):
+            document = progress.to_dict()
+            if len(encode(document)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
+                raise FormatError(
+                    "tool episode checkpoint exceeds the document size limit"
+                )
+            write_document(command.checkpoint, document)
+    else:
+        progress = ToolFixtureProgress.from_dict(_read_tool_json(command.checkpoint))
+        verify_tool_fixture_progress(episode, fixture, progress)
+        if command.trace is not None:
+            _protect_inputs(
+                command.trace, command.episode, command.fixture, command.checkpoint
+            )
+            write_traces(command.trace, (progress.transcript(),))
+    return progress.summary()
 
 
 def _bind_graph_tool(command: argparse.Namespace) -> dict[str, object]:
