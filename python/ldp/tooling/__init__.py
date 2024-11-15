@@ -34,11 +34,20 @@ from .transport import (
     FixtureTransport,
     ToolFixture,
 )
+from .workflow import (
+    BoundToolWorkflow,
+    ToolWorkflowTrace,
+    bind_tool_workflow,
+    run_tool_workflow,
+    verify_tool_workflow,
+)
+from .workflow_data import ToolWorkflow
 
 __all__ = [
     "AsyncFixtureTransport",
     "AsyncModelTransport",
     "AsyncToolExecutor",
+    "BoundToolWorkflow",
     "ChatCompletionsTransport",
     "EpisodeLimits",
     "FixtureTransport",
@@ -60,13 +69,18 @@ __all__ = [
     "ToolSearchReport",
     "ToolSearchSettings",
     "ToolTranscript",
+    "ToolWorkflow",
+    "ToolWorkflowTrace",
+    "bind_tool_workflow",
     "iter_tool_fixture",
     "iter_tool_fixture_async",
     "memory_input_fingerprint",
     "run_tool_episode",
     "run_tool_episode_async",
+    "run_tool_workflow",
     "search_tool_episode",
     "verify_tool_episode",
     "verify_tool_fixture_progress",
     "verify_tool_search",
+    "verify_tool_workflow",
 ]

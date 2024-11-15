@@ -1,0 +1,270 @@
+"""Portable local tool workflows with validated dependencies and bounded paths."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from ldp.formats import document_hash, encode, fields
+from ldp.values import FormatError, Kind, Value, identifier, kind_of, scalar
+
+from .episode import MAX_MODEL_TURNS
+from .protocol import MAX_MESSAGE_BYTES, bounded_text, function_name
+
+_SCHEMA = "ldp.tool-workflow.v2"
+_MAX_DOCUMENT_BYTES = 64 * 1024
+_MAX_OBJECT_FIELDS = 32
+_MAX_BRANCHES = 8
+
+
+def _name(value: object, where: str) -> str:
+    return bounded_text(identifier(value, where), where, 64)
+
+
+@dataclass(frozen=True, slots=True)
+class _Reference:
+    source: str
+    name: str
+
+
+_Binding = Value | _Reference
+
+
+def _binding(raw: object) -> _Binding:
+    if isinstance(raw, dict):
+        document = fields(
+            raw, "workflow reference", required=set(), optional={"input", "result"}
+        )
+        if len(document) != 1:
+            raise FormatError("workflow reference requires exactly one input or result")
+        source, name = next(iter(document.items()))
+        return _Reference(source, _name(name, f"workflow {source} reference"))
+    value = scalar(raw, "workflow scalar")
+    if isinstance(value, str):
+        bounded_text(value, "workflow text", MAX_MESSAGE_BYTES)
+    return value
+
+
+def _serialize(binding: _Binding) -> object:
+    return (
+        {binding.source: binding.name} if isinstance(binding, _Reference) else binding
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Branch:
+    value: Value
+    next: str
+
+    @classmethod
+    def from_dict(cls, raw: object) -> _Branch:
+        document = fields(raw, "workflow result branch", required={"equals", "next"})
+        return cls(
+            scalar(document["equals"], "workflow branch value"),
+            _name(document["next"], "workflow branch state"),
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        return {"equals": self.value, "next": self.next}
+
+
+@dataclass(frozen=True, slots=True)
+class _Invoke:
+    id: str
+    tool: str
+    arguments: Mapping[str, _Binding]
+    next: str
+    on_error: str
+    branches: tuple[_Branch, ...]
+
+    @classmethod
+    def from_dict(cls, raw: object) -> _Invoke:
+        document = fields(
+            raw,
+            "workflow tool step",
+            required={"id", "tool", "arguments", "next", "on_error"},
+            optional={"branches"},
+        )
+        arguments = document["arguments"]
+        if not isinstance(arguments, dict) or len(arguments) > _MAX_OBJECT_FIELDS:
+            raise FormatError("workflow arguments must be a bounded object")
+        values = MappingProxyType({
+            _name(key, "workflow argument"): _binding(value)
+            for key, value in arguments.items()
+        })
+        branches = document.get("branches", [])
+        if not isinstance(branches, list) or len(branches) > _MAX_BRANCHES:
+            raise FormatError("workflow branches must be a bounded array")
+        rules = tuple(_Branch.from_dict(item) for item in branches)
+        if len({(kind_of(rule.value), rule.value) for rule in rules}) != len(rules):
+            raise FormatError("workflow branch values must be unique")
+        return cls(
+            _name(document["id"], "workflow step ID"),
+            function_name(document["tool"], "workflow tool name"),
+            values,
+            _name(document["next"], "workflow success state"),
+            _name(document["on_error"], "workflow error state"),
+            rules,
+        )
+
+    def successors(self) -> tuple[tuple[str, bool], ...]:
+        return (
+            (self.next, True),
+            (self.on_error, False),
+            *((rule.next, True) for rule in self.branches),
+        )
+
+    def bindings(self) -> Iterable[_Binding]:
+        return self.arguments.values()
+
+    def to_dict(self) -> dict[str, object]:
+        document: dict[str, object] = {
+            "id": self.id,
+            "tool": self.tool,
+            "arguments": {
+                name: _serialize(value) for name, value in self.arguments.items()
+            },
+            "next": self.next,
+            "on_error": self.on_error,
+        }
+        if self.branches:
+            document["branches"] = [item.to_dict() for item in self.branches]
+        return document
+
+
+@dataclass(frozen=True, slots=True)
+class _Answer:
+    id: str
+    parts: tuple[_Binding, ...]
+
+    @classmethod
+    def from_dict(cls, raw: object) -> _Answer:
+        document = fields(raw, "workflow answer", required={"id", "answer"})
+        parts = document["answer"]
+        if not isinstance(parts, list) or not 1 <= len(parts) <= _MAX_OBJECT_FIELDS:
+            raise FormatError("workflow answer must have at least one bounded part")
+        return cls(
+            _name(document["id"], "workflow answer ID"),
+            tuple(_binding(value) for value in parts),
+        )
+
+    def successors(self) -> tuple[tuple[str, bool], ...]:
+        return ()
+
+    def bindings(self) -> Iterable[_Binding]:
+        return self.parts
+
+    def to_dict(self) -> dict[str, object]:
+        return {"id": self.id, "answer": [_serialize(value) for value in self.parts]}
+
+
+_Step = _Invoke | _Answer
+
+
+def _step(raw: object) -> _Step:
+    if isinstance(raw, dict) and "answer" in raw:
+        return _Answer.from_dict(raw)
+    return _Invoke.from_dict(raw)
+
+
+def _order(steps: Mapping[str, _Step], start: str) -> tuple[str, ...]:
+    active: set[str] = set()
+    visited: set[str] = set()
+    ordered = []
+
+    def visit(name: str) -> None:
+        if name not in steps:
+            raise FormatError(f"workflow references unknown step {name!r}")
+        if name in active:
+            raise FormatError(f"workflow contains a cycle at step {name!r}")
+        if name in visited:
+            return
+        active.add(name)
+        for target, _success in steps[name].successors():
+            visit(target)
+        active.remove(name)
+        visited.add(name)
+        ordered.append(name)
+
+    visit(start)
+    if unvisited := steps.keys() - visited:
+        raise FormatError(f"workflow step {min(unvisited)!r} is unreachable")
+    return tuple(reversed(ordered))
+
+
+def _verify_references(
+    steps: Mapping[str, _Step], start: str, inputs: Mapping[str, Kind]
+) -> None:
+    available: dict[str, set[str]] = {start: set()}
+    for name in _order(steps, start):
+        step = steps[name]
+        known = available[name]
+        for reference in step.bindings():
+            if isinstance(reference, _Reference):
+                usable = inputs if reference.source == "input" else known
+                if reference.name not in usable:
+                    raise FormatError(
+                        f"workflow step {name!r} cannot read {reference.source} {reference.name!r}"
+                    )
+        for target, success in step.successors():
+            outgoing = known | ({name} if success else set())
+            available.setdefault(target, outgoing).intersection_update(outgoing)
+
+
+def _input_kind(raw: object, name: str) -> Kind:
+    if not isinstance(raw, str):
+        raise FormatError(f"workflow input {name!r} requires a type name")
+    try:
+        return Kind(raw)
+    except ValueError as error:
+        raise FormatError(f"workflow input {name!r} has an unsupported type") from error
+
+
+@dataclass(frozen=True, slots=True)
+class ToolWorkflow:
+    """Acyclic local calls and answer rules with typed input and result references."""
+
+    start: str
+    inputs: Mapping[str, Kind]
+    steps: Mapping[str, _Step]
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ToolWorkflow:
+        document = fields(
+            raw, "tool workflow", required={"schema", "start", "inputs", "steps"}
+        )
+        if document["schema"] != _SCHEMA:
+            raise FormatError(f"tool workflow schema must be {_SCHEMA!r}")
+        inputs = document["inputs"]
+        steps = document["steps"]
+        if not isinstance(inputs, dict) or len(inputs) > _MAX_OBJECT_FIELDS:
+            raise FormatError("workflow inputs must be a bounded type mapping")
+        if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_MODEL_TURNS:
+            raise FormatError(f"workflow requires 1 to {MAX_MODEL_TURNS} steps")
+        declared = MappingProxyType({
+            _name(name, "workflow input"): _input_kind(kind, name)
+            for name, kind in inputs.items()
+        })
+        parsed = tuple(_step(item) for item in steps)
+        indexed = MappingProxyType({item.id: item for item in parsed})
+        if len(indexed) != len(parsed):
+            raise FormatError("workflow step IDs must be unique")
+        start = _name(document["start"], "workflow start state")
+        _verify_references(indexed, start, declared)
+        result = cls(start, declared, indexed)
+        if len(encode(result.to_dict())) > _MAX_DOCUMENT_BYTES:
+            raise FormatError(f"tool workflow exceeds {_MAX_DOCUMENT_BYTES:,} bytes")
+        return result
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema": _SCHEMA,
+            "start": self.start,
+            "inputs": dict(self.inputs),
+            "steps": [item.to_dict() for item in self.steps.values()],
+        }
+
+    @property
+    def fingerprint(self) -> str:
+        return document_hash(self.to_dict())

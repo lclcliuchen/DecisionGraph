@@ -1,0 +1,36 @@
+{
+  "schema": "ldp.tool-episode.v2",
+  "id": "inventory-quote",
+  "model": "local-inventory-controller",
+  "messages": [
+    {"role": "user", "content": "Check the inventory and quote the requested order."}
+  ],
+  "tools": [
+    {
+      "name": "stock",
+      "operation": "lookup",
+      "entries": {"starter": 12, "sensor": 6, "retired": 0, "accessory": 4}
+    },
+    {
+      "name": "eligible",
+      "operation": "graph",
+      "description": "Check that the requested quantity is positive and fits inventory.",
+      "output": "allowed",
+      "graph": {
+        "schema": "ldp.graph.v2",
+        "nodes": [
+          {"id": "quantity", "op": "input", "name": "quantity", "type": "number"},
+          {"id": "stock", "op": "input", "name": "stock", "type": "number"},
+          {"id": "one", "op": "literal", "value": 1},
+          {"id": "positive", "op": "at_least", "args": ["quantity", "one"]},
+          {"id": "fits", "op": "at_least", "args": ["stock", "quantity"]},
+          {"id": "allowed", "op": "both", "args": ["positive", "fits"]}
+        ],
+        "outputs": {"allowed": "allowed"}
+      }
+    },
+    {"name": "price", "operation": "lookup", "entries": {"starter": 12, "sensor": 9.5}},
+    {"name": "multiply", "operation": "multiply"}
+  ],
+  "limits": {"model_turns": 5, "model_retries": 0, "tool_calls": 4, "tool_errors": 2}
+}

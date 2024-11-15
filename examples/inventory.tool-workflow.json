@@ -1,0 +1,43 @@
+{
+  "schema": "ldp.tool-workflow.v2",
+  "start": "read_stock",
+  "inputs": {"product": "label", "quantity": "number"},
+  "steps": [
+    {
+      "id": "read_stock",
+      "tool": "stock",
+      "arguments": {"key": {"input": "product"}},
+      "next": "check_quantity",
+      "on_error": "unknown_product",
+      "branches": [{"equals": 0, "next": "out_of_stock"}]
+    },
+    {
+      "id": "check_quantity",
+      "tool": "eligible",
+      "arguments": {"stock": {"result": "read_stock"}, "quantity": {"input": "quantity"}},
+      "next": "read_price",
+      "on_error": "cannot_quote",
+      "branches": [{"equals": false, "next": "quantity_unavailable"}]
+    },
+    {
+      "id": "read_price",
+      "tool": "price",
+      "arguments": {"key": {"input": "product"}},
+      "next": "calculate",
+      "on_error": "price_unavailable"
+    },
+    {
+      "id": "calculate",
+      "tool": "multiply",
+      "arguments": {"left": {"result": "read_price"}, "right": {"input": "quantity"}},
+      "next": "quote",
+      "on_error": "cannot_quote"
+    },
+    {"id": "quote", "answer": ["Order total: ", {"result": "calculate"}, "."]},
+    {"id": "unknown_product", "answer": ["Unknown product."]},
+    {"id": "out_of_stock", "answer": ["Product is out of stock."]},
+    {"id": "quantity_unavailable", "answer": ["Requested quantity is unavailable."]},
+    {"id": "price_unavailable", "answer": ["Price is unavailable."]},
+    {"id": "cannot_quote", "answer": ["Unable to calculate a quote."]}
+  ]
+}
