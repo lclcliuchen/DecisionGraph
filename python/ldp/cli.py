@@ -47,6 +47,7 @@ from .rollout import (
 )
 from .search import BeamSearchSettings, search_policy_environment, verify_policy_search
 from .tooling import (
+    BoundToolWorkflow,
     ChatCompletionsTransport,
     FixtureTransport,
     MemoryEmbeddingTable,
@@ -59,10 +60,15 @@ from .tooling import (
     ToolFixture,
     ToolFixtureProgress,
     ToolTranscript,
+    ToolWorkflow,
+    ToolWorkflowTrace,
+    bind_tool_workflow,
     iter_tool_fixture,
     run_tool_episode,
+    run_tool_workflow,
     verify_tool_episode,
     verify_tool_fixture_progress,
+    verify_tool_workflow,
 )
 from .tooling.evaluation import (
     PromptSearchSettings,
@@ -112,6 +118,7 @@ def _parser() -> argparse.ArgumentParser:
     _replay_buffer_parsers(commands.add_parser)
     _tool_parsers(commands.add_parser)
     _tool_stage_parsers(commands.add_parser)
+    _tool_workflow_parsers(commands.add_parser)
     _evaluation_parsers(commands.add_parser)
     return parser
 
@@ -512,6 +519,19 @@ def _tool_stage_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
     stage.add_argument("--resume", action="store_true", help="advance the saved prefix")
     stage.add_argument("--max-new-attempts", type=int, default=1)
     replay.add_argument("--trace", type=Path, help="export a completed tool transcript")
+
+
+def _tool_workflow_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    run = add_parser(
+        "tool-workflow-run", help="execute a local workflow from live tool results"
+    )
+    replay = add_parser(
+        "replay-tool-workflow", help="recompute and verify a local workflow trace"
+    )
+    for parser in (run, replay):
+        for name in ("episode", "workflow", "inputs", "trace"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_tool_workflow)
 
 
 def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -1535,6 +1555,31 @@ def _tool_stage(command: argparse.Namespace) -> dict[str, object]:
             )
             write_traces(command.trace, (progress.transcript(),))
     return progress.summary()
+
+
+def _bound_workflow(command: argparse.Namespace) -> BoundToolWorkflow:
+    return bind_tool_workflow(
+        ToolEpisode.from_dict(_read_tool_json(command.episode)),
+        ToolWorkflow.from_dict(_read_tool_json(command.workflow)),
+        _read_tool_json(command.inputs),
+    )
+
+
+def _tool_workflow(command: argparse.Namespace) -> dict[str, object]:
+    bound = _bound_workflow(command)
+    if command.command == "tool-workflow-run":
+        _protect_inputs(
+            command.trace, command.episode, command.workflow, command.inputs
+        )
+        trace = run_tool_workflow(bound)
+        document = trace.to_dict()
+        if len(encode(document)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
+            raise FormatError("tool workflow trace exceeds the document size limit")
+        write_document(command.trace, document)
+        return trace.summary()
+    trace = ToolWorkflowTrace.from_dict(_read_tool_json(command.trace))
+    verify_tool_workflow(bound, trace)
+    return {"verified": 1, **trace.summary()}
 
 
 def _bind_graph_tool(command: argparse.Namespace) -> dict[str, object]:
