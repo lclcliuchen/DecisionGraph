@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -442,6 +442,25 @@ class _ToolEpisodeRunner:
             tuple(self.attempts),
             self.memory,
         )
+
+
+def _replay_progress_prefix(
+    runner: _ToolEpisodeRunner,
+    advance: Callable[[], ModelAttempt | None],
+    attempts: tuple[ModelAttempt, ...],
+    stop: StopReason | None,
+    label: str,
+) -> None:
+    for index, saved in enumerate(attempts, 1):
+        actual = advance()
+        if actual is None or encode(saved.to_dict()) != encode(actual.to_dict()):
+            raise ReplayMismatch(
+                f"{label} attempt {index} differs from deterministic replay"
+            )
+    if stop is StopReason.REQUEST_LIMIT:
+        runner.request()
+    if stop is not runner.stop:
+        raise ReplayMismatch(f"{label} progress stopping point differs")
 
 
 def run_tool_episode(

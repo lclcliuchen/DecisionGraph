@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator, Iterator
 from dataclasses import dataclass
 
 from ldp.experiment import ReplayMismatch
-from ldp.formats import encode, fields
+from ldp.formats import fields
 from ldp.values import FormatError, integer
 
 from .async_episode import AsyncToolExecutor, _advance_tool_episode_async, _parallelism
@@ -16,6 +16,7 @@ from .episode import (
     StopReason,
     ToolEpisode,
     ToolTranscript,
+    _replay_progress_prefix,
     _ToolEpisodeRunner,
 )
 from .memory import MemorySelection
@@ -159,16 +160,13 @@ def _restore(
             "tool fixture progress belongs to different episode, fixture, or memory inputs"
         )
 
-    for index, saved in enumerate(previous.attempts, 1):
-        actual = _advance(runner, transport)
-        if actual is None or encode(saved.to_dict()) != encode(actual.to_dict()):
-            raise ReplayMismatch(
-                f"tool fixture attempt {index} differs from deterministic replay"
-            )
-    if previous.stop_reason is StopReason.REQUEST_LIMIT:
-        runner.request()
-    if previous.stop_reason is not runner.stop:
-        raise ReplayMismatch("tool fixture progress stopping point differs")
+    _replay_progress_prefix(
+        runner,
+        lambda: _advance(runner, transport),
+        previous.attempts,
+        previous.stop_reason,
+        "tool fixture",
+    )
 
 
 def _fixture_state(

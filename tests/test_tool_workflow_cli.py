@@ -1,7 +1,10 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from ldp.cli import main
+from ldp.tooling.workflow import _WorkflowTransport
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -48,3 +51,72 @@ def test_workflow_cli_cannot_replace_input_document(tmp_path, capsys):
     )
     assert "overwrite input" in capsys.readouterr().err
     assert inputs.read_bytes() == source
+
+
+def test_interrupted_workflow_cli_replays_the_saved_prefix_and_exports_identical_trace(
+    tmp_path, capsys, monkeypatch
+):
+    checkpoint = tmp_path / "quote.checkpoint.json"
+    restored = tmp_path / "restored.json"
+    direct = tmp_path / "direct.json"
+    inputs = [
+        str(_EXAMPLES / "inventory.workflow-episode.json"),
+        str(_EXAMPLES / "inventory.tool-workflow.json"),
+        str(_EXAMPLES / "inventory.workflow-inputs.json"),
+    ]
+    stage = ["tool-workflow-stage", *inputs, str(checkpoint)]
+    calls = 0
+    complete = _WorkflowTransport.complete
+
+    def interrupt_after_two_attempts(self, request):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise RuntimeError("interrupted workflow during third attempt")
+        return complete(self, request)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(_WorkflowTransport, "complete", interrupt_after_two_attempts)
+        with pytest.raises(RuntimeError, match="interrupted workflow"):
+            main([*stage, "--max-new-attempts", "5"])
+    assert len(json.loads(checkpoint.read_text(encoding="utf-8"))["attempts"]) == 2
+
+    replay = [
+        "replay-tool-workflow-stage",
+        *inputs,
+        str(checkpoint),
+        "--trace",
+        str(restored),
+    ]
+    assert main(replay) == 1
+    assert "incomplete" in capsys.readouterr().err
+    assert not restored.exists()
+    assert main([*stage, "--resume", "--max-new-attempts", "3"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["complete"]
+    assert summary["attempts"] == 5
+    assert main(replay) == 0
+    assert main(["tool-workflow-run", *inputs, str(direct)]) == 0
+    assert restored.read_bytes() == direct.read_bytes()
+
+
+def test_workflow_cli_checkpoint_rejects_a_forged_tool_result_before_resuming(
+    tmp_path, capsys
+):
+    checkpoint = tmp_path / "quote.checkpoint.json"
+    stage = [
+        "tool-workflow-stage",
+        str(_EXAMPLES / "inventory.workflow-episode.json"),
+        str(_EXAMPLES / "inventory.tool-workflow.json"),
+        str(_EXAMPLES / "inventory.workflow-inputs.json"),
+        str(checkpoint),
+    ]
+    assert main(stage) == 0
+    capsys.readouterr()
+    forged = json.loads(checkpoint.read_text(encoding="utf-8"))
+    forged["attempts"][0]["tool_results"][0]["value"] = 13
+    checkpoint.write_text(json.dumps(forged), encoding="utf-8")
+    saved = checkpoint.read_bytes()
+    assert main([*stage, "--resume"]) == 1
+    assert "attempt 1 differs" in capsys.readouterr().err
+    assert checkpoint.read_bytes() == saved

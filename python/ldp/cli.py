@@ -61,14 +61,17 @@ from .tooling import (
     ToolFixtureProgress,
     ToolTranscript,
     ToolWorkflow,
+    ToolWorkflowProgress,
     ToolWorkflowTrace,
     bind_tool_workflow,
     iter_tool_fixture,
+    iter_tool_workflow,
     run_tool_episode,
     run_tool_workflow,
     verify_tool_episode,
     verify_tool_fixture_progress,
     verify_tool_workflow,
+    verify_tool_workflow_progress,
 )
 from .tooling.evaluation import (
     PromptSearchSettings,
@@ -523,7 +526,7 @@ def _tool_stage_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
 
 def _tool_workflow_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     run = add_parser(
-        "tool-workflow-run", help="execute a local workflow from live tool results"
+        "tool-workflow-run", help="execute a local workflow from observed tool results"
     )
     replay = add_parser(
         "replay-tool-workflow", help="recompute and verify a local workflow trace"
@@ -532,6 +535,19 @@ def _tool_workflow_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -
         for name in ("episode", "workflow", "inputs", "trace"):
             parser.add_argument(name, type=Path)
         parser.set_defaults(handler=_tool_workflow)
+    stage = add_parser("tool-workflow-stage", help="checkpoint local workflow attempts")
+    verify_stage = add_parser(
+        "replay-tool-workflow-stage", help="verify a workflow checkpoint prefix"
+    )
+    for parser in (stage, verify_stage):
+        for name in ("episode", "workflow", "inputs", "checkpoint"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_tool_workflow_stage)
+    stage.add_argument("--resume", action="store_true", help="advance the saved prefix")
+    stage.add_argument("--max-new-attempts", type=int, default=1)
+    verify_stage.add_argument(
+        "--trace", type=Path, help="export a completed workflow trace"
+    )
 
 
 def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -1540,12 +1556,9 @@ def _tool_stage(command: argparse.Namespace) -> dict[str, object]:
             resume=previous,
             max_new_attempts=command.max_new_attempts,
         ):
-            document = progress.to_dict()
-            if len(encode(document)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
-                raise FormatError(
-                    "tool episode checkpoint exceeds the document size limit"
-                )
-            write_document(command.checkpoint, document)
+            _write_tool_document(
+                command.checkpoint, progress.to_dict(), "tool episode checkpoint"
+            )
     else:
         progress = ToolFixtureProgress.from_dict(_read_tool_json(command.checkpoint))
         verify_tool_fixture_progress(episode, fixture, progress)
@@ -1572,14 +1585,44 @@ def _tool_workflow(command: argparse.Namespace) -> dict[str, object]:
             command.trace, command.episode, command.workflow, command.inputs
         )
         trace = run_tool_workflow(bound)
-        document = trace.to_dict()
-        if len(encode(document)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
-            raise FormatError("tool workflow trace exceeds the document size limit")
-        write_document(command.trace, document)
+        _write_tool_document(command.trace, trace.to_dict(), "tool workflow trace")
         return trace.summary()
     trace = ToolWorkflowTrace.from_dict(_read_tool_json(command.trace))
     verify_tool_workflow(bound, trace)
     return {"verified": 1, **trace.summary()}
+
+
+def _write_tool_document(path: Path, document: dict[str, object], label: str) -> None:
+    if len(encode(document)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
+        raise FormatError(f"{label} exceeds the document size limit")
+    write_document(path, document)
+
+
+def _tool_workflow_stage(command: argparse.Namespace) -> dict[str, object]:
+    bound = _bound_workflow(command)
+    sources = (command.episode, command.workflow, command.inputs)
+    if command.command == "tool-workflow-stage":
+        _protect_inputs(command.checkpoint, *sources)
+        previous = (
+            ToolWorkflowProgress.from_dict(_read_tool_json(command.checkpoint))
+            if command.resume
+            else None
+        )
+        for progress in iter_tool_workflow(
+            bound, resume=previous, max_new_attempts=command.max_new_attempts
+        ):
+            _write_tool_document(
+                command.checkpoint, progress.to_dict(), "tool workflow checkpoint"
+            )
+    else:
+        progress = ToolWorkflowProgress.from_dict(_read_tool_json(command.checkpoint))
+        verify_tool_workflow_progress(bound, progress)
+        if command.trace is not None:
+            _protect_inputs(command.trace, *sources, command.checkpoint)
+            _write_tool_document(
+                command.trace, progress.trace().to_dict(), "tool workflow trace"
+            )
+    return progress.summary()
 
 
 def _bind_graph_tool(command: argparse.Namespace) -> dict[str, object]:
