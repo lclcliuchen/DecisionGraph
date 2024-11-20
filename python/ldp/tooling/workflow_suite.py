@@ -1,0 +1,277 @@
+"""Evaluate local workflows on bounded cases with expected tool outcomes."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+
+from ldp.experiment import ReplayMismatchError
+from ldp.formats import document_hash, encode, fields
+from ldp.values import FormatError, Value, scalar_fields
+
+from .episode import StopReason, ToolEpisode, ToolTranscript
+from .evaluation import (
+    _MAX_REPORT_BYTES,
+    EvaluatedCase,
+    ToolMetrics,
+    _check_report_size,
+)
+from .evaluation_data import MAX_CASES
+from .protocol import (
+    MAX_EPISODE_TOOL_CALLS,
+    MAX_MESSAGE_BYTES,
+    bounded_text,
+    function_name,
+    token,
+)
+from .tools import ToolError
+from .workflow import ToolWorkflowTrace, bind_tool_workflow, run_tool_workflow
+from .workflow_data import ToolWorkflow
+
+_SUITE_SCHEMA = "ldp.tool-workflow-suite.v2"
+_REPORT_SCHEMA = "ldp.tool-workflow-suite-report.v2"
+
+
+@dataclass(frozen=True, slots=True)
+class ExpectedToolResult:
+    tool: str
+    error: ToolError | None = None
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ExpectedToolResult:
+        value = fields(
+            raw, "expected workflow tool call", required={"tool"}, optional={"error"}
+        )
+        try:
+            error = ToolError(value["error"]) if "error" in value else None
+        except ValueError as problem:
+            raise FormatError("unknown expected workflow tool error") from problem
+        return cls(function_name(value["tool"], "expected workflow tool name"), error)
+
+    def to_dict(self) -> dict[str, object]:
+        result: dict[str, object] = {"tool": self.tool}
+        if self.error is not None:
+            result["error"] = self.error
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowCase:
+    id: str
+    inputs: Mapping[str, Value]
+    expected_stop: StopReason
+    expected_final: str | None
+    expected_calls: tuple[ExpectedToolResult, ...]
+
+    @classmethod
+    def from_dict(cls, raw: object) -> WorkflowCase:
+        value = fields(
+            raw,
+            "workflow task case",
+            required={"id", "inputs", "expected_calls"},
+            optional={"expected_stop", "expected_final"},
+        )
+        try:
+            stop = StopReason(value.get("expected_stop", StopReason.COMPLETED))
+        except ValueError as error:
+            raise FormatError("unknown expected workflow stopping reason") from error
+        if (stop is StopReason.COMPLETED) != ("expected_final" in value):
+            raise FormatError(
+                "a workflow case expects final text exactly when it requires completion"
+            )
+        answer = (
+            bounded_text(
+                value["expected_final"],
+                "expected workflow answer",
+                MAX_MESSAGE_BYTES,
+                nonempty=True,
+            )
+            if "expected_final" in value
+            else None
+        )
+        calls = value["expected_calls"]
+        if not isinstance(calls, list) or len(calls) > MAX_EPISODE_TOOL_CALLS:
+            raise FormatError("expected workflow calls must be a bounded array")
+        return cls(
+            token(value["id"], "workflow case ID"),
+            scalar_fields(value["inputs"], "workflow case inputs"),
+            stop,
+            answer,
+            tuple(ExpectedToolResult.from_dict(item) for item in calls),
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        document: dict[str, object] = {
+            "id": self.id,
+            "inputs": dict(self.inputs),
+            "expected_stop": self.expected_stop,
+            "expected_calls": [item.to_dict() for item in self.expected_calls],
+        }
+        if self.expected_final is not None:
+            document["expected_final"] = self.expected_final
+        return document
+
+    @property
+    def fingerprint(self) -> str:
+        return document_hash(self.to_dict())
+
+
+@dataclass(frozen=True, slots=True)
+class ToolWorkflowSuite:
+    id: str
+    cases: tuple[WorkflowCase, ...]
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ToolWorkflowSuite:
+        value = fields(raw, "tool workflow suite", required={"schema", "id", "cases"})
+        if value["schema"] != _SUITE_SCHEMA:
+            raise FormatError(f"tool workflow suite schema must be {_SUITE_SCHEMA!r}")
+        raw_cases = value["cases"]
+        if not isinstance(raw_cases, list) or not 1 <= len(raw_cases) <= MAX_CASES:
+            raise FormatError(f"tool workflow suite must have 1 to {MAX_CASES} cases")
+        cases = tuple(WorkflowCase.from_dict(item) for item in raw_cases)
+        if len({case.id for case in cases}) != len(cases):
+            raise FormatError("tool workflow case IDs must be unique")
+        return cls(token(value["id"], "tool workflow suite ID"), cases)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema": _SUITE_SCHEMA,
+            "id": self.id,
+            "cases": [case.to_dict() for case in self.cases],
+        }
+
+    @property
+    def fingerprint(self) -> str:
+        return document_hash(self.to_dict())
+
+
+def _observed_calls(trace: ToolTranscript) -> tuple[ExpectedToolResult, ...]:
+    return tuple(
+        ExpectedToolResult(call.name, result.error)
+        for attempt in trace.attempts
+        if attempt.reply is not None
+        for call, result in zip(attempt.reply.calls, attempt.tool_results, strict=False)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowCaseResult:
+    case_fingerprint: str
+    trace: ToolWorkflowTrace
+    outcome_matched: bool
+    calls_matched: bool
+
+    @property
+    def matched(self) -> bool:
+        return self.outcome_matched and self.calls_matched
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "case_sha256": self.case_fingerprint,
+            "outcome_matched": self.outcome_matched,
+            "calls_matched": self.calls_matched,
+            "matched": self.matched,
+            "workflow_trace": self.trace.to_dict(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ToolWorkflowEvaluation:
+    suite: ToolWorkflowSuite
+    episode: ToolEpisode
+    workflow: ToolWorkflow
+    results: tuple[WorkflowCaseResult, ...]
+
+    def summary(self) -> dict[str, object]:
+        metrics = ToolMetrics.measure(
+            tuple(
+                EvaluatedCase(
+                    item.case_fingerprint, item.trace.transcript, item.matched
+                )
+                for item in self.results
+            )
+        )
+        return {
+            "suite": self.suite.id,
+            **metrics.to_dict(),
+            "outcomes_matched": sum(item.outcome_matched for item in self.results),
+            "call_sequences_matched": sum(item.calls_matched for item in self.results),
+            "reserved_model_turns": len(self.suite.cases)
+            * self.episode.limits.model_turns,
+            "reserved_tool_calls": len(self.suite.cases)
+            * self.episode.limits.tool_calls,
+        }
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema": _REPORT_SCHEMA,
+            "suite_sha256": self.suite.fingerprint,
+            "episode_sha256": self.episode.fingerprint,
+            "workflow_sha256": self.workflow.fingerprint,
+            "summary": self.summary(),
+            "cases": [item.to_dict() for item in self.results],
+        }
+
+
+def _case_result(case: WorkflowCase, trace: ToolWorkflowTrace) -> WorkflowCaseResult:
+    transcript = trace.transcript
+    outcome = transcript.stop_reason is case.expected_stop
+    if outcome and case.expected_final is not None:
+        final = transcript.attempts[-1].reply
+        outcome = bool(final is not None and final.content == case.expected_final)
+    calls = _observed_calls(transcript) == case.expected_calls
+    return WorkflowCaseResult(case.fingerprint, trace, outcome, calls)
+
+
+def evaluate_tool_workflow(
+    episode: ToolEpisode, workflow: ToolWorkflow, suite: ToolWorkflowSuite
+) -> ToolWorkflowEvaluation:
+    """Execute each task with its real local tools and check the expected outcomes."""
+    prepared = tuple(
+        bind_tool_workflow(replace(episode, id=case.id), workflow, dict(case.inputs))
+        for case in suite.cases
+    )
+    results = []
+    size = 0
+    for case, bound in zip(suite.cases, prepared, strict=True):
+        observed = _case_result(case, run_tool_workflow(bound))
+        size += len(encode(observed.to_dict()))
+        if size > _MAX_REPORT_BYTES:
+            raise FormatError("tool workflow evaluation exceeds its report size limit")
+        results.append(observed)
+    report = ToolWorkflowEvaluation(suite, episode, workflow, tuple(results))
+    _check_report_size(report.to_dict())
+    return report
+
+
+def verify_tool_workflow_evaluation(
+    episode: ToolEpisode, workflow: ToolWorkflow, suite: ToolWorkflowSuite, raw: object
+) -> ToolWorkflowEvaluation:
+    """Recompute the workflow's observed trajectories, matches and resource counts."""
+    value = fields(
+        raw,
+        "tool workflow evaluation report",
+        required={
+            "schema",
+            "suite_sha256",
+            "episode_sha256",
+            "workflow_sha256",
+            "summary",
+            "cases",
+        },
+    )
+    if value["schema"] != _REPORT_SCHEMA:
+        raise FormatError(f"tool workflow evaluation schema must be {_REPORT_SCHEMA!r}")
+    if (
+        value["suite_sha256"] != suite.fingerprint
+        or value["episode_sha256"] != episode.fingerprint
+        or value["workflow_sha256"] != workflow.fingerprint
+    ):
+        raise ReplayMismatchError("workflow evaluation inputs differ")
+    report = evaluate_tool_workflow(episode, workflow, suite)
+    if encode(value) != encode(report.to_dict()):
+        raise ReplayMismatchError(
+            "workflow evaluation differs from deterministic replay"
+        )
+    return report

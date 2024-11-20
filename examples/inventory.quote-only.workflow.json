@@ -1,0 +1,24 @@
+{
+  "schema": "ldp.tool-workflow.v2",
+  "start": "read_price",
+  "inputs": {"product": "label", "quantity": "number"},
+  "steps": [
+    {
+      "id": "read_price",
+      "tool": "price",
+      "arguments": {"key": {"input": "product"}},
+      "next": "calculate",
+      "on_error": "price_unavailable"
+    },
+    {
+      "id": "calculate",
+      "tool": "multiply",
+      "arguments": {"left": {"result": "read_price"}, "right": {"input": "quantity"}},
+      "next": "quote",
+      "on_error": "cannot_quote"
+    },
+    {"id": "quote", "answer": ["Order total: ", {"result": "calculate"}, "."]},
+    {"id": "price_unavailable", "answer": ["Price is unavailable."]},
+    {"id": "cannot_quote", "answer": ["Unable to calculate a quote."]}
+  ]
+}

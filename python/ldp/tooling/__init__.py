@@ -47,6 +47,12 @@ from .workflow_progress import (
     iter_tool_workflow,
     verify_tool_workflow_progress,
 )
+from .workflow_suite import (
+    ToolWorkflowEvaluation,
+    ToolWorkflowSuite,
+    evaluate_tool_workflow,
+    verify_tool_workflow_evaluation,
+)
 
 __all__ = [
     "AsyncFixtureTransport",
@@ -75,9 +81,12 @@ __all__ = [
     "ToolSearchSettings",
     "ToolTranscript",
     "ToolWorkflow",
+    "ToolWorkflowEvaluation",
     "ToolWorkflowProgress",
+    "ToolWorkflowSuite",
     "ToolWorkflowTrace",
     "bind_tool_workflow",
+    "evaluate_tool_workflow",
     "iter_tool_fixture",
     "iter_tool_fixture_async",
     "iter_tool_workflow",
@@ -90,5 +99,6 @@ __all__ = [
     "verify_tool_fixture_progress",
     "verify_tool_search",
     "verify_tool_workflow",
+    "verify_tool_workflow_evaluation",
     "verify_tool_workflow_progress",
 ]
