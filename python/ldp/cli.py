@@ -62,8 +62,10 @@ from .tooling import (
     ToolTranscript,
     ToolWorkflow,
     ToolWorkflowProgress,
+    ToolWorkflowSuite,
     ToolWorkflowTrace,
     bind_tool_workflow,
+    evaluate_tool_workflow,
     iter_tool_fixture,
     iter_tool_workflow,
     run_tool_episode,
@@ -71,6 +73,7 @@ from .tooling import (
     verify_tool_episode,
     verify_tool_fixture_progress,
     verify_tool_workflow,
+    verify_tool_workflow_evaluation,
     verify_tool_workflow_progress,
 )
 from .tooling.evaluation import (
@@ -548,6 +551,17 @@ def _tool_workflow_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -
     verify_stage.add_argument(
         "--trace", type=Path, help="export a completed workflow trace"
     )
+    evaluate = add_parser(
+        "tool-workflow-evaluate", help="score observed local workflows on a task suite"
+    )
+    verify = add_parser(
+        "replay-tool-workflow-evaluation",
+        help="verify workflow task metrics and traces",
+    )
+    for parser in (evaluate, verify):
+        for name in ("episode", "workflow", "suite", "report"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_tool_workflow_evaluation)
 
 
 def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -1623,6 +1637,23 @@ def _tool_workflow_stage(command: argparse.Namespace) -> dict[str, object]:
                 command.trace, progress.trace().to_dict(), "tool workflow trace"
             )
     return progress.summary()
+
+
+def _tool_workflow_evaluation(command: argparse.Namespace) -> dict[str, object]:
+    episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
+    workflow = ToolWorkflow.from_dict(_read_tool_json(command.workflow))
+    suite = ToolWorkflowSuite.from_dict(_read_tool_json(command.suite))
+    if command.command == "tool-workflow-evaluate":
+        _protect_inputs(
+            command.report, command.episode, command.workflow, command.suite
+        )
+        report = evaluate_tool_workflow(episode, workflow, suite)
+        _write_tool_document(command.report, report.to_dict(), "workflow evaluation")
+        return report.summary()
+    report = verify_tool_workflow_evaluation(
+        episode, workflow, suite, _read_tool_json(command.report)
+    )
+    return {"verified": len(report.results), **report.summary()}
 
 
 def _bind_graph_tool(command: argparse.Namespace) -> dict[str, object]:

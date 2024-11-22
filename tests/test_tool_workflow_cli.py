@@ -120,3 +120,37 @@ def test_workflow_cli_checkpoint_rejects_a_forged_tool_result_before_resuming(
     assert main([*stage, "--resume"]) == 1
     assert "attempt 1 differs" in capsys.readouterr().err
     assert checkpoint.read_bytes() == saved
+
+
+def test_workflow_cli_scores_storage_and_rejects_changed_grading(tmp_path, capsys):
+    report = tmp_path / "report.json"
+    suite = tmp_path / "suite.json"
+    suite.write_bytes((_EXAMPLES / "inventory.tool-workflow-suite.json").read_bytes())
+    sources = [
+        str(_EXAMPLES / "inventory.workflow-episode.json"),
+        str(_EXAMPLES / "inventory.tool-workflow.json"),
+        str(suite),
+    ]
+    args = [*sources, str(report)]
+    assert main(["tool-workflow-evaluate", *args]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["matches"] == summary["outcomes_matched"] == 6
+    assert summary["tool_calls"] == 15
+    assert main(["replay-tool-workflow-evaluation", *args]) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 6, **summary}
+    assert main(["tool-workflow-evaluate", *sources, str(suite)]) == 1
+    assert "overwrite input" in capsys.readouterr().err
+
+    saved = report.read_bytes()
+    spec = json.loads(suite.read_text(encoding="utf-8"))
+    spec["cases"][0]["expected_final"] = "Order total: 70.0."
+    suite.write_text(json.dumps(spec), encoding="utf-8")
+    assert main(["replay-tool-workflow-evaluation", *args]) == 1
+    assert "inputs differ" in capsys.readouterr().err
+    assert report.read_bytes() == saved
+
+    del spec["cases"][0]["expected_final"]
+    suite.write_text(json.dumps(spec), encoding="utf-8")
+    assert main(["tool-workflow-evaluate", *args]) == 1
+    assert "expects final text" in capsys.readouterr().err
+    assert report.read_bytes() == saved
