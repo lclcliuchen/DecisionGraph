@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import document_hash, encode, fields
-from ldp.values import FormatError, Value, scalar_fields
+from ldp.values import FormatError, Value, integer, scalar_fields
 
 from .episode import StopReason, ToolEpisode, ToolTranscript
 from .evaluation import (
@@ -25,7 +25,12 @@ from .protocol import (
     token,
 )
 from .tools import ToolError
-from .workflow import ToolWorkflowTrace, bind_tool_workflow, run_tool_workflow
+from .workflow import (
+    BoundToolWorkflow,
+    ToolWorkflowTrace,
+    bind_tool_workflow,
+    run_tool_workflow,
+)
 from .workflow_data import ToolWorkflow
 
 _SUITE_SCHEMA = "ldp.tool-workflow-suite.v2"
@@ -224,14 +229,23 @@ def _case_result(case: WorkflowCase, trace: ToolWorkflowTrace) -> WorkflowCaseRe
     return WorkflowCaseResult(case.fingerprint, trace, outcome, calls)
 
 
+def _bind_cases(
+    episode: ToolEpisode, workflow: ToolWorkflow, suite: ToolWorkflowSuite
+) -> tuple[BoundToolWorkflow, ...]:
+    total = integer(len(suite.cases), "workflow suite cases", 1, MAX_CASES)
+    if len({case.id for case in suite.cases}) != total:
+        raise FormatError("tool workflow case IDs must be unique")
+    return tuple(
+        bind_tool_workflow(replace(episode, id=case.id), workflow, dict(case.inputs))
+        for case in suite.cases
+    )
+
+
 def evaluate_tool_workflow(
     episode: ToolEpisode, workflow: ToolWorkflow, suite: ToolWorkflowSuite
 ) -> ToolWorkflowEvaluation:
     """Execute each task with its real local tools and check the expected outcomes."""
-    prepared = tuple(
-        bind_tool_workflow(replace(episode, id=case.id), workflow, dict(case.inputs))
-        for case in suite.cases
-    )
+    prepared = _bind_cases(episode, workflow, suite)
     results = []
     size = 0
     for case, bound in zip(suite.cases, prepared, strict=True):

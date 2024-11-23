@@ -10,8 +10,12 @@ from ldp.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
+    ToolWorkflowSuiteProgress,
+    complete_tool_workflow_suite,
     evaluate_tool_workflow,
+    iter_tool_workflow_suite,
     verify_tool_workflow_evaluation,
+    verify_tool_workflow_suite_progress,
 )
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -134,3 +138,56 @@ def test_workflow_suite_requires_exact_bounded_grading_contract(mutation, error)
         raw["cases"][-1]["expected_calls"][-1]["error"] = "ignored"
     with pytest.raises(FormatError, match=error):
         ToolWorkflowSuite.from_dict(raw)
+
+
+def test_workflow_suite_checkpoints_cross_case_boundaries_and_resume(inputs):
+    [empty] = iter_tool_workflow_suite(*inputs, max_new_attempts=0)
+    assert not empty.cases
+    first = list(iter_tool_workflow_suite(*inputs, resume=empty, max_new_attempts=6))
+    assert [row.summary()["attempts"] for row in first] == list(range(1, 7))
+    assert first[-1].summary()["completed_cases"] == 1
+    assert not first[-1].cases[-1].complete
+    assert first[-1].cases[-1].id == "sensor-two"
+    saved = ToolWorkflowSuiteProgress.from_dict(json.loads(encode(first[-1].to_dict())))
+    verify_tool_workflow_suite_progress(*inputs, saved)
+    with pytest.raises(FormatError, match="checkpoint is incomplete"):
+        complete_tool_workflow_suite(*inputs, saved)
+
+    [same] = iter_tool_workflow_suite(*inputs, resume=saved, max_new_attempts=0)
+    assert same == saved
+    resumed = list(iter_tool_workflow_suite(*inputs, resume=saved, max_new_attempts=32))
+    assert [row.summary()["attempts"] for row in resumed] == list(range(7, 22))
+    completed = resumed[-1]
+    assert completed.complete
+    assert next(iter_tool_workflow_suite(*inputs, resume=completed)) == completed
+    assert (
+        complete_tool_workflow_suite(*inputs, completed).to_dict()
+        == evaluate_tool_workflow(*inputs).to_dict()
+    )
+
+
+@pytest.mark.parametrize("mutation", ["order", "observation", "binding", "length"])
+def test_workflow_suite_checkpoint_does_not_extend_an_unverified_prefix(
+    inputs, mutation
+):
+    checkpoint = list(iter_tool_workflow_suite(*inputs, max_new_attempts=7))[
+        -1
+    ].to_dict()
+    if mutation == "order":
+        checkpoint["cases"].reverse()
+        expected = "only the last saved workflow case can be incomplete"
+        with pytest.raises(FormatError, match=expected):
+            ToolWorkflowSuiteProgress.from_dict(checkpoint)
+        return
+    if mutation == "observation":
+        checkpoint["cases"][-1]["attempts"][1]["tool_results"][0]["value"] = False
+        expected = "attempt 2 differs"
+    elif mutation == "length":
+        checkpoint["total_cases"] += 1
+        expected = "inputs differ"
+    else:
+        checkpoint["suite_sha256"] = "a" * 64
+        expected = "inputs differ"
+    forged = ToolWorkflowSuiteProgress.from_dict(checkpoint)
+    with pytest.raises(ReplayMismatchError, match=expected):
+        next(iter_tool_workflow_suite(*inputs, resume=forged))
