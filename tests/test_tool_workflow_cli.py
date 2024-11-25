@@ -154,3 +154,50 @@ def test_workflow_cli_scores_storage_and_rejects_changed_grading(tmp_path, capsy
     assert main(["tool-workflow-evaluate", *args]) == 1
     assert "expects final text" in capsys.readouterr().err
     assert report.read_bytes() == saved
+
+
+def test_workflow_evaluation_cli_resumes_within_the_second_case(
+    tmp_path, capsys, monkeypatch
+):
+    checkpoint = tmp_path / "evaluation.checkpoint.json"
+    report = tmp_path / "evaluation.json"
+    direct = tmp_path / "direct.json"
+    sources = [
+        str(_EXAMPLES / "inventory.workflow-episode.json"),
+        str(_EXAMPLES / "inventory.tool-workflow.json"),
+        str(_EXAMPLES / "inventory.tool-workflow-suite.json"),
+    ]
+    stage = ["tool-workflow-evaluate-stage", *sources, str(checkpoint)]
+    replay = ["replay-tool-workflow-evaluation-stage", *sources, str(checkpoint)]
+    complete = _WorkflowTransport.complete
+    attempts = 0
+
+    def interrupt_in_second_case(self, request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 8:
+            raise RuntimeError("interrupted evaluation in the second case")
+        return complete(self, request)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(_WorkflowTransport, "complete", interrupt_in_second_case)
+        with pytest.raises(RuntimeError, match="interrupted evaluation"):
+            main([*stage, "--max-new-attempts", "21"])
+
+    assert main(replay) == 0
+    partial = json.loads(capsys.readouterr().out)
+    assert partial["completed_cases"] == 1
+    assert partial["attempts"] == 7
+    assert not partial["complete"]
+    assert main([*replay, "--report", str(report)]) == 1
+    assert "checkpoint is incomplete" in capsys.readouterr().err
+    assert not report.exists()
+
+    assert main([*stage, "--resume", "--max-new-attempts", "14"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["completed_cases"] == 6
+    assert summary["attempts"] == 21
+    assert summary["complete"]
+    assert main([*replay, "--report", str(report)]) == 0
+    assert main(["tool-workflow-evaluate", *sources, str(direct)]) == 0
+    assert report.read_bytes() == direct.read_bytes()

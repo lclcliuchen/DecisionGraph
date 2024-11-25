@@ -63,11 +63,14 @@ from .tooling import (
     ToolWorkflow,
     ToolWorkflowProgress,
     ToolWorkflowSuite,
+    ToolWorkflowSuiteProgress,
     ToolWorkflowTrace,
     bind_tool_workflow,
+    complete_tool_workflow_suite,
     evaluate_tool_workflow,
     iter_tool_fixture,
     iter_tool_workflow,
+    iter_tool_workflow_suite,
     run_tool_episode,
     run_tool_workflow,
     verify_tool_episode,
@@ -75,6 +78,7 @@ from .tooling import (
     verify_tool_workflow,
     verify_tool_workflow_evaluation,
     verify_tool_workflow_progress,
+    verify_tool_workflow_suite_progress,
 )
 from .tooling.evaluation import (
     PromptSearchSettings,
@@ -125,6 +129,7 @@ def _parser() -> argparse.ArgumentParser:
     _tool_parsers(commands.add_parser)
     _tool_stage_parsers(commands.add_parser)
     _tool_workflow_parsers(commands.add_parser)
+    _tool_workflow_suite_parsers(commands.add_parser)
     _evaluation_parsers(commands.add_parser)
     return parser
 
@@ -551,6 +556,11 @@ def _tool_workflow_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -
     verify_stage.add_argument(
         "--trace", type=Path, help="export a completed workflow trace"
     )
+
+
+def _tool_workflow_suite_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
     evaluate = add_parser(
         "tool-workflow-evaluate", help="score observed local workflows on a task suite"
     )
@@ -562,6 +572,25 @@ def _tool_workflow_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -
         for name in ("episode", "workflow", "suite", "report"):
             parser.add_argument(name, type=Path)
         parser.set_defaults(handler=_tool_workflow_evaluation)
+    stage = add_parser(
+        "tool-workflow-evaluate-stage",
+        help="checkpoint a workflow suite after each attempt",
+    )
+    verify_stage = add_parser(
+        "replay-tool-workflow-evaluation-stage",
+        help="verify a workflow suite checkpoint",
+    )
+    for parser in (stage, verify_stage):
+        for name in ("episode", "workflow", "suite", "checkpoint"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_tool_workflow_evaluation_stage)
+    stage.add_argument(
+        "--resume", action="store_true", help="advance a verified checkpoint"
+    )
+    stage.add_argument("--max-new-attempts", type=int, default=1)
+    verify_stage.add_argument(
+        "--report", type=Path, help="export a completed suite report"
+    )
 
 
 def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -1639,10 +1668,18 @@ def _tool_workflow_stage(command: argparse.Namespace) -> dict[str, object]:
     return progress.summary()
 
 
+def _read_workflow_suite(
+    command: argparse.Namespace,
+) -> tuple[ToolEpisode, ToolWorkflow, ToolWorkflowSuite]:
+    return (
+        ToolEpisode.from_dict(_read_tool_json(command.episode)),
+        ToolWorkflow.from_dict(_read_tool_json(command.workflow)),
+        ToolWorkflowSuite.from_dict(_read_tool_json(command.suite)),
+    )
+
+
 def _tool_workflow_evaluation(command: argparse.Namespace) -> dict[str, object]:
-    episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
-    workflow = ToolWorkflow.from_dict(_read_tool_json(command.workflow))
-    suite = ToolWorkflowSuite.from_dict(_read_tool_json(command.suite))
+    episode, workflow, suite = _read_workflow_suite(command)
     if command.command == "tool-workflow-evaluate":
         _protect_inputs(
             command.report, command.episode, command.workflow, command.suite
@@ -1654,6 +1691,41 @@ def _tool_workflow_evaluation(command: argparse.Namespace) -> dict[str, object]:
         episode, workflow, suite, _read_tool_json(command.report)
     )
     return {"verified": len(report.results), **report.summary()}
+
+
+def _tool_workflow_evaluation_stage(command: argparse.Namespace) -> dict[str, object]:
+    episode, workflow, suite = _read_workflow_suite(command)
+    sources = (command.episode, command.workflow, command.suite)
+    if command.command == "tool-workflow-evaluate-stage":
+        _protect_inputs(command.checkpoint, *sources)
+        previous = (
+            ToolWorkflowSuiteProgress.from_dict(_read_tool_json(command.checkpoint))
+            if command.resume
+            else None
+        )
+        for progress in iter_tool_workflow_suite(
+            episode,
+            workflow,
+            suite,
+            resume=previous,
+            max_new_attempts=command.max_new_attempts,
+        ):
+            _write_tool_document(
+                command.checkpoint, progress.to_dict(), "workflow suite checkpoint"
+            )
+    else:
+        progress = ToolWorkflowSuiteProgress.from_dict(
+            _read_tool_json(command.checkpoint)
+        )
+        if command.report is None:
+            verify_tool_workflow_suite_progress(episode, workflow, suite, progress)
+        else:
+            _protect_inputs(command.report, *sources, command.checkpoint)
+            report = complete_tool_workflow_suite(episode, workflow, suite, progress)
+            _write_tool_document(
+                command.report, report.to_dict(), "workflow evaluation"
+            )
+    return progress.summary()
 
 
 def _bind_graph_tool(command: argparse.Namespace) -> dict[str, object]:
