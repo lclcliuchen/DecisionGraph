@@ -843,6 +843,84 @@ the recorded model replies. It reruns the local tools and verifies their
 values, call IDs, request hashes, and stopping point without contacting a
 model server. Replay verifies transcript consistency given those replies.
 
+To persist each completed attempt while using a fixture, start with a new
+checkpoint and use `--resume` on later invocations. `--max-new-attempts`
+defaults to one. Replay checks each saved attempt against the supplied fixture
+and exports an ordinary transcript once the episode reaches a stopping point.
+
+```sh
+ldp tool-stage examples/catalog.tool-episode.json catalog.checkpoint.json \
+  --fixture examples/catalog.tool-fixture.json
+ldp tool-stage examples/catalog.tool-episode.json catalog.checkpoint.json \
+  --fixture examples/catalog.tool-fixture.json --resume --max-new-attempts 2
+ldp replay-tool-stage examples/catalog.tool-episode.json catalog.checkpoint.json \
+  --fixture examples/catalog.tool-fixture.json --trace catalog.trace.json
+```
+
+### Run from actual local tool observations
+
+An `ldp.tool-workflow.v2` program supplies a local controller for a tool
+episode. It declares typed inputs, a starting step, and an acyclic sequence of
+tool calls and final answers. A step can read a successful earlier result,
+branch on a scalar value, or follow its `on_error` destination. Tool names and
+arguments are validated against the episode's declarations. The controller
+uses local tool results directly and applies the episode's usual turn, call,
+and error limits.
+
+The inventory program looks up stock, checks quantity with a decision graph,
+looks up the unit price, and calculates the total when all checks pass. The
+included `starter` order for six units returns `Order total: 72.0.` after four
+tool calls. Changing the input values can select a different route.
+
+```sh
+episode=examples/inventory.workflow-episode.json
+workflow=examples/inventory.tool-workflow.json
+inputs=examples/inventory.workflow-inputs.json
+ldp tool-workflow-run "$episode" "$workflow" "$inputs" inventory.trace.json
+ldp replay-tool-workflow "$episode" "$workflow" "$inputs" inventory.trace.json
+ldp tool-workflow-stage "$episode" "$workflow" "$inputs" inventory.checkpoint.json
+ldp tool-workflow-stage "$episode" "$workflow" "$inputs" inventory.checkpoint.json \
+  --resume --max-new-attempts 4
+ldp replay-tool-workflow-stage "$episode" "$workflow" "$inputs" \
+  inventory.checkpoint.json --trace inventory.recovered.json
+```
+
+Workflow replay binds the episode, program, and input values and reconstructs
+the choices from actual local tool observations. Staged runs atomically save
+each verified attempt. Resume replays the saved prefix to recover controller
+state. All tools in these workflows are local, deterministic operations.
+
+### Evaluate and resume a workflow suite
+
+An `ldp.tool-workflow-suite.v2` document supplies up to 32 ordered task cases
+with typed inputs, an expected stop and final answer, and the expected ordered
+list of dispatched tool names and error codes. Reports count outcome matches,
+call sequence matches, and cases meeting both checks. They also give actual
+turns, tool calls, errors, and the caps reserved per suite. For a budget stop,
+the case supplies `expected_stop` and omits `expected_final`.
+
+```sh
+suite=examples/inventory.tool-workflow-suite.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" inventory.report.json
+ldp replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" inventory.report.json
+ldp tool-workflow-evaluate "$episode" examples/inventory.quote-only.workflow.json \
+  "$suite" quote-only.report.json
+ldp tool-workflow-evaluate-stage "$episode" "$workflow" "$suite" suite.checkpoint.json \
+  --max-new-attempts 7
+ldp tool-workflow-evaluate-stage "$episode" "$workflow" "$suite" suite.checkpoint.json \
+  --resume --max-new-attempts 14
+ldp replay-tool-workflow-evaluation-stage "$episode" "$workflow" "$suite" \
+  suite.checkpoint.json --report inventory.recovered.report.json
+```
+
+The inventory suite contains two valid orders, an out-of-stock product, an
+oversized quantity, an unknown product, and a product without a price. The
+inventory workflow matches all six outcomes and call sequences with 15 tool
+calls. The price-only baseline matches three outcomes with nine calls and
+skips the required inventory checks. The suite checkpoint saves both completed
+cases and the current case's attempts. A verified complete checkpoint produces
+the same report as a single run.
+
 ### Bind a decision graph as a tool
 
 A `graph` tool declares an `ldp.graph.v2` document, a selected `output`, and a
