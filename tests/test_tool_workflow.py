@@ -16,6 +16,7 @@ from ldp.tooling import (
     verify_tool_episode,
     verify_tool_workflow,
 )
+from ldp.tooling.tools import ToolError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -126,6 +127,49 @@ def test_workflow_binding_validates_tools_and_scalar_inputs(program, episode):
             ToolWorkflow.from_dict(program),
             {"product": "starter", "quantity": 6},
         )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("graph-result", r"'calculate'\.left requires number"),
+        ("wrong-branch", "branch at 'read_stock' cannot match boolean"),
+        ("unknown-parameter", "arguments must match tool 'multiply'"),
+    ],
+)
+def test_workflow_binding_checks_declared_tool_output_types(
+    program, episode, mutation, message
+):
+    steps = {item["id"]: item for item in program["steps"]}
+    if mutation == "graph-result":
+        steps["calculate"]["arguments"]["left"] = {"result": "check_quantity"}
+    elif mutation == "wrong-branch":
+        steps["read_stock"]["branches"][0]["equals"] = False
+    else:
+        del steps["calculate"]["arguments"]["right"]
+    workflow = ToolWorkflow.from_dict(program)
+    with pytest.raises(FormatError, match=message):
+        bind_tool_workflow(episode, workflow, {"product": "starter", "quantity": 6})
+
+
+def test_mixed_lookup_results_preserve_the_local_error_path(program, episode):
+    source = episode.to_dict()
+    price = next(item for item in source["tools"] if item["name"] == "price")
+    price["entries"]["sensor"] = "Ask for pricing"
+    episode = ToolEpisode.from_dict(source)
+    workflow = ToolWorkflow.from_dict(program)
+
+    first = bind_tool_workflow(episode, workflow, {"product": "starter", "quantity": 6})
+    second = bind_tool_workflow(episode, workflow, {"product": "sensor", "quantity": 2})
+    assert run_tool_workflow(first).summary()["final_text"] == "Order total: 72.0."
+    traced = run_tool_workflow(second)
+    assert traced.summary()["final_text"] == "Unable to calculate a quote."
+    assert traced.transcript.attempts[2].tool_results[0].value == "Ask for pricing"
+    assert (
+        traced.transcript.attempts[3].tool_results[0].error
+        is ToolError.INVALID_ARGUMENTS
+    )
+    verify_tool_workflow(second, traced)
 
 
 def test_workflow_verifier_rejects_changed_inputs_and_rewrites_to_final_text(

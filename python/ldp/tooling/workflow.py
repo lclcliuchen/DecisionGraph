@@ -18,7 +18,7 @@ from .protocol import (
     bounded_text,
     digest,
 )
-from .tools import ToolResult, ToolSpec
+from .tools import Operation, ToolResult, ToolSpec
 from .workflow_data import ToolWorkflow, _Answer, _Binding, _Invoke, _Reference
 
 _TRACE_SCHEMA = "ldp.tool-workflow-trace.v2"
@@ -29,7 +29,20 @@ _PARAMETER_TYPES = {
 }
 
 
-def _validate_call(step: _Invoke, tool: ToolSpec, inputs: Mapping[str, Kind]) -> None:
+def _result_kinds(tool: ToolSpec) -> frozenset[Kind]:
+    if tool.graph is not None:
+        return frozenset({tool.graph.graph.output_kinds[tool.graph.output]})
+    if tool.operation is Operation.LOOKUP:
+        return frozenset(map(kind_of, tool.entries.values()))
+    return frozenset({Kind.NUMBER})
+
+
+def _validate_call(
+    step: _Invoke,
+    tool: ToolSpec,
+    inputs: Mapping[str, Kind],
+    results: Mapping[str, frozenset[Kind]],
+) -> None:
     definition = tool.model_definition()["function"]
     assert isinstance(definition, dict)
     parameters = definition["parameters"]["properties"]
@@ -39,15 +52,21 @@ def _validate_call(step: _Invoke, tool: ToolSpec, inputs: Mapping[str, Kind]) ->
         )
     for name, value in step.arguments.items():
         expected = _PARAMETER_TYPES[parameters[name]["type"]]
-        if isinstance(value, _Reference):
-            if value.source == "result":
-                continue
-            actual = inputs[value.name]
+        if isinstance(value, _Reference) and value.source == "result":
+            allowed = results[value.name]
+        elif isinstance(value, _Reference):
+            allowed = frozenset({inputs[value.name]})
         else:
-            actual = kind_of(value)
-        if actual is not expected:
+            allowed = frozenset({kind_of(value)})
+        if expected not in allowed:
             raise FormatError(
                 f"workflow argument {step.id!r}.{name} requires {expected}"
+            )
+    for branch in step.branches:
+        kind = kind_of(branch.value)
+        if kind not in results[step.id]:
+            raise FormatError(
+                f"workflow branch at {step.id!r} cannot match {kind} results"
             )
 
 
@@ -81,6 +100,7 @@ def bind_tool_workflow(
         if kind_of(values[name]) is not kind:
             raise FormatError(f"workflow input {name!r} requires {kind}")
     registry = {tool.name: tool for tool in episode.tools}
+    calls: list[tuple[_Invoke, ToolSpec]] = []
     for step in workflow.steps.values():
         if isinstance(step, _Invoke):
             tool = registry.get(step.tool)
@@ -88,7 +108,10 @@ def bind_tool_workflow(
                 raise FormatError(
                     f"workflow step {step.id!r} refers to undeclared tool {step.tool!r}"
                 )
-            _validate_call(step, tool, workflow.inputs)
+            calls.append((step, tool))
+    results = {step.id: _result_kinds(tool) for step, tool in calls}
+    for step, tool in calls:
+        _validate_call(step, tool, workflow.inputs, results)
     return BoundToolWorkflow(episode, workflow, values)
 
 
