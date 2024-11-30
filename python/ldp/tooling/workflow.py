@@ -9,7 +9,7 @@ from ldp.experiment import ReplayMismatchError
 from ldp.formats import decode, document_hash, encode, fields
 from ldp.values import FormatError, Kind, Value, kind_of, scalar_fields
 
-from .episode import ToolEpisode, ToolTranscript, run_tool_episode
+from .episode import ToolEpisode, ToolTranscript, _validated_reply, run_tool_episode
 from .protocol import (
     MAX_ARGUMENT_BYTES,
     MAX_MESSAGE_BYTES,
@@ -19,7 +19,16 @@ from .protocol import (
     digest,
 )
 from .tools import Operation, ToolResult, ToolSpec
-from .workflow_data import ToolWorkflow, _Answer, _Binding, _Invoke, _Reference
+from .workflow_data import (
+    ToolWorkflow,
+    _Answer,
+    _Binding,
+    _Call,
+    _CallGroup,
+    _CallStep,
+    _Invoke,
+    _Reference,
+)
 
 _TRACE_SCHEMA = "ldp.tool-workflow-trace.v2"
 _PARAMETER_TYPES = {
@@ -38,7 +47,7 @@ def _result_kinds(tool: ToolSpec) -> frozenset[Kind]:
 
 
 def _validate_call(
-    step: _Invoke,
+    step: _Call,
     tool: ToolSpec,
     inputs: Mapping[str, Kind],
     results: Mapping[str, frozenset[Kind]],
@@ -62,9 +71,12 @@ def _validate_call(
             raise FormatError(
                 f"workflow argument {step.id!r}.{name} requires {expected}"
             )
+
+
+def _validate_branches(step: _Invoke, kinds: frozenset[Kind]) -> None:
     for branch in step.branches:
         kind = kind_of(branch.value)
-        if kind not in results[step.id]:
+        if kind not in kinds:
             raise FormatError(
                 f"workflow branch at {step.id!r} cannot match {kind} results"
             )
@@ -100,27 +112,32 @@ def bind_tool_workflow(
         if kind_of(values[name]) is not kind:
             raise FormatError(f"workflow input {name!r} requires {kind}")
     registry = {tool.name: tool for tool in episode.tools}
-    calls: list[tuple[_Invoke, ToolSpec]] = []
+    calls: list[tuple[_Call, ToolSpec]] = []
     for step in workflow.steps.values():
-        if isinstance(step, _Invoke):
-            tool = registry.get(step.tool)
+        if isinstance(step, _Answer):
+            continue
+        for call in step.calls:
+            tool = registry.get(call.tool)
             if tool is None:
                 raise FormatError(
-                    f"workflow step {step.id!r} refers to undeclared tool {step.tool!r}"
+                    f"workflow call {call.id!r} refers to undeclared tool {call.tool!r}"
                 )
-            calls.append((step, tool))
-    results = {step.id: _result_kinds(tool) for step, tool in calls}
-    for step, tool in calls:
-        _validate_call(step, tool, workflow.inputs, results)
+            calls.append((call, tool))
+    results = {call.id: _result_kinds(tool) for call, tool in calls}
+    for call, tool in calls:
+        _validate_call(call, tool, workflow.inputs, results)
+        if isinstance(call, _Invoke):
+            _validate_branches(call, results[call.id])
     return BoundToolWorkflow(episode, workflow, values)
 
 
-def _observed_result(request: ModelRequest, call_id: str) -> ToolResult:
-    messages = request.to_dict().get("messages")
-    if not isinstance(messages, list) or not messages:
-        raise ReplayMismatchError("workflow request has no tool observation")
+def _call_id(call: _Call) -> str:
+    return f"workflow-{call.id}"
+
+
+def _observed_result(raw: object, call_id: str) -> ToolResult:
     message = fields(
-        messages[-1],
+        raw,
         "workflow observation",
         required={"role", "tool_call_id", "content"},
     )
@@ -147,7 +164,7 @@ class _WorkflowTransport:
     def __init__(self, bound: BoundToolWorkflow):
         self._bound = bound
         self._current = bound.workflow.start
-        self._waiting: _Invoke | None = None
+        self._waiting: _CallStep | None = None
         self._finished = False
         self._values: dict[str, Value] = {}
 
@@ -157,23 +174,40 @@ class _WorkflowTransport:
             return values[value.name]
         return value
 
-    def _transition(self, request: ModelRequest, step: _Invoke) -> None:
-        result = _observed_result(request, f"workflow-{step.id}")
-        if result.error is not None:
+    def _success(self, step: _CallStep, results: tuple[ToolResult, ...]) -> str:
+        for call, result in zip(step.calls, results, strict=True):
+            assert result.value is not None
+            self._values[call.id] = result.value
+        if isinstance(step, _Invoke):
+            value = self._values[step.id]
+            for branch in step.branches:
+                if kind_of(branch.value) is kind_of(value) and branch.value == value:
+                    return branch.next
+        return step.next
+
+    def _transition(self, request: ModelRequest, step: _CallStep) -> None:
+        messages = request.to_dict().get("messages")
+        count = len(step.calls)
+        if not isinstance(messages, list) or len(messages) < count:
+            raise ReplayMismatchError("workflow request is missing tool observations")
+        results = tuple(
+            _observed_result(message, _call_id(call))
+            for call, message in zip(step.calls, messages[-count:], strict=True)
+        )
+        if any(result.error is not None for result in results):
             self._current = step.on_error
         else:
-            value = result.value
-            assert value is not None
-            self._values[step.id] = value
-            self._current = next(
-                (
-                    branch.next
-                    for branch in step.branches
-                    if kind_of(branch.value) is kind_of(value) and branch.value == value
-                ),
-                step.next,
-            )
+            self._current = self._success(step, results)
         self._waiting = None
+
+    def _tool_call(self, call: _Call) -> dict[str, object]:
+        arguments = encode({
+            name: self._resolve(value) for name, value in call.arguments.items()
+        })
+        bounded_text(
+            arguments, "workflow tool arguments", MAX_ARGUMENT_BYTES, nonempty=True
+        )
+        return ToolCall(_call_id(call), call.tool, arguments).to_dict()
 
     def complete(self, request: ModelRequest) -> object:
         if self._finished:
@@ -195,18 +229,17 @@ class _WorkflowTransport:
                 "message": {"role": "assistant", "content": text},
             }
 
-        arguments = encode({
-            name: self._resolve(value) for name, value in step.arguments.items()
-        })
-        bounded_text(
-            arguments, "workflow tool arguments", MAX_ARGUMENT_BYTES, nonempty=True
-        )
-        call = ToolCall(f"workflow-{step.id}", step.tool, arguments)
-        self._waiting = step
-        return {
+        proposal = {
             "finish_reason": "tool_calls",
-            "message": {"role": "assistant", "tool_calls": [call.to_dict()]},
+            "message": {
+                "role": "assistant",
+                "tool_calls": [self._tool_call(call) for call in step.calls],
+            },
         }
+        if isinstance(step, _CallGroup):
+            _validated_reply(proposal, set())
+        self._waiting = step
+        return proposal
 
 
 @dataclass(frozen=True, slots=True)

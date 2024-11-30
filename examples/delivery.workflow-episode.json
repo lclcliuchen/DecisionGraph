@@ -1,0 +1,13 @@
+{
+  "schema": "ldp.tool-episode.v2",
+  "id": "delivery-quote",
+  "model": "local-delivery-controller",
+  "messages": [{"role": "user", "content": "Quote the order including the delivery fee."}],
+  "tools": [
+    {"name": "unit_price", "operation": "lookup", "entries": {"starter": 12, "sensor": 9.5}},
+    {"name": "delivery_fee", "operation": "lookup", "entries": {"local": 3, "remote": 7}},
+    {"name": "multiply", "operation": "multiply"},
+    {"name": "add", "operation": "add"}
+  ],
+  "limits": {"model_turns": 5, "tool_calls": 4, "model_retries": 0, "tool_errors": 2}
+}

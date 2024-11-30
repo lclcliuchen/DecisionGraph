@@ -10,12 +10,18 @@ from ldp.formats import document_hash, encode, fields
 from ldp.values import FormatError, Kind, Value, identifier, kind_of, scalar
 
 from .episode import MAX_MODEL_TURNS
-from .protocol import MAX_MESSAGE_BYTES, bounded_text, function_name
+from .protocol import (
+    MAX_CALLS_PER_REPLY,
+    MAX_MESSAGE_BYTES,
+    bounded_text,
+    function_name,
+)
 
 _SCHEMA = "ldp.tool-workflow.v2"
 _MAX_DOCUMENT_BYTES = 64 * 1024
 _MAX_OBJECT_FIELDS = 32
 _MAX_BRANCHES = 8
+_MIN_GROUP_CALLS = 2
 
 
 def _name(value: object, where: str) -> str:
@@ -70,10 +76,44 @@ class _Branch:
 
 
 @dataclass(frozen=True, slots=True)
-class _Invoke:
+class _Call:
     id: str
     tool: str
     arguments: Mapping[str, _Binding]
+
+    @classmethod
+    def from_dict(cls, raw: object) -> _Call:
+        return _parse_call(
+            fields(raw, "workflow call", required={"id", "tool", "arguments"})
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "tool": self.tool,
+            "arguments": {
+                name: _serialize(value) for name, value in self.arguments.items()
+            },
+        }
+
+
+def _parse_call(document: Mapping[str, object]) -> _Call:
+    arguments = document["arguments"]
+    if not isinstance(arguments, dict) or len(arguments) > _MAX_OBJECT_FIELDS:
+        raise FormatError("workflow arguments must be a bounded object")
+    values = MappingProxyType({
+        _name(key, "workflow argument"): _binding(value)
+        for key, value in arguments.items()
+    })
+    return _Call(
+        _name(document["id"], "workflow call ID"),
+        function_name(document["tool"], "workflow tool name"),
+        values,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Invoke(_Call):
     next: str
     on_error: str
     branches: tuple[_Branch, ...]
@@ -86,13 +126,7 @@ class _Invoke:
             required={"id", "tool", "arguments", "next", "on_error"},
             optional={"branches"},
         )
-        arguments = document["arguments"]
-        if not isinstance(arguments, dict) or len(arguments) > _MAX_OBJECT_FIELDS:
-            raise FormatError("workflow arguments must be a bounded object")
-        values = MappingProxyType({
-            _name(key, "workflow argument"): _binding(value)
-            for key, value in arguments.items()
-        })
+        call = _parse_call(document)
         branches = document.get("branches", [])
         if not isinstance(branches, list) or len(branches) > _MAX_BRANCHES:
             raise FormatError("workflow branches must be a bounded array")
@@ -100,13 +134,17 @@ class _Invoke:
         if len({(kind_of(rule.value), rule.value) for rule in rules}) != len(rules):
             raise FormatError("workflow branch values must be unique")
         return cls(
-            _name(document["id"], "workflow step ID"),
-            function_name(document["tool"], "workflow tool name"),
-            values,
+            call.id,
+            call.tool,
+            call.arguments,
             _name(document["next"], "workflow success state"),
             _name(document["on_error"], "workflow error state"),
             rules,
         )
+
+    @property
+    def calls(self) -> tuple[_Call, ...]:
+        return (self,)
 
     def successors(self) -> tuple[tuple[str, bool], ...]:
         return (
@@ -120,17 +158,55 @@ class _Invoke:
 
     def to_dict(self) -> dict[str, object]:
         document: dict[str, object] = {
-            "id": self.id,
-            "tool": self.tool,
-            "arguments": {
-                name: _serialize(value) for name, value in self.arguments.items()
-            },
+            **_Call.to_dict(self),
             "next": self.next,
             "on_error": self.on_error,
         }
         if self.branches:
             document["branches"] = [item.to_dict() for item in self.branches]
         return document
+
+
+@dataclass(frozen=True, slots=True)
+class _CallGroup:
+    id: str
+    calls: tuple[_Call, ...]
+    next: str
+    on_error: str
+
+    @classmethod
+    def from_dict(cls, raw: object) -> _CallGroup:
+        document = fields(
+            raw, "workflow call group", required={"id", "calls", "next", "on_error"}
+        )
+        calls = document["calls"]
+        if (
+            not isinstance(calls, list)
+            or not _MIN_GROUP_CALLS <= len(calls) <= MAX_CALLS_PER_REPLY
+        ):
+            raise FormatError(
+                f"workflow call group requires {_MIN_GROUP_CALLS} to {MAX_CALLS_PER_REPLY} calls"
+            )
+        return cls(
+            _name(document["id"], "workflow group ID"),
+            tuple(_Call.from_dict(call) for call in calls),
+            _name(document["next"], "workflow success state"),
+            _name(document["on_error"], "workflow error state"),
+        )
+
+    def successors(self) -> tuple[tuple[str, bool], ...]:
+        return ((self.next, True), (self.on_error, False))
+
+    def bindings(self) -> Iterable[_Binding]:
+        return (value for call in self.calls for value in call.arguments.values())
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "calls": [call.to_dict() for call in self.calls],
+            "next": self.next,
+            "on_error": self.on_error,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,12 +235,16 @@ class _Answer:
         return {"id": self.id, "answer": [_serialize(value) for value in self.parts]}
 
 
-_Step = _Invoke | _Answer
+_CallStep = _Invoke | _CallGroup
+_Step = _CallStep | _Answer
 
 
 def _step(raw: object) -> _Step:
-    if isinstance(raw, dict) and "answer" in raw:
-        return _Answer.from_dict(raw)
+    if isinstance(raw, dict):
+        if "answer" in raw:
+            return _Answer.from_dict(raw)
+        if "calls" in raw:
+            return _CallGroup.from_dict(raw)
     return _Invoke.from_dict(raw)
 
 
@@ -207,9 +287,22 @@ def _verify_references(
                     raise FormatError(
                         f"workflow step {name!r} cannot read {reference.source} {reference.name!r}"
                     )
+        results = (
+            {call.id for call in step.calls} if not isinstance(step, _Answer) else set()
+        )
         for target, success in step.successors():
-            outgoing = known | ({name} if success else set())
+            outgoing = known | (results if success else set())
             available.setdefault(target, outgoing).intersection_update(outgoing)
+
+
+def _verify_call_ids(steps: Mapping[str, _Step]) -> None:
+    used = set(steps)
+    for step in steps.values():
+        if isinstance(step, _CallGroup):
+            for call in step.calls:
+                if call.id in used:
+                    raise FormatError(f"workflow call ID {call.id!r} is already in use")
+                used.add(call.id)
 
 
 def _input_kind(raw: object, name: str) -> Kind:
@@ -250,6 +343,7 @@ class ToolWorkflow:
         indexed = MappingProxyType({item.id: item for item in parsed})
         if len(indexed) != len(parsed):
             raise FormatError("workflow step IDs must be unique")
+        _verify_call_ids(indexed)
         start = _name(document["start"], "workflow start state")
         _verify_references(indexed, start, declared)
         result = cls(start, declared, indexed)
