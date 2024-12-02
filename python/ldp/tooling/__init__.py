@@ -39,6 +39,7 @@ from .workflow import (
     ToolWorkflowTrace,
     bind_tool_workflow,
     run_tool_workflow,
+    run_tool_workflow_async,
     verify_tool_workflow,
 )
 from .workflow_data import ToolWorkflow
@@ -103,6 +104,7 @@ __all__ = [
     "run_tool_episode",
     "run_tool_episode_async",
     "run_tool_workflow",
+    "run_tool_workflow_async",
     "search_tool_episode",
     "verify_tool_episode",
     "verify_tool_fixture_progress",

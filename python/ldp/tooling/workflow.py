@@ -9,6 +9,7 @@ from ldp.experiment import ReplayMismatchError
 from ldp.formats import decode, document_hash, encode, fields
 from ldp.values import FormatError, Kind, Value, kind_of, scalar_fields
 
+from .async_episode import AsyncToolExecutor, run_tool_episode_async
 from .episode import ToolEpisode, ToolTranscript, _validated_reply, run_tool_episode
 from .protocol import (
     MAX_ARGUMENT_BYTES,
@@ -242,6 +243,14 @@ class _WorkflowTransport:
         return proposal
 
 
+class _AsyncWorkflowTransport:
+    def __init__(self, controller: _WorkflowTransport):
+        self._controller = controller
+
+    async def complete(self, request: ModelRequest) -> object:
+        return self._controller.complete(request)
+
+
 @dataclass(frozen=True, slots=True)
 class ToolWorkflowTrace:
     workflow_fingerprint: str
@@ -282,6 +291,22 @@ class ToolWorkflowTrace:
 def run_tool_workflow(bound: BoundToolWorkflow) -> ToolWorkflowTrace:
     """Run the bound controller through the normal tool episode state machine."""
     transcript = run_tool_episode(bound.episode, bound.transport())
+    return ToolWorkflowTrace(bound.workflow.fingerprint, bound.fingerprint, transcript)
+
+
+async def run_tool_workflow_async(
+    bound: BoundToolWorkflow,
+    *,
+    executor: AsyncToolExecutor | None = None,
+    tool_parallelism: int = 1,
+) -> ToolWorkflowTrace:
+    """Await grouped local calls while preserving their original logical order."""
+    transcript = await run_tool_episode_async(
+        bound.episode,
+        _AsyncWorkflowTransport(bound.transport()),
+        executor=executor,
+        tool_parallelism=tool_parallelism,
+    )
     return ToolWorkflowTrace(bound.workflow.fingerprint, bound.fingerprint, transcript)
 
 
