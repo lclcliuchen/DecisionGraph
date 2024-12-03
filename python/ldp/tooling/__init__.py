@@ -46,6 +46,7 @@ from .workflow_data import ToolWorkflow
 from .workflow_progress import (
     ToolWorkflowProgress,
     iter_tool_workflow,
+    iter_tool_workflow_async,
     verify_tool_workflow_progress,
 )
 from .workflow_suite import (
@@ -99,6 +100,7 @@ __all__ = [
     "iter_tool_fixture",
     "iter_tool_fixture_async",
     "iter_tool_workflow",
+    "iter_tool_workflow_async",
     "iter_tool_workflow_suite",
     "memory_input_fingerprint",
     "run_tool_episode",

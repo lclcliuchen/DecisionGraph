@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, Iterator
+from dataclasses import dataclass, replace
 
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import fields
 from ldp.values import FormatError, integer
 
+from .async_episode import (
+    AsyncToolExecutor,
+    _advance_tool_episode_async,
+    _parallelism,
+)
 from .episode import (
     MAX_MODEL_TURNS,
     ModelAttempt,
@@ -18,7 +23,12 @@ from .episode import (
     _ToolEpisodeRunner,
 )
 from .protocol import bounded_text, digest
-from .workflow import BoundToolWorkflow, ToolWorkflowTrace
+from .workflow import (
+    BoundToolWorkflow,
+    ToolWorkflowTrace,
+    _AsyncWorkflowTransport,
+    _WorkflowTransport,
+)
 
 _SCHEMA = "ldp.tool-workflow-progress.v2"
 
@@ -105,37 +115,22 @@ class ToolWorkflowProgress:
         )
 
 
-def iter_tool_workflow(
+def _workflow_state(
     bound: BoundToolWorkflow,
-    *,
-    resume: ToolWorkflowProgress | None = None,
-    max_new_attempts: int = MAX_MODEL_TURNS,
-) -> Iterator[ToolWorkflowProgress]:
-    """Replay a bound prefix and yield a checkpoint after each new attempt."""
-    limit = integer(max_new_attempts, "new workflow attempts", 0, MAX_MODEL_TURNS)
+    resume: ToolWorkflowProgress | None,
+) -> tuple[_ToolEpisodeRunner, _WorkflowTransport, ToolWorkflowProgress]:
     runner = _ToolEpisodeRunner(bound.episode, None)
     transport = bound.transport()
-    episode_fingerprint = bound.episode.fingerprint
-    workflow_fingerprint = bound.workflow.fingerprint
-    binding_fingerprint = bound.fingerprint
-
-    def snapshot() -> ToolWorkflowProgress:
-        return ToolWorkflowProgress(
-            bound.episode.id,
-            episode_fingerprint,
-            workflow_fingerprint,
-            binding_fingerprint,
-            tuple(runner.attempts),
-            runner.stop,
-        )
-
+    header = ToolWorkflowProgress(
+        bound.episode.id,
+        bound.episode.fingerprint,
+        bound.workflow.fingerprint,
+        bound.fingerprint,
+        (),
+        None,
+    )
     if resume is not None:
-        if (
-            resume.id != bound.episode.id
-            or resume.episode_fingerprint != episode_fingerprint
-            or resume.workflow_fingerprint != workflow_fingerprint
-            or resume.binding_fingerprint != binding_fingerprint
-        ):
+        if replace(resume, attempts=(), stop_reason=None) != header:
             raise ReplayMismatchError("tool workflow checkpoint binding differs")
         _replay_progress_prefix(
             runner,
@@ -144,12 +139,53 @@ def iter_tool_workflow(
             resume.stop_reason,
             "tool workflow",
         )
+    return runner, transport, header
+
+
+def _snapshot(
+    header: ToolWorkflowProgress, runner: _ToolEpisodeRunner
+) -> ToolWorkflowProgress:
+    return replace(header, attempts=tuple(runner.attempts), stop_reason=runner.stop)
+
+
+def iter_tool_workflow(
+    bound: BoundToolWorkflow,
+    *,
+    resume: ToolWorkflowProgress | None = None,
+    max_new_attempts: int = MAX_MODEL_TURNS,
+) -> Iterator[ToolWorkflowProgress]:
+    """Replay a bound prefix and yield a checkpoint after each new attempt."""
+    limit = integer(max_new_attempts, "new workflow attempts", 0, MAX_MODEL_TURNS)
+    runner, transport, header = _workflow_state(bound, resume)
     if limit == 0 or runner.stop is not None:
-        yield snapshot()
+        yield _snapshot(header, runner)
         return
     for _ in range(limit):
         runner.advance(transport)
-        yield snapshot()
+        yield _snapshot(header, runner)
+        if runner.stop is not None:
+            break
+
+
+async def iter_tool_workflow_async(
+    bound: BoundToolWorkflow,
+    *,
+    resume: ToolWorkflowProgress | None = None,
+    max_new_attempts: int = MAX_MODEL_TURNS,
+    executor: AsyncToolExecutor | None = None,
+    tool_parallelism: int = 1,
+) -> AsyncGenerator[ToolWorkflowProgress, None]:
+    """Verify prior local results, await new attempts, and yield complete snapshots."""
+    limit = integer(max_new_attempts, "new workflow attempts", 0, MAX_MODEL_TURNS)
+    parallelism = _parallelism(executor, tool_parallelism)
+    runner, transport, header = _workflow_state(bound, resume)
+    if limit == 0 or runner.stop is not None:
+        yield _snapshot(header, runner)
+        return
+    asynchronous = _AsyncWorkflowTransport(transport)
+    for _ in range(limit):
+        await _advance_tool_episode_async(runner, asynchronous, executor, parallelism)
+        yield _snapshot(header, runner)
         if runner.stop is not None:
             break
 

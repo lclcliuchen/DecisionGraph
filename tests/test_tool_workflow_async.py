@@ -6,11 +6,15 @@ from pathlib import Path
 import pytest
 
 from ldp import ReplayMismatchError
+from ldp.formats import encode
 from ldp.tooling import (
     StopReason,
     ToolEpisode,
     ToolWorkflow,
+    ToolWorkflowProgress,
     bind_tool_workflow,
+    iter_tool_workflow,
+    iter_tool_workflow_async,
     run_tool_workflow,
     run_tool_workflow_async,
     verify_tool_workflow,
@@ -136,3 +140,68 @@ def test_async_workflow_rejects_wrong_results_before_continuing(bound):
         asyncio.run(
             run_tool_workflow_async(bound, executor=Forge(), tool_parallelism=2)
         )
+
+
+def test_async_workflow_resume_only_dispatches_new_attempts(bound, tmp_path):
+    seen = []
+    path = tmp_path / "delivery.checkpoint.json"
+
+    class Observe:
+        async def execute(self, tool, call):
+            seen.append(tool.name)
+            return tool.execute(call)
+
+    async def exercise():
+        executor = Observe()
+        [opening] = [
+            progress
+            async for progress in iter_tool_workflow_async(
+                bound,
+                max_new_attempts=1,
+                executor=executor,
+                tool_parallelism=2,
+            )
+        ]
+        path.write_text(encode(opening.to_dict()), encoding="utf-8")
+        assert seen == ["unit_price", "delivery_fee"]
+        seen.clear()
+        saved = ToolWorkflowProgress.from_dict(
+            json.loads(path.read_text(encoding="utf-8"))
+        )
+        assert saved == next(iter_tool_workflow(bound, max_new_attempts=1))
+        checked = [
+            progress
+            async for progress in iter_tool_workflow_async(
+                bound,
+                resume=saved,
+                max_new_attempts=0,
+                executor=executor,
+            )
+        ]
+        assert checked == [saved]
+        assert seen == []
+
+        forged = replace(
+            saved, attempts=(replace(saved.attempts[0], request_fingerprint="a" * 64),)
+        )
+        with pytest.raises(ReplayMismatchError, match="attempt 1 differs"):
+            await anext(
+                iter_tool_workflow_async(bound, resume=forged, executor=executor)
+            )
+        assert seen == []
+
+        resumed = [
+            progress
+            async for progress in iter_tool_workflow_async(
+                bound,
+                resume=saved,
+                executor=executor,
+                tool_parallelism=2,
+            )
+        ]
+        assert seen == ["multiply", "add"]
+        assert [len(progress.attempts) for progress in resumed] == [2, 3, 4]
+        return resumed[-1]
+
+    resumed = asyncio.run(exercise())
+    assert resumed.trace().to_dict() == run_tool_workflow(bound).to_dict()
