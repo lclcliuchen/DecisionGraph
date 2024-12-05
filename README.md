@@ -867,6 +867,11 @@ arguments are validated against the episode's declarations. The controller
 uses local tool results directly and applies the episode's usual turn, call,
 and error limits.
 
+Argument references are checked against the possible result types of the
+source tool. A lookup can return different scalar types for different keys.
+If an observed value has the wrong type for a subsequent call, that call
+records an invalid-arguments error and can follow its configured fallback.
+
 The inventory program looks up stock, checks quantity with a decision graph,
 looks up the unit price, and calculates the total when all checks pass. The
 included `starter` order for six units returns `Order total: 72.0.` after four
@@ -889,6 +894,37 @@ Workflow replay binds the episode, program, and input values and reconstructs
 the choices from actual local tool observations. Staged runs atomically save
 each verified attempt. Resume replays the saved prefix to recover controller
 state. All tools in these workflows are local, deterministic operations.
+
+#### Group independent tool calls
+
+A step can contain `calls` with 2 to 32 distinct call IDs. The calls share
+one turn and can use inputs or results from completed preceding steps. On
+success, later steps can refer to each result by its call ID. If any member
+fails and the episode can continue, the group takes its `on_error` path. The
+whole group must fit the remaining call budget, and a tool error limit can
+stop dispatch partway through the group.
+
+```sh
+ldp tool-workflow-run examples/delivery.workflow-episode.json \
+  examples/delivery.batch.tool-workflow.json examples/delivery.workflow-inputs.json \
+  delivery.trace.json
+ldp replay-tool-workflow examples/delivery.workflow-episode.json \
+  examples/delivery.batch.tool-workflow.json examples/delivery.workflow-inputs.json \
+  delivery.trace.json
+```
+
+The delivery example obtains the unit price and delivery fee in one group,
+then calculates the subtotal and delivered total. The included order returns
+`Delivered total: 79.0.` in four turns with four calls. Separate price and fee
+steps use five turns for the same order and calls.
+
+Python callers can await `run_tool_workflow_async(bound, executor=executor,
+tool_parallelism=2)` or use `iter_tool_workflow_async` to save progress after
+each complete attempt. The supplied `AsyncToolExecutor` must return the
+declared tool's result. The transcript uses original call order even when
+executor tasks finish in a different order. Resume verifies saved values
+with local tools before the executor receives any new work. Synchronous and
+asynchronous runs share the same checkpoint and trace formats.
 
 ### Evaluate and resume a workflow suite
 
