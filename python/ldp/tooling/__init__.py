@@ -42,6 +42,11 @@ from .workflow import (
     run_tool_workflow_async,
     verify_tool_workflow,
 )
+from .workflow_comparison import (
+    ToolWorkflowComparison,
+    compare_tool_workflows,
+    verify_tool_workflow_comparison,
+)
 from .workflow_data import ToolWorkflow
 from .workflow_progress import (
     ToolWorkflowProgress,
@@ -89,12 +94,14 @@ __all__ = [
     "ToolSearchSettings",
     "ToolTranscript",
     "ToolWorkflow",
+    "ToolWorkflowComparison",
     "ToolWorkflowEvaluation",
     "ToolWorkflowProgress",
     "ToolWorkflowSuite",
     "ToolWorkflowSuiteProgress",
     "ToolWorkflowTrace",
     "bind_tool_workflow",
+    "compare_tool_workflows",
     "complete_tool_workflow_suite",
     "evaluate_tool_workflow",
     "iter_tool_fixture",
@@ -112,6 +119,7 @@ __all__ = [
     "verify_tool_fixture_progress",
     "verify_tool_search",
     "verify_tool_workflow",
+    "verify_tool_workflow_comparison",
     "verify_tool_workflow_evaluation",
     "verify_tool_workflow_progress",
     "verify_tool_workflow_suite_progress",

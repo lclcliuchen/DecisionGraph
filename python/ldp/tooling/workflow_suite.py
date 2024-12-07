@@ -188,8 +188,8 @@ class ToolWorkflowEvaluation:
     workflow: ToolWorkflow
     results: tuple[WorkflowCaseResult, ...]
 
-    def summary(self) -> dict[str, object]:
-        metrics = ToolMetrics.measure(
+    def metrics(self) -> ToolMetrics:
+        return ToolMetrics.measure(
             tuple(
                 EvaluatedCase(
                     item.case_fingerprint, item.trace.transcript, item.matched
@@ -197,9 +197,11 @@ class ToolWorkflowEvaluation:
                 for item in self.results
             )
         )
+
+    def summary(self) -> dict[str, object]:
         return {
             "suite": self.suite.id,
-            **metrics.to_dict(),
+            **self.metrics().to_dict(),
             "outcomes_matched": sum(item.outcome_matched for item in self.results),
             "call_sequences_matched": sum(item.calls_matched for item in self.results),
             "reserved_model_turns": len(self.suite.cases)
