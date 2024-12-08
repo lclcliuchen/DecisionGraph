@@ -66,6 +66,7 @@ from .tooling import (
     ToolWorkflowSuiteProgress,
     ToolWorkflowTrace,
     bind_tool_workflow,
+    compare_tool_workflows,
     complete_tool_workflow_suite,
     evaluate_tool_workflow,
     iter_tool_fixture,
@@ -76,6 +77,7 @@ from .tooling import (
     verify_tool_episode,
     verify_tool_fixture_progress,
     verify_tool_workflow,
+    verify_tool_workflow_comparison,
     verify_tool_workflow_evaluation,
     verify_tool_workflow_progress,
     verify_tool_workflow_suite_progress,
@@ -130,6 +132,7 @@ def _parser() -> argparse.ArgumentParser:
     _tool_stage_parsers(commands.add_parser)
     _tool_workflow_parsers(commands.add_parser)
     _tool_workflow_suite_parsers(commands.add_parser)
+    _workflow_comparison_parsers(commands.add_parser)
     _evaluation_parsers(commands.add_parser)
     return parser
 
@@ -591,6 +594,22 @@ def _tool_workflow_suite_parsers(
     verify_stage.add_argument(
         "--report", type=Path, help="export a completed suite report"
     )
+
+
+def _workflow_comparison_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    compare = add_parser(
+        "tool-workflow-compare", help="compare two workflows on the same task suite"
+    )
+    replay = add_parser(
+        "replay-tool-workflow-comparison",
+        help="verify the paired workflow outcomes and costs",
+    )
+    for parser in (compare, replay):
+        for name in ("episode", "baseline", "candidate", "suite", "report"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_tool_workflow_comparison)
 
 
 def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -1726,6 +1745,28 @@ def _tool_workflow_evaluation_stage(command: argparse.Namespace) -> dict[str, ob
                 command.report, report.to_dict(), "workflow evaluation"
             )
     return progress.summary()
+
+
+def _tool_workflow_comparison(command: argparse.Namespace) -> dict[str, object]:
+    episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
+    baseline = ToolWorkflow.from_dict(_read_tool_json(command.baseline))
+    candidate = ToolWorkflow.from_dict(_read_tool_json(command.candidate))
+    suite = ToolWorkflowSuite.from_dict(_read_tool_json(command.suite))
+    if command.command == "tool-workflow-compare":
+        _protect_inputs(
+            command.report,
+            command.episode,
+            command.baseline,
+            command.candidate,
+            command.suite,
+        )
+        report = compare_tool_workflows(episode, baseline, candidate, suite)
+        _write_tool_document(command.report, report.to_dict(), "workflow comparison")
+        return report.summary()
+    report = verify_tool_workflow_comparison(
+        episode, baseline, candidate, suite, _read_tool_json(command.report)
+    )
+    return {"verified": len(report.baseline.results), **report.summary()}
 
 
 def _bind_graph_tool(command: argparse.Namespace) -> dict[str, object]:

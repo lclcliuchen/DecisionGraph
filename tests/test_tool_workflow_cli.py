@@ -201,3 +201,33 @@ def test_workflow_evaluation_cli_resumes_within_the_second_case(
     assert main([*replay, "--report", str(report)]) == 0
     assert main(["tool-workflow-evaluate", *sources, str(direct)]) == 0
     assert report.read_bytes() == direct.read_bytes()
+
+
+def test_workflow_cli_compares_paired_cases_and_verifies_report(tmp_path, capsys):
+    report = tmp_path / "comparison.json"
+    source = [
+        str(_EXAMPLES / name)
+        for name in (
+            "inventory.workflow-episode.json",
+            "inventory.quote-only.workflow.json",
+            "inventory.tool-workflow.json",
+            "inventory.tool-workflow-suite.json",
+        )
+    ]
+    args = [*source, str(report)]
+    assert main(["tool-workflow-compare", *args]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["outcomes"] == {"improved": 3, "regressed": 0, "unchanged": 3}
+    assert summary["resource_delta"]["tool_calls"] == 6
+    assert main(["replay-tool-workflow-comparison", *args]) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 6, **summary}
+
+    previous = report.read_bytes()
+    switched = [source[0], source[2], source[1], source[3], str(report)]
+    assert main(["replay-tool-workflow-comparison", *switched]) == 1
+    assert "inputs differ" in capsys.readouterr().err
+    assert report.read_bytes() == previous
+    suite = Path(source[-1]).read_bytes()
+    assert main(["tool-workflow-compare", *source, source[-1]]) == 1
+    assert "overwrite input" in capsys.readouterr().err
+    assert Path(source[-1]).read_bytes() == suite
