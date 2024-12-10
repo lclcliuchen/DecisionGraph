@@ -1,0 +1,160 @@
+# Decision graphs and local experiments
+
+Run the examples from the repository root. [Start here](../README.md)
+
+## Graph and record formats
+
+A graph object uses the `ldp.graph.v2` schema. It contains a `nodes` array and an `outputs` map from result names to node IDs. References can point forward or backward in the array as long as the graph has no cycles. The compiler checks arity and scalar types before any cases are evaluated.
+
+| Node or operation | Inputs | Result |
+| --- | --- | --- |
+| `input` | A case field named by `name`, with `type` of `number`, `boolean`, or `label` | That typed value |
+| `literal` | A scalar `value` | That typed constant |
+| `add`, `subtract`, `multiply`, `divide` | Two numbers | A number |
+| `exp`, `sigmoid`, `softplus`, `tanh` | One number | A number |
+| `log` | One positive number | A number |
+| `sqrt` | One nonnegative number | A number |
+| `less_than`, `at_least` | Two numbers | A boolean |
+| `equals` | Two values with the same type | A boolean |
+| `both`, `either` | Two booleans | A boolean |
+| `negate` | One boolean | A boolean |
+| `select` | A boolean followed by two values with the same type | The first value if true, otherwise the second |
+
+The operations above reference their arguments using an `args` array of node IDs. The evaluator records all nodes in dependency order, including both branches of a selection. Numbers are finite binary64 values, booleans have their own type, and labels are strings. Each case has an `id`, an `inputs` object, and an optional `expected` object containing a subset of labeled outputs.
+
+```json
+{"id":"trial-1","inputs":{"estimated_cost":5,"budget_limit":8,"reviewed":true},"expected":{"decision":"accept"}}
+```
+
+Each line of a trace uses `ldp.trace.v2` and stores the graph's SHA-256 identifier, the case, typed outputs, and node values. The fingerprint is calculated from a sorted-key JSON encoding of the graph declaration. Declaration order within arrays contributes to the identity. The formats reject duplicate JSON keys and repeated case IDs within one file.
+
+### Compose typed graph modules
+
+Use `ldp.modules.v2` to describe modules with typed inputs, named outputs,
+local nodes, and reusable calls. The compiler validates the call graph and
+expands the chosen entry into an ordinary `ldp.graph.v2` document. All calls to
+the same module share its declared parameters. Expanded nodes retain their
+call path and source node in the Python provenance map.
+
+```sh
+ldp compile-modules examples/shared.modules.json shared.graph.json
+ldp inspect shared.graph.json
+```
+
+The compile command prints both graph fingerprints and maps qualified parameter
+names to literal nodes. Use those IDs with graph differentiation and policy
+optimization. In Python, `ModuleGraph.load(path)` exposes the linked graph,
+qualified parameters, provenance, and output gradients.
+
+### Compute directional derivatives
+
+Use `directional_derivatives(graph, inputs, input_directions=...,
+literal_directions=...)` to propagate a combined perturbation through a graph.
+Directions are finite scalars indexed by input name and literal ID. Choose
+numeric outputs with `outputs=[...]`. Module graphs expose the same operation
+through `ModuleGraph.directional_derivatives`, with `parameter_directions`
+indexed by qualified module parameters.
+
+The derivative follows the selected branch when its condition is independent
+of the supplied directions. Graph evaluation requires finite outputs and checks
+the domain of each operation. Square root at zero is valid for evaluation and
+has no finite derivative for an active nonzero direction.
+
+### Compute weighted reverse gradients
+
+`ReverseGradient(graph, inputs=[...], literals=[...], outputs=[...])` compiles
+a plan for numeric input names, literal IDs, and selected numeric output
+aliases. Call `plan.evaluate(inputs)` once per case. Its `pullback` method
+accepts a sparse mapping from output alias to finite cotangent and returns
+separate input and literal gradients. Use `pullbacks` for several weight
+vectors or `jacobian()` for one row per selected output. All rows reuse the
+same evaluated trace. Omitted cotangents have weight zero.
+
+```sh
+ldp gradient examples/routing.gradient.graph.json examples/routing.gradient.request.json sensitivities.json
+ldp replay-gradient examples/routing.gradient.graph.json examples/routing.gradient.request.json sensitivities.json
+```
+
+The `ldp.graph-gradient.v2` request specifies the differentiated names,
+optional output aliases, and ordered cases. Each case has an ID, typed
+inputs, optional `cotangents`, and an optional `jacobian` flag. The report
+records numeric outputs, selected branches, and gradient rows, and binds
+them to the graph, plan, and request hashes. The routing example measures
+priority and confidence for expedited and deferred cases. It shows how
+the same load and queue values produce different priority sensitivities
+when the boolean route changes.
+
+The reverse sweep uses the selected arm and treats unused inputs and
+literals as having zero sensitivity. A nonzero output cotangent is rejected
+if a differentiated input or literal can influence a condition on its
+realized path, including at comparison ties. Graph evaluation still
+validates the complete primal trace.
+
+## Tune graph literals
+
+Evaluate alternative settings for a graph without changing its inputs, outputs,
+or operation types.
+
+```sh
+ldp tune examples/admission.graph.json examples/admission.reserve.cases.jsonl examples/admission.sweep.json > sweep.json
+```
+
+A sweep uses the `ldp.sweep.v2` schema and maps literal node IDs to arrays of
+distinct, same-type values. The example selects a budget reserve of 2, moving
+from two to three fully matched cases. The `ldp.sweep-report.v2` report
+includes the baseline, every alternative's score or evaluation error, and the chosen graph
+declaration in `graph`. The declaration can be saved as JSON and passed to
+`ldp run` on a separate set of cases.
+
+Search is limited to 256 combinations and requires at least one labeled
+case. Alternatives rank by fully matched cases and then by matched outputs,
+using exact equality. Ties keep the baseline or the first equal best
+alternative. Literal IDs are traversed alphabetically, and each value array
+keeps its declared order. The baseline must evaluate successfully on all
+cases. Alternatives that fail evaluation are included in the report and
+excluded from selection.
+
+### Evaluate on holdout cases
+
+```sh
+ldp tune examples/admission.graph.json examples/admission.reserve.cases.jsonl \
+  examples/admission.sweep.json --holdout examples/admission.holdout.cases.jsonl
+```
+
+The positional case file supplies the development cases that determine the
+winner. Once the winner is fixed, the report scores the baseline and the
+selected graph on the holdout file. Their results appear separately under
+`holdout`. Both files require labels and distinct case IDs across the split.
+The holdout scores do not change the selected graph or rank other trials.
+
+In this example, the chosen graph moves from 2/3 to 3/3 fully matched
+development cases and from 3/3 to 2/3 on holdout. The additional report
+contains SHA-256 fingerprints of both case sets. Each fingerprint covers
+the input order and the normalized JSON for each case, serialized with
+sorted keys and a trailing newline per record.
+
+## Run local episodes
+
+A rollout carries selected outputs into the next graph evaluation. A plan
+uses the `ldp.rollout.v2` schema and maps graph input names to same-type graph
+outputs in `state`. An optional `terminal` field names a boolean output. A
+true terminal output ends the episode after recording that step.
+
+```sh
+ldp rollout examples/battery.graph.json examples/battery.rollout.json examples/battery.episodes.jsonl battery.trace.jsonl
+ldp replay-rollouts examples/battery.graph.json examples/battery.rollout.json battery.trace.jsonl
+ldp score-rollouts battery.trace.jsonl
+```
+
+Each input line contains an episode ID, an `initial` value for each state
+input, and up to 1,024 ordered `observations`. Each observation supplies
+all remaining graph inputs and may label expected outputs. The battery
+example runs two episodes, records four steps, and matches six labeled
+outputs. One episode stops early when the battery is depleted. The other
+uses all of its observations.
+
+Each `ldp.rollout-trace.v2` record stores the plan fingerprint, original
+episode, termination flag, and ordinary step traces. Replay reruns the
+episode and compares the ordered evidence. Scoring counts only visited
+steps. It reports how many episodes terminated and grades their executed
+steps using the recorded labels. Use replay before scoring a saved trace.

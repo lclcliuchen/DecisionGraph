@@ -1,0 +1,264 @@
+# Stochastic policies and decision environments
+
+Run the examples from the repository root. [Start here](../README.md)
+
+## Train a stochastic policy
+
+Each output of a policy graph is the numeric logit for an action. A local
+environment provides typed graph inputs for each state and declares the rewards
+and next states for every action. Softmax turns the logits for a state into
+action probabilities.
+
+```sh
+ldp policy-evaluate examples/service.policy.graph.json \
+  examples/service.policy.environment.json --parameter gain --parameter bias
+ldp policy-optimize examples/service.policy.graph.json \
+  examples/service.policy.environment.json examples/service.policy.optimizer.json > service.fit.json
+python -c 'import json, sys; json.dump(json.load(sys.stdin)["graph"], sys.stdout)' \
+  < service.fit.json > service.trained.json
+ldp policy-sample service.trained.json examples/service.policy.environment.json \
+  service.trace.jsonl --seed 42 --count 10
+ldp replay-policy service.trained.json examples/service.policy.environment.json service.trace.jsonl
+```
+
+The service example starts with an expected discounted reward of -0.3.
+Sixty accepted updates raise it to about 1.382 on the declared environment.
+The exported graph can run in `policy-evaluate`, `policy-sample`, or the
+ordinary `run` command with suitable cases.
+
+### Optimize in a KL trust region
+
+```sh
+ldp policy-trust-region examples/service.policy.graph.json examples/service.policy.environment.json \
+  examples/service.policy.trust-region.json service.trust.json
+ldp replay-policy-trust-region examples/service.policy.graph.json examples/service.policy.environment.json \
+  examples/service.policy.trust-region.json service.trust.json
+```
+
+The optimizer uses a damped Fisher matrix to propose a literal update. It
+weights each state by the current policy's normalized discounted occupancy
+and accepts an update only if its measured expected KL stays within the
+specified radius and exact expected return improves. The report includes
+accepted returns and KL values, backtracking fractions, the stop reason, and
+the selected graph. The same report can be verified through `verify_trust_region`.
+Use `policy_fisher` to inspect the geometry without training.
+
+### Environment and objective
+
+The `ldp.policy-environment.v2` document declares an initial state, a horizon
+from 1 to 1,024, a discount from 0 to 1, and a map of states. Include the same
+action names at every state and declare one graph output per action. A direct
+action has a finite `reward` and a `next` state. Set `next` to null for a
+terminal transition. Supply an `outcomes` array of up to 32 entries to give
+an action several possible transitions. Each entry adds a positive integer
+`weight` of at most 2³¹ − 1. Weights are normalized to probabilities. The
+horizon times the total number of declared outcomes can be at most 1,000,000.
+
+`policy-evaluate` reports state action probabilities, the exact expected
+discounted reward in binary64 arithmetic, and optional gradients. At each
+remaining horizon, the value table sums the immediate reward and discounted
+future value over actions and outcomes. The backward calculation weights
+each state's logit derivatives by its discounted visitation probability,
+then differentiates the scalar graph back to the named numeric literals.
+Parameters can feed arithmetic or a selected branch. Branch conditions
+used to determine policy logits must be independent of those parameters.
+
+An `ldp.policy-optimizer.v2` document names the trainable literals and gives a
+positive learning rate, 1 to 1,000 iterations, and an optional nonnegative
+`gradient_tolerance` (default `1e-12`). Gradient ascent halves the step size
+up to 15 times when an update is invalid or fails to improve the objective.
+The report contains both fingerprints, the baseline, every accepted update,
+the stopping reason, and the selected graph. An iteration limit or a
+stationary point can end the search before a global optimum.
+
+### Sample and replay
+
+`policy-sample` writes 1 to 4,096 episodes atomically, using consecutive
+unsigned 64-bit seeds starting at `--seed`. It samples actions in alphabetical
+order and outcomes in declaration order. Each `ldp.policy-trace.v2` JSONL record
+stores the graph and environment fingerprints, seed, sampled actions and
+outcomes, their draws and probabilities, the transitions, and the discounted
+return. `replay-policy` recomputes the trajectory and checks each recorded
+value. A sampled return describes one path. Optimization uses the value
+table over the entire model of the environment.
+
+### Collect and resume policy batches
+
+Use `policy-batch` to compare fixed graph policies on seeded training
+rollouts and then evaluate the winner on separate holdout environments.
+The `ldp.policy-batch.v2` manifest declares ordered policy graphs, named
+training and holdout environments, a root seed, repetitions, batch size,
+and a total trajectory-step budget. The first policy is the baseline.
+Give training and holdout environments distinct names and fingerprints.
+
+```sh
+ldp policy-batch examples/service.policy-batch.json service.batch.sqlite3 service.batch.json \
+  --max-new-jobs 7
+ldp policy-batch examples/service.policy-batch.json service.batch.sqlite3 service.batch.json \
+  --workers 2 --max-in-flight 4
+ldp replay-policy-batch examples/service.policy-batch.json service.batch.json
+```
+
+Policies share the seed for each training environment and repetition.
+Holdout uses a separate seed domain. Optional shuffle orders the
+environments deterministically before batching. Training selects the
+highest sample mean of discounted returns, with declaration order breaking
+ties. Holdout evaluates the baseline and frozen winner, or just the baseline
+when it wins. The service fixture selects `load-aware` after 16 training
+rollouts. Its holdout sample mean is 1.2 versus 0.3 for the baseline.
+
+The SQLite checkpoint commits each job in logical order and binds
+its prefix to the manifest. Resume verifies saved seeds and trajectories
+before deriving the remaining jobs. The manifest can reserve at most 512
+episodes. Workers run only pure local episodes. Up to 16 workers can share
+a window of up to 64 jobs, with a default window equal to the worker count.
+An interrupted job can be recomputed on resume, while committed jobs remain
+part of the same prefix. Reports record phase starts, completed batches, the
+winner freeze, and completion as deterministic events. Report replay checks
+both complete runs and saved prefixes.
+
+### Train graph literals on seeded rollouts
+
+`policy-train` uses the current graph to sample a fresh training batch at
+each epoch, then updates named numeric literals using the sampled
+reward-to-go gradient. The `ldp.policy-training.v2` manifest includes a graph,
+parameters, disjoint training and holdout environments, a seed, epochs,
+repetitions, a step budget, and a learning rate. Set `value_baseline` to use
+the current policy's action-independent state value to reduce gradient
+variance. The optional `max_gradient_norm` caps the applied update.
+
+```sh
+ldp policy-train examples/service.policy-training.json service.train.sqlite3 service.train.json \
+  --max-new-jobs 5
+ldp policy-train examples/service.policy-training.json service.train.sqlite3 service.train.json \
+  --workers 2
+ldp replay-policy-train examples/service.policy-training.json service.train.json
+```
+
+A partial epoch keeps its original parameters. Each complete epoch records
+the sampled gradient, clipped update and resulting graph fingerprint.
+If an update leaves the graph's valid numerical domain, the runner tries
+smaller steps and retains the prior parameters if none works. Holdout
+runs only after the final graph is frozen, using paired seeds for the
+untuned and trained graphs. The service example saves 24 training episodes
+and eight holdout episodes. Its seeded holdout means are 0.3 and 0.8.
+Replay reconstructs every update from its original seed and trace. The
+report's `graph` field contains the latest graph declaration.
+
+### Evaluate a target policy from recorded experience
+
+Sample episodes with the behavior graph, then evaluate a separate target
+graph against the same environment. The estimator replays every behavior
+episode before using its recorded probabilities and rewards.
+
+```sh
+ldp policy-sample examples/service.policy.graph.json examples/service.neural.uncertain.json \
+  behavior.jsonl --count 256 --seed 50
+ldp policy-off-policy examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+  examples/service.neural.uncertain.json behavior.jsonl examples/service.off-policy.json off-policy.json
+ldp replay-policy-off-policy examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+  examples/service.neural.uncertain.json behavior.jsonl examples/service.off-policy.json off-policy.json
+```
+
+The report includes ordinary, per-decision, and normalized importance-weighted
+estimates, along with effective sample sizes and support diagnostics. Episodes
+that end early contribute zero future rewards while retaining their last
+prefix weight for normalization. A structural support gap makes the estimates
+unavailable. An empty empirical weight makes the normalized estimate undefined.
+Enable `model_reference` for a separately computed exact-return reference.
+
+### Correct a working model with observed residuals
+
+```sh
+ldp policy-doubly-robust examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+  examples/service.neural.uncertain.json examples/service.doubly-robust.model.json \
+  behavior.jsonl examples/service.doubly-robust.json doubly-robust.json
+ldp replay-policy-doubly-robust examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+  examples/service.neural.uncertain.json examples/service.doubly-robust.model.json \
+  behavior.jsonl examples/service.doubly-robust.json doubly-robust.json
+```
+
+Use behavior traces from the preceding example. The working model shares the
+same state, action, observation, and horizon contracts. Its reward and transition
+values can differ. The report separates the working model's predicted return
+from the importance-weighted Bellman residuals observed in the trajectories.
+It includes the ordinary estimate, effective sample sizes, and coverage of
+target actions. A structural support gap makes the estimates unavailable.
+The report also labels steps for which no sampled prefix has positive weight.
+
+### Search action sequences
+
+Use a finite environment to plan a sequence of actions by expected discounted
+return. The same action at each step applies to every state the sequence can
+still reach. The search averages weighted outcomes, combines probability mass
+at shared successor states, and retains rewards earned on terminal outcomes.
+
+```sh
+ldp policy-search examples/service.policy.environment.json \
+  examples/service.policy.search.json service.search.json
+ldp replay-policy-search examples/service.policy.environment.json \
+  examples/service.policy.search.json service.search.json
+ldp policy-search examples/service.policy.environment.json \
+  examples/service.policy.narrow-search.json service.narrow-search.json
+```
+
+Width two finds `allocate`, then `defer`, for expected return 1.4. Width one
+retains the stronger immediate prefix `defer`, then chooses `allocate` for
+0.8. Beam pruning can discard an action sequence with a better later return.
+
+An `ldp.policy-search.v2` document gives a beam `width` from 1 to 128,
+`max_depth` from 1 to 1,024, `max_expansions` from 1 to 4,096, and
+`max_transition_terms` from 1 to 1,000,000. Effective depth is the smaller of
+the requested depth and the environment's horizon. Each expansion applies
+one action to a reachable state distribution and counts every declared
+outcome inspected. Expansion and transition limits stop before a candidate
+that would exceed the budget.
+
+Each layer keeps up to `width` live prefixes with the highest accrued expected
+return. Ties use the alphabetical order of the complete action sequence.
+Completed candidates include terminal paths and paths at the depth limit.
+When a budget interrupts the search before any candidate completes, the report
+returns the best live prefix at the deepest explored layer. An empty action
+sequence represents the initial state when no candidate fits the budget.
+
+The report binds the environment and settings, records every expanded action
+and its parent, return, state probability hash and status, and records the
+retained frontier per layer. Replay recomputes these expansions and verifies
+the chosen sequence and stopping reason. The search uses a fixed decimal
+context internally and reports binary64 values. A tiny live probability can
+round to zero in the report while its state remains eligible for expansion.
+
+### Solve state-adaptive policies
+
+Use the same environment format to choose an action for each observed state
+and decision step. The solver computes the best expected discounted return
+within the finite horizon. It combines weighted rewards with the optimal
+continuation value at each possible successor.
+
+```sh
+ldp policy-solve examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json
+ldp replay-policy-solve examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json
+```
+
+The weighted service example chooses `allocate` first. At the next step it
+chooses `defer` if the observed state is `served` and `allocate` if it is
+`waiting`. The resulting expected return is 0.94. On the same environment,
+the best fixed action sequence returns 0.8.
+
+An `ldp.adaptive-policy.v2` document sets `max_depth`, `max_state_steps`,
+and `max_transition_terms`. Depth is capped at the environment's horizon.
+The solver visits each reachable state and step once, pooling repeated
+arrivals. It includes transitions under every declared action, with at most
+16,384 state-step pairs and 1,000,000 outcome terms. Exceeding a configured
+budget raises an error before the value calculations.
+
+The report records each action's expected return, probability of termination,
+and probability of reaching the horizon with a live state. The score uses
+immediate rewards through termination or the horizon. Alphabetical action
+order resolves ties in `comparison_value`, the decimal value used to choose
+an action. A SHA-256 seal binds the policy and its inputs. Replay checks the
+seal and recomputes the decisions. From Python, use `solve_adaptive_policy`
+and `verify_adaptive_policy` in `ldp.adaptive`, then call `policy.action(state,
+step)` with an observed state and zero-based step.

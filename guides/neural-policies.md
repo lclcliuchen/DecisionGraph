@@ -1,0 +1,363 @@
+# Neural policy training and inference
+
+Run the examples from the repository root. [Start here](../README.md)
+
+## Train a neural policy
+
+Install the optional PyTorch backend to replace the scalar policy graph with
+a dense actor. It evaluates a batch of environment states in CPU float64.
+The hidden layers use tanh and the final layer supplies one logit per action.
+
+```sh
+python -m pip install '.[neural]'
+ldp neural-train examples/service.neural.trainer.json actor.json \
+  examples/service.policy.environment.json examples/service.neural.uncertain.json \
+  --steps 80 --checkpoint-every 20
+ldp neural-evaluate actor.json examples/service.neural.uncertain.json
+ldp neural-sample actor.json examples/service.neural.uncertain.json neural.trace.jsonl \
+  --seed 21 --count 10
+ldp replay-neural actor.json examples/service.neural.uncertain.json neural.trace.jsonl
+```
+
+On the two service environments, the example's mean expected return rises
+from about -0.52125 to 1.16989 in 80 updates with seed 21. The two final returns
+are about 1.39988 and 0.93991. These are exact finite-model expectations for the
+declared environments in binary64 arithmetic.
+
+### Features and training
+
+The `ldp.neural-trainer.v2` settings include an `ldp.neural-actor.v2` declaration.
+Its ordered `features` array names state inputs and their types. Number
+features compute `(value - center) / scale` with default center 0 and scale 1.
+Boolean features encode false or true as 0 or 1. Label features use an ordered
+`values` array for one-hot encoding. Each state must supply the named inputs.
+The actor's ordered `actions` array must have all the environment's action
+names. Use `hidden` for one to four hidden widths between 1 and 256. The actor
+supports up to 256 encoded feature values and 65,536 trainable parameters.
+
+The trainer takes a seed, positive learning rate, and environment batch size.
+An update maximizes the average of the batched returns, using autograd through
+the finite-horizon value calculation and Adam with gradient-norm clipping.
+The optional `gradient_clip` defaults to 1. A nonnegative `entropy_weight`
+adds a bonus for action entropy at each visited state and defaults to zero.
+`neural-evaluate` always reports expected environment rewards, allowing the
+same frozen actor to be evaluated on another set of environments. The packed
+calculation permits up to 256 environments, two million transition-time
+cells, and four million encoded inputs per batch.
+
+### Resume and check results
+
+Train with `--resume actor.json` and the same settings and environment files to
+continue from the saved update count. The files may be listed in a different
+order. A different set of fingerprints or settings is rejected. The epoch
+minibatches are derived from the seed and the saved count, including when the
+checkpoint falls between batches in one epoch. Each training invocation can
+run 1 to 10,000 updates. The cumulative limit is 1,000,000 updates.
+
+The `ldp.neural-checkpoint.v2` JSON file records the dimensions and binary64
+values of each parameter and Adam moment, the training environment identities,
+and a SHA-256 checksum of the contents. Files are replaced atomically after
+successful updates and evaluation. Use `--checkpoint-every` to save during
+training, or omit it to save after all requested steps. For bit-for-bit
+training comparison, keep the PyTorch build, CPU architecture, and thread
+configuration fixed. [PyTorch reproducibility notes](https://docs.pytorch.org/docs/2.15/notes/randomness.html)
+
+`neural-sample` and `replay-neural` use the same seeded policy JSONL format as
+scalar policies. The trace's `graph_sha256` identifies the actor architecture
+and weights. Resume state and optimizer settings are kept in the checkpoint.
+
+### Train from the actor's own rollouts
+
+`neural-policy-train` samples from a frozen actor for each training minibatch.
+The manifest declares the trainer, training and holdout environments, epochs,
+repetitions, and a rollout step cap. Per-state `available_actions` may restrict
+the actor's choices. Empty action masks are invalid.
+
+```sh
+ldp neural-policy-train examples/service.neural-on-policy.json policy.sqlite3 run.json --max-new-jobs 7
+ldp neural-policy-train examples/service.neural-on-policy.json policy.sqlite3 run.json --actor actor.json
+ldp replay-neural-policy-train examples/service.neural-on-policy.json run.json
+```
+
+The sampled update weights each chosen action's log probability by its reward
+to go, discounted from the start of the episode and averaged across episodes.
+Adam and gradient clipping use the neural trainer configuration. This objective
+requires an entropy weight of zero. The SQLite checkpoint commits one verified
+episode at a time, so a restart can resume within a minibatch. The report records
+the completed updates and can be rebuilt from the traced seeds.
+
+After training, the initial and final actors use the same holdout seeds. The
+report includes sampled returns and separate exact finite-environment returns.
+The optional actor export uses the ordinary neural checkpoint format. Apply
+the manifest's action masks when replaying its masked policies.
+
+Set `value_baseline` to `true` to center each training return with the frozen
+behavior policy's expected value for the visited state and remaining horizon.
+The baseline respects action masks and the declared transition weights. The
+optimizer treats it as fixed during differentiation. The report and SQLite
+checkpoint bind this objective to the training manifest. The baseline adds
+at most two million Bellman transition terms per training plan.
+
+```sh
+ldp neural-policy-train examples/service.neural-value-baseline.json centered.sqlite3 centered.report.json \
+  --max-new-jobs 7
+ldp neural-policy-train examples/service.neural-value-baseline.json centered.sqlite3 centered.report.json \
+  --actor centered.actor.json
+ldp replay-neural-policy-train examples/service.neural-value-baseline.json centered.report.json
+```
+
+The training environment in this example adds 1,000 to either initial action.
+The centered update uses the difference between the observed trajectory and
+the behavior policy's expected return. With seed 21, the frozen actor's
+held-out expected return rises from about 0.685 to 1.307 in eight updates.
+
+### Reuse a frozen rollout batch
+
+`rollout_reuse` sets the number of optimizer updates per sampled batch, from
+two to eight, and a `clip_ratio` between zero and one. Each update compares
+its selected-action probabilities with those of the actor that sampled the
+batch. The objective caps the contribution of a positive advantage when its
+probability ratio is too high, and a negative advantage when its ratio is too
+low. An enabled value baseline is computed once from the frozen actor.
+
+```sh
+python - <<'PY'
+import json
+from pathlib import Path
+
+settings = json.loads(
+    Path("examples/service.neural-value-baseline.json").read_text(encoding="utf-8")
+)
+settings["rollout_reuse"] = {"updates": 3, "clip_ratio": 0.2}
+Path("rollout-reuse.json").write_text(json.dumps(settings), encoding="utf-8")
+PY
+ldp neural-policy-train rollout-reuse.json reuse.sqlite3 reuse.report.json --max-new-jobs 3
+ldp neural-policy-train rollout-reuse.json reuse.sqlite3 reuse.report.json
+ldp replay-neural-policy-train rollout-reuse.json reuse.report.json
+```
+
+The example reuses eight training episodes for 24 optimizer updates. The
+SQLite log keeps one entry per episode, and resume rebuilds every optimizer
+pass from those entries. The CLI summarizes how many decision terms were
+clipped and the observed range of log probability ratios. The report records
+those diagnostics per update. The training plan caps the total number of
+decision terms processed by all reuse passes.
+
+### Compare paired holdout returns
+
+Use `--paired-holdout` with scalar or neural training and replay. The CLI
+pairs the baseline and trained episodes by environment, repetition, and
+seed. It reports each return change, the mean change, and the standard
+error of that mean when at least two pairs exist.
+
+```sh
+ldp policy-train examples/service.policy-training.json scalar.sqlite3 scalar.report.json --paired-holdout
+ldp replay-policy-train examples/service.policy-training.json scalar.report.json --paired-holdout
+ldp replay-neural-policy-train rollout-reuse.json reuse.report.json --paired-holdout
+```
+
+If a run pauses during holdout, unpaired episodes appear in separate counts
+and complete pairs contribute to the statistics. For a completed neural run,
+the summary also includes the exact expected return change in the declared
+environment. Replay derives these summaries from the saved observations.
+
+### Train from recorded experience
+
+Create a behavior checkpoint and log its sampled decisions on the two-step
+example. The replay buffer verifies the environment and behavior fingerprint,
+then checks each saved action, probability, transition draw and reward.
+
+```sh
+ldp neural-train examples/service.neural.trainer.json behavior.json \
+  examples/service.replay.environment.json --steps 1
+ldp neural-sample behavior.json examples/service.replay.environment.json \
+  behavior.trace.jsonl --count 16 --seed 20
+ldp replay-buffer-init replay.sqlite3 --capacity 16
+ldp replay-buffer-add replay.sqlite3 behavior.json \
+  examples/service.replay.environment.json behavior.trace.jsonl
+ldp replay-buffer-status replay.sqlite3
+ldp neural-replay-train examples/service.neural.trainer.json replay.sqlite3 \
+  offline.json examples/service.replay.environment.json --steps 8 --priority-alpha 0.6
+ldp neural-replay-evaluate offline.json examples/service.replay.environment.json
+ldp neural-replay-train examples/service.neural.trainer.json replay.sqlite3 \
+  resumed.json examples/service.replay.environment.json --steps 4 --resume offline.json
+```
+
+The local SQLite buffer retains the newest entries up to its declared
+capacity. Actor fingerprint, environment fingerprint and seed identify an
+experience. An append commits as a single transaction. The buffer keeps the
+behavior checkpoints needed to verify retained trajectories again before
+training. Behavior policies must assign positive probability to each action
+of the recorded environment.
+
+Replay updates maximize a discounted return estimate. Each logged reward
+is weighted by the product of the target-to-behavior action probabilities
+through that step. With a positive `--priority-alpha`, a partial batch favors
+episodes whose recorded return differs more from their behavior policy's
+expected return. A uniform portion of sampling preserves coverage of every
+entry. Training corrects each sampled episode by its selection probability.
+Replay training uses a zero `entropy_weight` setting.
+
+An `ldp.neural-replay-checkpoint.v2` records the buffer fingerprint, sampler
+configuration and optimizer state. Resume requires the same ordered buffer
+snapshot and environment identities. A resumed run inherits the saved
+priority setting unless given the same value explicitly. Sampling is
+derived from the saved update count, so a split run reproduces the sequence
+of minibatches. `neural-replay-evaluate` calculates exact rewards for the
+specified finite environments.
+
+### Refresh replay priorities from the current actor
+
+Use an existing verified experience buffer and a trainer configuration.
+
+```sh
+ldp neural-adaptive-replay-train examples/service.neural.trainer.json \
+  examples/service.adaptive-replay.json replay.sqlite3 adaptive.json \
+  examples/service.replay.environment.json --steps 8
+ldp neural-adaptive-replay-evaluate adaptive.json examples/service.replay.environment.json
+```
+
+The sampler refreshes priorities from each logged return and the actor's exact
+environment return. It targets equal weight across environments, uses a
+positive uniform probability floor, and applies an importance coefficient
+computed from the same integer proposal masses used for the draw. The CLI
+reports the next sampling round and the checkpoint binds the ordered replay
+buffer and settings. Pass `--resume adaptive.json` to continue training on the
+same experience. The Python entry point is `AdaptiveReplayTrainer`.
+
+### Constrain replay updates on training environments
+
+Use the conservative trainer when a sparse replay buffer favors one training
+environment at the expense of another. It proposes Adam updates from the same
+importance-corrected batches and checks them on the declared training models.
+
+```sh
+ldp neural-conservative-replay-train examples/service.neural.trainer.json \
+  examples/service.adaptive-replay.json examples/service.conservative-replay.json \
+  replay.sqlite3 conservative.json examples/service.replay.environment.json --steps 8
+ldp neural-conservative-replay-evaluate conservative.json examples/service.replay.shifted-holdout.json
+```
+
+Each accepted update preserves the expected return in every training
+environment within numerical tolerance and increases their combined return.
+The guard also caps the statewise KL divergence from the preceding actor and
+the seeded starting actor. It backtracks the replay proposal and two variants
+that account for the training gradients. Among acceptable proposals, it
+prefers the largest minimum normalized training gain. This comparison uses
+only the environments supplied to training.
+
+When every candidate fails a bound, training stops and the report identifies
+the rejected attempt. The rejected attempt leaves the actor, Adam state, and
+update count intact. The checkpoint binds both the sampler and guard settings.
+Use `--resume conservative.json` with the same ordered buffer and training
+environments to continue. The Python entry point is `ConservativeReplayTrainer`.
+
+With six logged episodes from one training environment and two from the other,
+the fixed-seed regression test measured these expected returns on two held-out
+environments. All modes received a budget of eight updates. Conservative
+replay accepted four before the next proposal failed its guards.
+
+| Held-out environment | Initial actor | Static replay | Adaptive replay | Conservative replay |
+| --- | ---: | ---: | ---: | ---: |
+| Service | −0.2864 | −0.4803 | −0.7340 | −0.2218 |
+| Shifted service | 0.2705 | 0.0382 | −0.0525 | 0.2862 |
+
+### Learn from weighted action demonstrations
+
+`ImitationTrainer` trains a neural actor on labeled states from supplied local
+environments. Run the service example to score independent holdout states before
+and after training. The saved checkpoint can resume the same minibatch sequence.
+
+```sh
+python examples/neural_imitation.py --steps 24 --save imitation.json
+python examples/neural_imitation.py --steps 8 --resume imitation.json
+```
+
+Load an `ImitationDataset` from a `ldp.neural-demonstrations.v2` document. Each
+case has an `id`, an `environment_sha256`, a `state`, a `target` mapping of
+actions to probabilities that sum to one, and an optional nonnegative `weight`.
+An action omitted from `target` is masked. An action listed with probability
+zero remains available. Positive-weight cases with a choice between at least two
+actions provide the training minibatches.
+
+The actor applies softmax over each case's available actions. The loss sums
+weighted squared probability residuals and divides by the total weight of the
+included action entries. `evaluate_holdout` requires input state encodings
+disjoint from the training set. Its top-action agreement compares the largest
+probabilities using the actor's action order to resolve ties.
+
+`gradient_report()` records the unclipped gradient of the next minibatch's
+positive loss, in named parameter order, with the actor, trainer, and dataset
+fingerprints. Use `verify_gradient_report()` on the same training step to
+recompute and compare it. `ImitationCheckpoint` binds the demonstrations, actor,
+Adam moments, and completed step count in portable JSON.
+
+### Select a checkpoint on validation data
+
+`ValidatedImitationTrainer` evaluates a separate set of demonstrations before
+training, at `eval_every` updates, and at `max_steps` if it falls between checks.
+It updates the selection when validation loss improves by more than `min_delta`.
+Training stops after `patience` checks without such an improvement. Equal scores
+retain the earlier actor.
+
+```sh
+python examples/neural_imitation_validation.py --steps 7 --save selection.json
+python examples/neural_imitation_validation.py --resume selection.json --verify-resume
+```
+
+The checkpoint stores both the current training cursor and the selected actor
+with their optimizer states. Resume continues from the current cursor and
+recomputes the validation scores for the retained snapshots. `verify_checkpoint`
+also replays the full training history from the seed and compares the scores,
+weights, and optimizer moments. Use `evaluate_selected` to score a third set of
+demonstrations. Its encoded inputs must be disjoint from both training and
+validation. The example reports this score after training stops.
+
+### Batch concurrent neural requests
+
+Run typed inference for the service states with the optional neural extra.
+Pass `--checkpoint actor.json` to serve a checkpoint made by `neural-train`.
+
+```sh
+python examples/neural_async.py
+```
+
+`AsyncNeuralActor` freezes the supplied actor when constructed. Use it as an
+async context manager on one event loop. `await worker.predict(state.inputs,
+timeout=0.5)` returns its own CPU float64 logit vector in `worker.spec.actions`
+order. `predict_encoded` accepts one dense CPU float64 feature vector and copies
+it on admission, so callers can reuse the input after it has been enqueued.
+
+By default the worker sends the requests already queued when it wakes, up to
+`max_batch_size`, without arming a batching timer. This serves isolated requests
+promptly and batches bursts or requests admitted during a forward pass. One
+event-loop wake can yield a partial batch even when another request is arriving
+soon. Set `max_wait_seconds=0.001` to collect requests for up to one millisecond
+after the oldest has arrived. A full batch or an earlier request deadline can
+flush that window early. Set `preferred_batch_size=4` with `max_batch_size=16`
+to also flush as soon as four rows are ready, while allowing up to sixteen
+rows in a forward pass. The preferred size defaults to the maximum. Both modes
+serve admitted requests in arrival order.
+`max_pending` bounds queued plus active rows.
+The optional timeout includes waiting for capacity and for the result. Cancelling
+an admitted request drops its result. A native forward already running keeps
+its capacity until completion. Failed rows raise `EvaluationError` without
+discarding other results in the group.
+
+When the caller already has an encoded matrix, `await worker.predict_encoded_batch(
+matrix, timeout=0.5)` takes a dense CPU float64 matrix with one feature vector
+per row. It waits for enough slots to admit the whole matrix and copies it at
+admission. The number of rows must fit `max_pending`. The worker can use more
+than one forward to return a tuple of independent logit vectors in input order.
+The timeout applies to the whole call. If it fails or is cancelled, the worker
+drops the remaining queued rows for that call and keeps any active rows counted
+until the forward finishes. The statistics count rows for both APIs.
+
+`drain()` waits for accepted work to become idle. `close()` stops admission and
+flushes the queue. `close(drain=False)` rejects undelivered requests and waits for
+any native forward in progress. `stats()` reports request outcomes, peak pending
+rows, batch sizes and native forward calls, including retries to isolate errors.
+Set `track_timing=True` to read `batch_timing()`. It counts dispatches by reason
+and reports mean and maximum queue wait per dispatched row and service time per
+finished batch. Service time includes the executor handoff. The counters retain
+no individual inputs or timestamps.
