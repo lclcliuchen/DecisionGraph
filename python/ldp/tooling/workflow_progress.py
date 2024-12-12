@@ -12,7 +12,7 @@ from ldp.values import FormatError, integer
 from .async_episode import (
     AsyncToolExecutor,
     _advance_tool_episode_async,
-    _parallelism,
+    _executor_limits,
 )
 from .episode import (
     MAX_MODEL_TURNS,
@@ -174,17 +174,20 @@ async def iter_tool_workflow_async(
     max_new_attempts: int = MAX_MODEL_TURNS,
     executor: AsyncToolExecutor | None = None,
     tool_parallelism: int = 1,
+    tool_timeout: float | None = None,
 ) -> AsyncGenerator[ToolWorkflowProgress, None]:
     """Verify prior local results, await new attempts, and yield complete snapshots."""
     limit = integer(max_new_attempts, "new workflow attempts", 0, MAX_MODEL_TURNS)
-    parallelism = _parallelism(executor, tool_parallelism)
+    parallelism, timeout = _executor_limits(executor, tool_parallelism, tool_timeout)
     runner, transport, header = _workflow_state(bound, resume)
     if limit == 0 or runner.stop is not None:
         yield _snapshot(header, runner)
         return
     asynchronous = _AsyncWorkflowTransport(transport)
     for _ in range(limit):
-        await _advance_tool_episode_async(runner, asynchronous, executor, parallelism)
+        await _advance_tool_episode_async(
+            runner, asynchronous, executor, parallelism, timeout
+        )
         yield _snapshot(header, runner)
         if runner.stop is not None:
             break

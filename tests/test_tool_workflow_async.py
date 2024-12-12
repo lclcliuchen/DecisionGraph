@@ -8,6 +8,7 @@ import pytest
 from ldp import ReplayMismatchError
 from ldp.formats import encode
 from ldp.tooling import (
+    AsyncToolTimeoutError,
     StopReason,
     ToolEpisode,
     ToolWorkflow,
@@ -205,3 +206,34 @@ def test_async_workflow_resume_only_dispatches_new_attempts(bound, tmp_path):
 
     resumed = asyncio.run(exercise())
     assert resumed.trace().to_dict() == run_tool_workflow(bound).to_dict()
+
+
+def test_workflow_deadline_can_resume_after_a_complete_group(bound):
+    class StalledSubtotal:
+        async def execute(self, tool, call):
+            if tool.name == "multiply":
+                await asyncio.Event().wait()
+            return tool.execute(call)
+
+    async def exercise():
+        executor = StalledSubtotal()
+        with pytest.raises(AsyncToolTimeoutError) as direct:
+            await run_tool_workflow_async(bound, executor=executor, tool_timeout=0.02)
+        assert direct.value.call_id == "workflow-subtotal"
+
+        saved = next(iter_tool_workflow(bound, max_new_attempts=1))
+        payload = encode(saved.to_dict())
+        staged = iter_tool_workflow_async(
+            bound, resume=saved, executor=executor, tool_timeout=0.02
+        )
+        with pytest.raises(AsyncToolTimeoutError, match="workflow-subtotal"):
+            await anext(staged)
+        assert payload == encode(saved.to_dict())
+        restore = ToolWorkflowProgress.from_dict(json.loads(payload))
+        return [
+            checkpoint
+            async for checkpoint in iter_tool_workflow_async(bound, resume=restore)
+        ][-1]
+
+    recovered = asyncio.run(asyncio.wait_for(exercise(), timeout=2))
+    assert recovered.trace().to_dict() == run_tool_workflow(bound).to_dict()

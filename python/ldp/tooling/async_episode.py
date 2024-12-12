@@ -8,7 +8,7 @@ from typing import Protocol
 
 from ldp.experiment import ReplayMismatch
 from ldp.formats import encode
-from ldp.values import FormatError, integer
+from ldp.values import FormatError, integer, number
 
 from .episode import (
     ModelAttempt,
@@ -38,11 +38,29 @@ class AsyncToolExecutor(Protocol):
         ...
 
 
-def _parallelism(executor: AsyncToolExecutor | None, limit: int) -> int:
+class AsyncToolTimeoutError(TimeoutError):
+    """An async tool executor exceeded the requested call deadline."""
+
+    def __init__(self, call_id: str, seconds: float):
+        self.call_id = call_id
+        self.seconds = seconds
+        super().__init__(f"async tool call {call_id!r} exceeded {seconds:g} seconds")
+
+
+def _executor_limits(
+    executor: AsyncToolExecutor | None, limit: int, timeout: float | None
+) -> tuple[int, float | None]:
     limit = integer(limit, "async tool parallelism", 1, MAX_CALLS_PER_REPLY)
     if executor is None and limit != 1:
         raise FormatError("async tool parallelism requires a tool executor")
-    return limit
+    if timeout is None:
+        return limit, None
+    if executor is None:
+        raise FormatError("async tool timeout requires a tool executor")
+    seconds = number(timeout, "async tool timeout")
+    if seconds <= 0:
+        raise FormatError("async tool timeout must be positive")
+    return limit, seconds
 
 
 async def _reply_async(
@@ -58,13 +76,36 @@ async def _reply_async(
         return reply, None
 
 
+async def _await_tool(
+    executor: AsyncToolExecutor, tool: ToolSpec, call: ToolCall, timeout: float | None
+) -> ToolResult:
+    if timeout is None:
+        return await executor.execute(tool, call)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    timer = asyncio.timeout_at(deadline)
+    try:
+        async with timer:
+            result = await executor.execute(tool, call)
+    except TimeoutError as error:
+        if timer.expired():
+            raise AsyncToolTimeoutError(call.id, timeout) from error
+        raise
+    if timer.expired() or loop.time() >= deadline:
+        raise AsyncToolTimeoutError(call.id, timeout)
+    return result
+
+
 async def _dispatch(
-    call: ToolCall, registry: Mapping[str, ToolSpec], executor: AsyncToolExecutor
+    call: ToolCall,
+    registry: Mapping[str, ToolSpec],
+    executor: AsyncToolExecutor,
+    timeout: float | None,
 ) -> ToolResult:
     expected = _execute_call(call, registry)
     if expected.error is not None:
         return expected
-    observed = await executor.execute(registry[call.name], call)
+    observed = await _await_tool(executor, registry[call.name], call, timeout)
     if not isinstance(observed, ToolResult) or encode(observed.to_dict()) != encode(
         expected.to_dict()
     ):
@@ -78,10 +119,14 @@ async def _dispatch_batch(
     calls: tuple[ToolCall, ...],
     registry: Mapping[str, ToolSpec],
     executor: AsyncToolExecutor,
+    timeout: float | None,
 ) -> list[ToolResult]:
     if len(calls) == 1:
-        return [await _dispatch(calls[0], registry, executor)]
-    tasks = [asyncio.create_task(_dispatch(call, registry, executor)) for call in calls]
+        return [await _dispatch(calls[0], registry, executor, timeout)]
+    tasks = [
+        asyncio.create_task(_dispatch(call, registry, executor, timeout))
+        for call in calls
+    ]
     try:
         return await asyncio.gather(*tasks)
     except BaseException:
@@ -97,13 +142,14 @@ async def _execute_calls_async(
     executor: AsyncToolExecutor,
     parallelism: int,
     remaining_errors: int,
+    timeout: float | None,
 ) -> tuple[ToolResult, ...]:
     results: list[ToolResult] = []
     while remaining_errors and len(results) < len(calls):
         start = len(results)
         # Even if every dispatched call fails, this batch fits the error budget.
         end = start + min(parallelism, remaining_errors)
-        batch = await _dispatch_batch(calls[start:end], registry, executor)
+        batch = await _dispatch_batch(calls[start:end], registry, executor, timeout)
         results.extend(batch)
         remaining_errors -= sum(item.error is not None for item in batch)
     return tuple(results)
@@ -114,6 +160,7 @@ async def _advance_tool_episode_async(
     transport: AsyncModelTransport,
     executor: AsyncToolExecutor | None,
     parallelism: int,
+    timeout: float | None,
 ) -> ModelAttempt | None:
     request = runner.request()
     if request is None:
@@ -129,7 +176,7 @@ async def _advance_tool_episode_async(
             results, _ = _execute_calls(reply, runner.registry, remaining)
         else:
             results = await _execute_calls_async(
-                reply.calls, runner.registry, executor, parallelism, remaining
+                reply.calls, runner.registry, executor, parallelism, remaining, timeout
             )
     return runner.record_attempt(request, reply, error, results)
 
@@ -141,10 +188,13 @@ async def run_tool_episode_async(
     memory: MemorySelection | None = None,
     executor: AsyncToolExecutor | None = None,
     tool_parallelism: int = 1,
+    tool_timeout: float | None = None,
 ) -> ToolTranscript:
     """Await one episode and record results in the model's original call order."""
-    parallelism = _parallelism(executor, tool_parallelism)
+    parallelism, timeout = _executor_limits(executor, tool_parallelism, tool_timeout)
     runner = _ToolEpisodeRunner(episode, memory)
-    while await _advance_tool_episode_async(runner, transport, executor, parallelism):
+    while await _advance_tool_episode_async(
+        runner, transport, executor, parallelism, timeout
+    ):
         pass
     return runner.transcript()

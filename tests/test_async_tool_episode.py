@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from contextlib import aclosing
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 from ldp.experiment import ReplayMismatch
 from ldp.formats import encode
 from ldp.tooling import (
+    AsyncToolTimeoutError,
     ModelError,
     ModelErrorCode,
     StopReason,
@@ -238,6 +240,145 @@ def test_parallelism_without_a_tool_executor_fails_before_reading_a_reply():
         asyncio.run(run_tool_episode_async(episode, transport)).stop_reason
         is StopReason.COMPLETED
     )
+
+
+def test_tool_deadline_cleans_every_pending_call_in_the_batch():
+    episode, fixture = _input([_call("first", "a"), _call("second", "b")])
+    started = set()
+    settled = set()
+
+    async def exercise():
+        parked = asyncio.Event()
+
+        class Waiting:
+            async def execute(self, tool, call):
+                started.add(call.id)
+                try:
+                    await parked.wait()
+                    return tool.execute(call)
+                finally:
+                    settled.add(call.id)
+
+        with pytest.raises(AsyncToolTimeoutError) as expired:
+            await run_tool_episode_async(
+                episode,
+                fixture.async_transport(),
+                executor=Waiting(),
+                tool_parallelism=2,
+                tool_timeout=0.02,
+            )
+        assert expired.value.call_id in {"first", "second"}
+        assert expired.value.seconds == 0.02
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=2))
+    assert started == settled == {"first", "second"}
+
+
+@pytest.mark.parametrize("behavior", ["returns-after-cancellation", "blocks-the-loop"])
+def test_late_tool_results_do_not_enter_a_transcript(behavior):
+    episode, fixture = _input([_call("first", "a")])
+
+    class Late:
+        async def execute(self, tool, call):
+            if behavior == "blocks-the-loop":
+                time.sleep(0.02)
+            else:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    return tool.execute(call)
+            return tool.execute(call)
+
+    with pytest.raises(AsyncToolTimeoutError, match="'first' exceeded"):
+        asyncio.run(
+            asyncio.wait_for(
+                run_tool_episode_async(
+                    episode,
+                    fixture.async_transport(),
+                    executor=Late(),
+                    tool_timeout=0.005,
+                ),
+                timeout=2,
+            )
+        )
+
+
+def test_fixture_stage_preserves_checkpoint_after_a_tool_deadline():
+    episode = ToolEpisode.from_dict(
+        json.loads((_EXAMPLES / "catalog.tool-episode.json").read_text())
+    )
+    fixture = ToolFixture.from_dict(
+        json.loads((_EXAMPLES / "catalog.tool-fixture.json").read_text())
+    )
+
+    class Stalled:
+        async def execute(self, tool, call):
+            await asyncio.Event().wait()
+            return tool.execute(call)
+
+    async def exercise():
+        [saved] = [
+            checkpoint
+            async for checkpoint in iter_tool_fixture_async(
+                episode, fixture, max_new_attempts=1
+            )
+        ]
+        serialized = encode(saved.to_dict())
+        received = iter_tool_fixture_async(
+            episode,
+            fixture,
+            resume=saved,
+            executor=Stalled(),
+            tool_timeout=0.01,
+        )
+        with pytest.raises(AsyncToolTimeoutError, match="exceeded"):
+            await anext(received)
+        with pytest.raises(StopAsyncIteration):
+            await anext(received)
+        assert encode(saved.to_dict()) == serialized
+        restored = ToolFixtureProgress.from_dict(json.loads(serialized))
+        recovery = [
+            checkpoint
+            async for checkpoint in iter_tool_fixture_async(
+                episode, fixture, resume=restored
+            )
+        ]
+        return recovery[-1].transcript()
+
+    outcome = asyncio.run(asyncio.wait_for(exercise(), timeout=2))
+    assert outcome == run_tool_episode(episode, fixture.transport())
+
+
+def test_deadline_validation_preserves_original_executor_failure():
+    episode, fixture = _input([_call("first", "a")])
+    original = TimeoutError("adapter failure before caller deadline")
+
+    class Failure:
+        async def execute(self, tool, call):
+            raise original
+
+    transport = fixture.async_transport()
+    with pytest.raises(FormatError, match="timeout requires a tool executor"):
+        asyncio.run(run_tool_episode_async(episode, transport, tool_timeout=1))
+    with pytest.raises(FormatError, match="timeout must be positive"):
+        asyncio.run(
+            run_tool_episode_async(
+                episode, transport, executor=Failure(), tool_timeout=0
+            )
+        )
+    with pytest.raises(FormatError, match="finite number"):
+        asyncio.run(
+            run_tool_episode_async(
+                episode, transport, executor=Failure(), tool_timeout=float("inf")
+            )
+        )
+    with pytest.raises(TimeoutError, match="adapter failure") as failed:
+        asyncio.run(
+            run_tool_episode_async(
+                episode, transport, executor=Failure(), tool_timeout=1
+            )
+        )
+    assert failed.value is original
 
 
 def test_awaited_transport_retry_preserves_request_and_attempt_limits():

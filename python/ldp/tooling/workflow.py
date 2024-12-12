@@ -299,6 +299,7 @@ async def run_tool_workflow_async(
     *,
     executor: AsyncToolExecutor | None = None,
     tool_parallelism: int = 1,
+    tool_timeout: float | None = None,
 ) -> ToolWorkflowTrace:
     """Await grouped local calls while preserving their original logical order."""
     transcript = await run_tool_episode_async(
@@ -306,6 +307,7 @@ async def run_tool_workflow_async(
         _AsyncWorkflowTransport(bound.transport()),
         executor=executor,
         tool_parallelism=tool_parallelism,
+        tool_timeout=tool_timeout,
     )
     return ToolWorkflowTrace(bound.workflow.fingerprint, bound.fingerprint, transcript)
 

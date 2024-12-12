@@ -9,7 +9,11 @@ from ldp.experiment import ReplayMismatch
 from ldp.formats import fields
 from ldp.values import FormatError, integer
 
-from .async_episode import AsyncToolExecutor, _advance_tool_episode_async, _parallelism
+from .async_episode import (
+    AsyncToolExecutor,
+    _advance_tool_episode_async,
+    _executor_limits,
+)
 from .episode import (
     MAX_MODEL_TURNS,
     ModelAttempt,
@@ -223,10 +227,11 @@ async def iter_tool_fixture_async(
     max_new_attempts: int = MAX_MODEL_TURNS,
     executor: AsyncToolExecutor | None = None,
     tool_parallelism: int = 1,
+    tool_timeout: float | None = None,
 ) -> AsyncGenerator[ToolFixtureProgress, None]:
     """Yield the same durable fixture checkpoints while awaiting new tool calls."""
     limit = integer(max_new_attempts, "new fixture attempts", 0, MAX_MODEL_TURNS)
-    parallelism = _parallelism(executor, tool_parallelism)
+    parallelism, timeout = _executor_limits(executor, tool_parallelism, tool_timeout)
     runner, transport, identity = _fixture_state(episode, fixture, memory, resume)
     if limit == 0 or runner.stop is not None:
         yield _snapshot(runner, identity)
@@ -234,7 +239,7 @@ async def iter_tool_fixture_async(
     async_transport = AsyncFixtureTransport(transport)
     for _ in range(limit):
         attempt = await _advance_tool_episode_async(
-            runner, async_transport, executor, parallelism
+            runner, async_transport, executor, parallelism, timeout
         )
         _check_attempt(runner, attempt)
         yield _snapshot(runner, identity)

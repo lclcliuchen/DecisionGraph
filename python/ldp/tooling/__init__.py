@@ -1,6 +1,10 @@
 """Bounded text and local tool episodes with deterministic replay."""
 
-from .async_episode import AsyncToolExecutor, run_tool_episode_async
+from .async_episode import (
+    AsyncToolExecutor,
+    AsyncToolTimeoutError,
+    run_tool_episode_async,
+)
 from .episode import (
     EpisodeLimits,
     ModelAttempt,
@@ -71,6 +75,7 @@ __all__ = [
     "AsyncFixtureTransport",
     "AsyncModelTransport",
     "AsyncToolExecutor",
+    "AsyncToolTimeoutError",
     "BoundToolWorkflow",
     "ChatCompletionsTransport",
     "EpisodeLimits",
