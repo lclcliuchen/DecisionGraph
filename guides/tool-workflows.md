@@ -234,6 +234,15 @@ so reaching the failure limit never dispatches a subsequent call. Results and
 request hashes follow the assistant's original order. Cancellation drains
 in-flight executor calls before the episode returns control to the caller.
 
+Set `tool_timeout` to a positive number of seconds when supplying an async
+executor. The limit applies to each dispatched call in asynchronous episodes,
+workflow runs, and the staged fixture and workflow iterators. A deadline
+raises `AsyncToolTimeoutError` with the affected call
+ID and cancels the other pending members of that batch. The most recent
+completed checkpoint can resume the interrupted attempt. Executors should
+yield while waiting so cancellation can reach them. A result returned after
+its deadline is rejected.
+
 `iter_tool_fixture_async` accepts the same `ToolFixtureProgress` documents as
 `iter_tool_fixture`. It verifies saved attempts with local replay and uses the
 async executor only for new attempts. The following example saves the first
