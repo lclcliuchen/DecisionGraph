@@ -7,7 +7,15 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from ldp.formats import document_hash, encode, fields
-from ldp.values import FormatError, Kind, Value, identifier, kind_of, scalar
+from ldp.values import (
+    FormatError,
+    Kind,
+    Value,
+    identifier,
+    kind_of,
+    scalar,
+    scalar_fields,
+)
 
 from .episode import MAX_MODEL_TURNS
 from .protocol import (
@@ -26,6 +34,19 @@ _MIN_GROUP_CALLS = 2
 
 def _name(value: object, where: str) -> str:
     return bounded_text(identifier(value, where), where, 64)
+
+
+def _output_values(raw: object, where: str) -> Mapping[str, Value]:
+    if not isinstance(raw, dict) or not 1 <= len(raw) <= _MAX_OBJECT_FIELDS:
+        raise FormatError(
+            f"{where} must contain 1 to {_MAX_OBJECT_FIELDS} named values"
+        )
+    values = scalar_fields(raw, where)
+    for name, value in values.items():
+        bounded_text(name, "workflow output name", 64)
+        if isinstance(value, str):
+            bounded_text(value, f"{where}.{name}", MAX_MESSAGE_BYTES)
+    return values
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,26 +234,50 @@ class _CallGroup:
 class _Answer:
     id: str
     parts: tuple[_Binding, ...]
+    outputs: Mapping[str, _Binding]
 
     @classmethod
     def from_dict(cls, raw: object) -> _Answer:
-        document = fields(raw, "workflow answer", required={"id", "answer"})
+        document = fields(
+            raw, "workflow answer", required={"id", "answer"}, optional={"outputs"}
+        )
         parts = document["answer"]
         if not isinstance(parts, list) or not 1 <= len(parts) <= _MAX_OBJECT_FIELDS:
             raise FormatError("workflow answer must have at least one bounded part")
+        outputs = document.get("outputs", {})
+        if (
+            not isinstance(outputs, dict)
+            or len(outputs) > _MAX_OBJECT_FIELDS
+            or ("outputs" in document and not outputs)
+        ):
+            raise FormatError(
+                "workflow answer outputs must be a nonempty bounded object"
+            )
         return cls(
             _name(document["id"], "workflow answer ID"),
             tuple(_binding(value) for value in parts),
+            MappingProxyType({
+                _name(name, "workflow output name"): _binding(value)
+                for name, value in outputs.items()
+            }),
         )
 
     def successors(self) -> tuple[tuple[str, bool], ...]:
         return ()
 
     def bindings(self) -> Iterable[_Binding]:
-        return self.parts
+        return (*self.parts, *self.outputs.values())
 
     def to_dict(self) -> dict[str, object]:
-        return {"id": self.id, "answer": [_serialize(value) for value in self.parts]}
+        document: dict[str, object] = {
+            "id": self.id,
+            "answer": [_serialize(value) for value in self.parts],
+        }
+        if self.outputs:
+            document["outputs"] = {
+                name: _serialize(value) for name, value in self.outputs.items()
+            }
+        return document
 
 
 _CallStep = _Invoke | _CallGroup

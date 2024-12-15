@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Iterator, Mapping
 from dataclasses import dataclass, replace
 
 from ldp.experiment import ReplayMismatchError
-from ldp.formats import fields
-from ldp.values import FormatError, integer
+from ldp.formats import encode, fields
+from ldp.values import FormatError, Value, integer
 
 from .async_episode import (
     AsyncToolExecutor,
@@ -29,6 +29,7 @@ from .workflow import (
     _AsyncWorkflowTransport,
     _WorkflowTransport,
 )
+from .workflow_data import _output_values
 
 _SCHEMA = "ldp.tool-workflow-progress.v2"
 
@@ -41,6 +42,7 @@ class ToolWorkflowProgress:
     binding_fingerprint: str
     attempts: tuple[ModelAttempt, ...]
     stop_reason: StopReason | None
+    outputs: Mapping[str, Value] | None = None
 
     @classmethod
     def from_dict(cls, raw: object) -> ToolWorkflowProgress:
@@ -56,6 +58,7 @@ class ToolWorkflowProgress:
                 "attempts",
                 "stop_reason",
             },
+            optional={"outputs"},
         )
         if document["schema"] != _SCHEMA:
             raise FormatError(f"tool workflow checkpoint schema must be {_SCHEMA!r}")
@@ -67,6 +70,13 @@ class ToolWorkflowProgress:
             stop = StopReason(raw_stop) if raw_stop is not None else None
         except ValueError as error:
             raise FormatError("unknown tool workflow stopping reason") from error
+        outputs = None
+        if "outputs" in document:
+            if stop is not StopReason.COMPLETED:
+                raise FormatError(
+                    "workflow checkpoint outputs require a completed episode"
+                )
+            outputs = _output_values(document["outputs"], "workflow outputs")
         return cls(
             bounded_text(
                 document["id"], "tool workflow episode ID", 128, nonempty=True
@@ -76,6 +86,7 @@ class ToolWorkflowProgress:
             digest(document["binding_sha256"], "tool workflow binding SHA-256"),
             tuple(ModelAttempt.from_dict(attempt) for attempt in attempts),
             stop,
+            outputs,
         )
 
     @property
@@ -83,7 +94,7 @@ class ToolWorkflowProgress:
         return self.stop_reason is not None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "schema": _SCHEMA,
             "id": self.id,
             "episode_sha256": self.episode_fingerprint,
@@ -92,9 +103,12 @@ class ToolWorkflowProgress:
             "attempts": [item.to_dict() for item in self.attempts],
             "stop_reason": self.stop_reason,
         }
+        if self.outputs is not None:
+            document["outputs"] = dict(self.outputs)
+        return document
 
     def summary(self) -> dict[str, object]:
-        return {
+        summary: dict[str, object] = {
             "id": self.id,
             "workflow_sha256": self.workflow_fingerprint,
             "binding_sha256": self.binding_fingerprint,
@@ -102,6 +116,9 @@ class ToolWorkflowProgress:
             "complete": self.complete,
             "stop_reason": self.stop_reason,
         }
+        if self.outputs is not None:
+            summary["outputs"] = dict(self.outputs)
+        return summary
 
     def trace(self) -> ToolWorkflowTrace:
         if self.stop_reason is None:
@@ -112,6 +129,7 @@ class ToolWorkflowProgress:
             ToolTranscript(
                 self.id, self.episode_fingerprint, self.stop_reason, self.attempts
             ),
+            self.outputs,
         )
 
 
@@ -130,7 +148,7 @@ def _workflow_state(
         None,
     )
     if resume is not None:
-        if replace(resume, attempts=(), stop_reason=None) != header:
+        if replace(resume, attempts=(), stop_reason=None, outputs=None) != header:
             raise ReplayMismatchError("tool workflow checkpoint binding differs")
         _replay_progress_prefix(
             runner,
@@ -139,13 +157,22 @@ def _workflow_state(
             resume.stop_reason,
             "tool workflow",
         )
+        if encode(dict(resume.outputs or {})) != encode(dict(transport.outputs or {})):
+            raise ReplayMismatchError("tool workflow checkpoint outputs differ")
     return runner, transport, header
 
 
 def _snapshot(
-    header: ToolWorkflowProgress, runner: _ToolEpisodeRunner
+    header: ToolWorkflowProgress,
+    runner: _ToolEpisodeRunner,
+    transport: _WorkflowTransport,
 ) -> ToolWorkflowProgress:
-    return replace(header, attempts=tuple(runner.attempts), stop_reason=runner.stop)
+    return replace(
+        header,
+        attempts=tuple(runner.attempts),
+        stop_reason=runner.stop,
+        outputs=transport.outputs,
+    )
 
 
 def iter_tool_workflow(
@@ -158,11 +185,11 @@ def iter_tool_workflow(
     limit = integer(max_new_attempts, "new workflow attempts", 0, MAX_MODEL_TURNS)
     runner, transport, header = _workflow_state(bound, resume)
     if limit == 0 or runner.stop is not None:
-        yield _snapshot(header, runner)
+        yield _snapshot(header, runner, transport)
         return
     for _ in range(limit):
         runner.advance(transport)
-        yield _snapshot(header, runner)
+        yield _snapshot(header, runner, transport)
         if runner.stop is not None:
             break
 
@@ -181,14 +208,14 @@ async def iter_tool_workflow_async(
     parallelism, timeout = _executor_limits(executor, tool_parallelism, tool_timeout)
     runner, transport, header = _workflow_state(bound, resume)
     if limit == 0 or runner.stop is not None:
-        yield _snapshot(header, runner)
+        yield _snapshot(header, runner, transport)
         return
     asynchronous = _AsyncWorkflowTransport(transport)
     for _ in range(limit):
         await _advance_tool_episode_async(
             runner, asynchronous, executor, parallelism, timeout
         )
-        yield _snapshot(header, runner)
+        yield _snapshot(header, runner, transport)
         if runner.stop is not None:
             break
 

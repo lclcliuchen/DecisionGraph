@@ -10,7 +10,13 @@ from ldp.formats import decode, document_hash, encode, fields
 from ldp.values import FormatError, Kind, Value, kind_of, scalar_fields
 
 from .async_episode import AsyncToolExecutor, run_tool_episode_async
-from .episode import ToolEpisode, ToolTranscript, _validated_reply, run_tool_episode
+from .episode import (
+    StopReason,
+    ToolEpisode,
+    ToolTranscript,
+    _validated_reply,
+    run_tool_episode,
+)
 from .protocol import (
     MAX_ARGUMENT_BYTES,
     MAX_MESSAGE_BYTES,
@@ -28,6 +34,7 @@ from .workflow_data import (
     _CallGroup,
     _CallStep,
     _Invoke,
+    _output_values,
     _Reference,
 )
 
@@ -168,6 +175,7 @@ class _WorkflowTransport:
         self._waiting: _CallStep | None = None
         self._finished = False
         self._values: dict[str, Value] = {}
+        self.outputs: Mapping[str, Value] | None = None
 
     def _resolve(self, value: _Binding) -> Value:
         if isinstance(value, _Reference):
@@ -224,6 +232,14 @@ class _WorkflowTransport:
                 value if isinstance(value, str) else encode(value) for value in values
             )
             bounded_text(text, "workflow answer", MAX_MESSAGE_BYTES, nonempty=True)
+            if step.outputs:
+                self.outputs = _output_values(
+                    {
+                        name: self._resolve(value)
+                        for name, value in step.outputs.items()
+                    },
+                    "workflow outputs",
+                )
             self._finished = True
             return {
                 "finish_reason": "stop",
@@ -256,6 +272,7 @@ class ToolWorkflowTrace:
     workflow_fingerprint: str
     binding_fingerprint: str
     transcript: ToolTranscript
+    outputs: Mapping[str, Value] | None = None
 
     @classmethod
     def from_dict(cls, raw: object) -> ToolWorkflowTrace:
@@ -263,35 +280,52 @@ class ToolWorkflowTrace:
             raw,
             "tool workflow trace",
             required={"schema", "workflow_sha256", "binding_sha256", "trace"},
+            optional={"outputs"},
         )
         if document["schema"] != _TRACE_SCHEMA:
             raise FormatError(f"tool workflow trace schema must be {_TRACE_SCHEMA!r}")
+        transcript = ToolTranscript.from_dict(document["trace"])
+        outputs = None
+        if "outputs" in document:
+            if transcript.stop_reason is not StopReason.COMPLETED:
+                raise FormatError("workflow trace outputs require a completed episode")
+            outputs = _output_values(document["outputs"], "workflow outputs")
         return cls(
             digest(document["workflow_sha256"], "tool workflow SHA-256"),
             digest(document["binding_sha256"], "workflow binding SHA-256"),
-            ToolTranscript.from_dict(document["trace"]),
+            transcript,
+            outputs,
         )
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "schema": _TRACE_SCHEMA,
             "workflow_sha256": self.workflow_fingerprint,
             "binding_sha256": self.binding_fingerprint,
             "trace": self.transcript.to_dict(),
         }
+        if self.outputs is not None:
+            document["outputs"] = dict(self.outputs)
+        return document
 
     def summary(self) -> dict[str, object]:
-        return {
+        summary: dict[str, object] = {
             **self.transcript.summary(),
             "workflow_sha256": self.workflow_fingerprint,
             "binding_sha256": self.binding_fingerprint,
         }
+        if self.outputs is not None:
+            summary["outputs"] = dict(self.outputs)
+        return summary
 
 
 def run_tool_workflow(bound: BoundToolWorkflow) -> ToolWorkflowTrace:
     """Run the bound controller through the normal tool episode state machine."""
-    transcript = run_tool_episode(bound.episode, bound.transport())
-    return ToolWorkflowTrace(bound.workflow.fingerprint, bound.fingerprint, transcript)
+    controller = bound.transport()
+    transcript = run_tool_episode(bound.episode, controller)
+    return ToolWorkflowTrace(
+        bound.workflow.fingerprint, bound.fingerprint, transcript, controller.outputs
+    )
 
 
 async def run_tool_workflow_async(
@@ -302,14 +336,17 @@ async def run_tool_workflow_async(
     tool_timeout: float | None = None,
 ) -> ToolWorkflowTrace:
     """Await grouped local calls while preserving their original logical order."""
+    controller = bound.transport()
     transcript = await run_tool_episode_async(
         bound.episode,
-        _AsyncWorkflowTransport(bound.transport()),
+        _AsyncWorkflowTransport(controller),
         executor=executor,
         tool_parallelism=tool_parallelism,
         tool_timeout=tool_timeout,
     )
-    return ToolWorkflowTrace(bound.workflow.fingerprint, bound.fingerprint, transcript)
+    return ToolWorkflowTrace(
+        bound.workflow.fingerprint, bound.fingerprint, transcript, controller.outputs
+    )
 
 
 def verify_tool_workflow(bound: BoundToolWorkflow, recorded: ToolWorkflowTrace) -> None:
