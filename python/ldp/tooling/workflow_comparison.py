@@ -44,13 +44,16 @@ def _resource_delta(previous: ToolMetrics, current: ToolMetrics) -> dict[str, in
 
 
 def _observation(case: WorkflowCaseResult) -> dict[str, object]:
-    return {
+    result = {
         **case.trace.transcript.summary(),
         "trace_sha256": document_hash(case.trace.to_dict()),
         "matched": case.matched,
         "outcome_matched": case.outcome_matched,
         "calls_matched": case.calls_matched,
     }
+    if case.trace.outputs is not None:
+        result["outputs"] = dict(case.trace.outputs)
+    return result
 
 
 @dataclass(frozen=True, slots=True)

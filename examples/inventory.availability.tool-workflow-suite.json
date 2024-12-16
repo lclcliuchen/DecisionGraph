@@ -1,0 +1,43 @@
+{
+  "schema": "ldp.tool-workflow-suite.v2",
+  "id": "inventory-availability",
+  "cases": [
+    {
+      "id": "starter-six",
+      "inputs": {"product": "starter", "quantity": 6},
+      "expected_outputs": {"available": true, "product": "starter", "quantity": 6, "stock": 12},
+      "expected_calls": [{"tool": "stock"}, {"tool": "eligible"}]
+    },
+    {
+      "id": "sensor-nine",
+      "inputs": {"product": "sensor", "quantity": 9},
+      "expected_outputs": {"available": false, "stock": 6},
+      "expected_calls": [{"tool": "stock"}, {"tool": "eligible"}]
+    },
+    {
+      "id": "retired-one",
+      "inputs": {"product": "retired", "quantity": 1},
+      "expected_outputs": {"available": false, "stock": 0},
+      "expected_calls": [{"tool": "stock"}, {"tool": "eligible"}]
+    },
+    {
+      "id": "unknown-two",
+      "inputs": {"product": "unknown", "quantity": 2},
+      "expected_outputs": {"available": false, "product": "unknown"},
+      "expected_final": "Unknown product.",
+      "expected_calls": [{"tool": "stock", "error": "unknown_key"}]
+    },
+    {
+      "id": "accessory-four",
+      "inputs": {"product": "accessory", "quantity": 4},
+      "expected_outputs": {"available": true, "stock": 4},
+      "expected_calls": [{"tool": "stock"}, {"tool": "eligible"}]
+    },
+    {
+      "id": "starter-zero",
+      "inputs": {"product": "starter", "quantity": 0},
+      "expected_outputs": {"available": false, "quantity": 0},
+      "expected_calls": [{"tool": "stock"}, {"tool": "eligible"}]
+    }
+  ]
+}

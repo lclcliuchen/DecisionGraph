@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import document_hash, encode, fields
-from ldp.values import FormatError, Value, integer, scalar_fields
+from ldp.values import FormatError, Value, integer, kind_of, scalar_fields
 
 from .episode import StopReason, ToolEpisode, ToolTranscript
 from .evaluation import (
@@ -31,7 +31,7 @@ from .workflow import (
     bind_tool_workflow,
     run_tool_workflow,
 )
-from .workflow_data import ToolWorkflow
+from .workflow_data import ToolWorkflow, _output_values
 
 _SUITE_SCHEMA = "ldp.tool-workflow-suite.v2"
 _REPORT_SCHEMA = "ldp.tool-workflow-suite-report.v2"
@@ -67,6 +67,7 @@ class WorkflowCase:
     expected_stop: StopReason
     expected_final: str | None
     expected_calls: tuple[ExpectedToolResult, ...]
+    expected_outputs: Mapping[str, Value] | None = None
 
     @classmethod
     def from_dict(cls, raw: object) -> WorkflowCase:
@@ -74,15 +75,16 @@ class WorkflowCase:
             raw,
             "workflow task case",
             required={"id", "inputs", "expected_calls"},
-            optional={"expected_stop", "expected_final"},
+            optional={"expected_stop", "expected_final", "expected_outputs"},
         )
         try:
             stop = StopReason(value.get("expected_stop", StopReason.COMPLETED))
         except ValueError as error:
             raise FormatError("unknown expected workflow stopping reason") from error
-        if (stop is StopReason.COMPLETED) != ("expected_final" in value):
+        expects_answer = "expected_final" in value or "expected_outputs" in value
+        if (stop is StopReason.COMPLETED) != expects_answer:
             raise FormatError(
-                "a workflow case expects final text exactly when it requires completion"
+                "a workflow case expects final text or typed outputs when it requires completion"
             )
         answer = (
             bounded_text(
@@ -103,6 +105,9 @@ class WorkflowCase:
             stop,
             answer,
             tuple(ExpectedToolResult.from_dict(item) for item in calls),
+            _output_values(value["expected_outputs"], "expected workflow outputs")
+            if "expected_outputs" in value
+            else None,
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -114,6 +119,8 @@ class WorkflowCase:
         }
         if self.expected_final is not None:
             document["expected_final"] = self.expected_final
+        if self.expected_outputs is not None:
+            document["expected_outputs"] = dict(self.expected_outputs)
         return document
 
     @property
@@ -227,6 +234,14 @@ def _case_result(case: WorkflowCase, trace: ToolWorkflowTrace) -> WorkflowCaseRe
     if outcome and case.expected_final is not None:
         final = transcript.attempts[-1].reply
         outcome = bool(final is not None and final.content == case.expected_final)
+    if outcome and case.expected_outputs is not None:
+        outputs = trace.outputs or {}
+        outcome = all(
+            name in outputs
+            and kind_of(outputs[name]) is kind_of(value)
+            and outputs[name] == value
+            for name, value in case.expected_outputs.items()
+        )
     calls = _observed_calls(transcript) == case.expected_calls
     return WorkflowCaseResult(case.fingerprint, trace, outcome, calls)
 

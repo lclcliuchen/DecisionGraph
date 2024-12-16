@@ -12,13 +12,19 @@ from ldp.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowProgress,
+    ToolWorkflowSuite,
     ToolWorkflowTrace,
     bind_tool_workflow,
+    compare_tool_workflows,
+    complete_tool_workflow_suite,
+    evaluate_tool_workflow,
     iter_tool_workflow,
     iter_tool_workflow_async,
+    iter_tool_workflow_suite,
     run_tool_workflow,
     run_tool_workflow_async,
     verify_tool_workflow,
+    verify_tool_workflow_evaluation,
     verify_tool_workflow_progress,
 )
 
@@ -131,3 +137,76 @@ def test_workflow_outputs_cannot_reference_missed_or_failed_tools(program):
     program["steps"][-1]["outputs"]["available"] = {"result": "check_quantity"}
     with pytest.raises(FormatError, match="cannot read result 'check_quantity'"):
         ToolWorkflow.from_dict(program)
+
+
+def test_workflow_suite_outcomes_can_be_independent_of_wording(program, episode):
+    suite = ToolWorkflowSuite.from_dict(
+        _read("inventory.availability.tool-workflow-suite.json")
+    )
+    baseline = ToolWorkflow.from_dict(program)
+    program["steps"][2]["answer"] = ["Stock decision recorded."]
+    candidate = ToolWorkflow.from_dict(program)
+    report = evaluate_tool_workflow(episode, candidate, suite)
+    assert report.summary()["matches"] == 6
+    assert report.summary()["tool_calls"] == 11
+    assert report.summary()["tool_errors"] == 1
+    assert report.results[1].trace.outputs == {
+        "available": False,
+        "product": "sensor",
+        "quantity": 9.0,
+        "stock": 6.0,
+    }
+    saved = list(
+        iter_tool_workflow_suite(episode, candidate, suite, max_new_attempts=4)
+    )[-1]
+    resumed = list(
+        iter_tool_workflow_suite(
+            episode, candidate, suite, resume=saved, max_new_attempts=32
+        )
+    )[-1]
+    assert (
+        complete_tool_workflow_suite(episode, candidate, suite, resumed).to_dict()
+        == report.to_dict()
+    )
+
+    comparison = compare_tool_workflows(episode, baseline, candidate, suite)
+    assert comparison.summary()["outcomes"] == {
+        "improved": 0,
+        "regressed": 0,
+        "unchanged": 6,
+    }
+    first = comparison.to_dict()["cases"][0]
+    assert first["baseline"]["final_text"] != first["candidate"]["final_text"]
+    assert first["baseline"]["outputs"] == first["candidate"]["outputs"]
+    raw = report.to_dict()
+    raw["cases"][0]["workflow_trace"]["outputs"]["available"] = 1
+    with pytest.raises(ReplayMismatchError, match="differs from deterministic replay"):
+        verify_tool_workflow_evaluation(episode, candidate, suite, raw)
+
+
+@pytest.mark.parametrize(
+    "mutation", ["missing-value", "different-scalar-kind", "required-text"]
+)
+def test_typed_workflow_grading_detects_relevant_changes(program, episode, mutation):
+    document = _read("inventory.availability.tool-workflow-suite.json")
+    case_id = "starter-six"
+    if mutation == "missing-value":
+        document["cases"][0]["expected_outputs"]["unknown"] = 1
+    elif mutation == "different-scalar-kind":
+        document["cases"][0]["expected_outputs"]["available"] = 1
+    else:
+        program["steps"][3]["answer"] = ["A different unknown-product message."]
+        case_id = "unknown-two"
+    suite = ToolWorkflowSuite.from_dict(document)
+    report = evaluate_tool_workflow(episode, ToolWorkflow.from_dict(program), suite)
+    [failed] = [row for row in report.results if not row.matched]
+    assert failed.trace.transcript.id == case_id
+    assert not failed.outcome_matched
+    assert failed.calls_matched
+
+
+def test_nonterminal_cases_cannot_assert_structured_outputs():
+    document = _read("inventory.availability.tool-workflow-suite.json")
+    document["cases"][0]["expected_stop"] = "tool_call_budget"
+    with pytest.raises(FormatError, match="expects final text or typed outputs"):
+        ToolWorkflowSuite.from_dict(document)
