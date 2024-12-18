@@ -133,11 +133,12 @@ asynchronous runs share the same checkpoint and trace formats.
 ### Evaluate and resume a workflow suite
 
 An `ldp.tool-workflow-suite.v2` document supplies up to 32 ordered task cases
-with typed inputs, an expected stop and final answer, and the expected ordered
-list of dispatched tool names and error codes. Reports count outcome matches,
-call sequence matches, and cases meeting both checks. They also give actual
-turns, tool calls, errors, and the caps reserved per suite. For a budget stop,
-the case supplies `expected_stop` and omits `expected_final`.
+with typed inputs, an expected stop, and the expected ordered list of dispatched
+tool names and error codes. A completed case checks the final answer, typed
+outputs, or both. Reports count outcome matches, call sequence matches, and
+cases meeting both checks. They also give actual turns, tool calls, errors,
+and the caps reserved per suite. For a budget stop, the case supplies
+`expected_stop` and omits completion expectations.
 
 ```sh
 episode=examples/inventory.workflow-episode.json
@@ -162,6 +163,29 @@ calls. The price-only baseline matches three outcomes with nine calls and
 skips the required inventory checks. The suite checkpoint saves both completed
 cases and the current case's attempts. A verified complete checkpoint produces
 the same report as a single run.
+
+#### Verify typed outputs
+
+A final step can declare `outputs` alongside its answer text. Output names
+bind scalar literals, inputs, or previously successful tool results. A case's
+`expected_outputs` checks the named values it supplies, including their types.
+Boolean `true` and number `1` are distinct outcomes. When the case also
+specifies `expected_final`, the answer must match as well.
+
+```sh
+episode=examples/inventory.workflow-episode.json
+workflow=examples/inventory.availability.tool-workflow.json
+suite=examples/inventory.availability.tool-workflow-suite.json
+ldp tool-workflow-run "$episode" "$workflow" examples/inventory.workflow-inputs.json availability.trace.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" availability.report.json
+ldp replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" availability.report.json
+```
+
+The availability workflow exposes the boolean stock decision separately from
+the displayed answer. The starter order returns `available` as `true` and
+`stock` as `12.0`. The six-case suite also checks unavailable and zero-quantity
+orders and an unknown product. The verified trace and any completed checkpoint
+include the observed structured values.
 
 ### Compare workflows on identical cases
 
