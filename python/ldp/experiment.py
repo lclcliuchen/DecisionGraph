@@ -28,6 +28,14 @@ def _same(left: Value, right: Value) -> bool:
     return kind_of(left) == kind_of(right) and left == right
 
 
+def _matches_expected(
+    actual: Value, expected: Value, *, abs_tol: float, rel_tol: float
+) -> bool:
+    if isinstance(actual, float) and isinstance(expected, float):
+        return math.isclose(actual, expected, abs_tol=abs_tol, rel_tol=rel_tol)
+    return _same(actual, expected)
+
+
 def _same_replay_value(left: Value, right: Value) -> bool:
     if isinstance(left, float) and isinstance(right, float):
         return left.hex() == right.hex()
@@ -115,11 +123,9 @@ def score_traces(
         outputs = trace.evaluation.outputs
         validate_expectations(trace.case, outputs)
         for name, target in expected.items():
-            actual = outputs[name]
-            if isinstance(actual, float) and isinstance(target, float):
-                passed += math.isclose(actual, target, abs_tol=abs_tol, rel_tol=rel_tol)
-            else:
-                passed += _same(actual, target)
+            passed += _matches_expected(
+                outputs[name], target, abs_tol=abs_tol, rel_tol=rel_tol
+            )
         matched_cases += passed == len(expected)
         matched_outputs += passed
         compared += len(expected)

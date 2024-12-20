@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 
-from ldp.experiment import ReplayMismatchError
+from ldp.experiment import ReplayMismatchError, _matches_expected
 from ldp.formats import document_hash, encode, fields
-from ldp.values import FormatError, Value, integer, kind_of, scalar_fields
+from ldp.values import FormatError, Value, integer, number, scalar_fields
 
 from .episode import StopReason, ToolEpisode, ToolTranscript
 from .evaluation import (
@@ -61,6 +62,53 @@ class ExpectedToolResult:
 
 
 @dataclass(frozen=True, slots=True)
+class _OutputTolerance:
+    abs_tol: float = 0.0
+    rel_tol: float = 0.0
+
+    @classmethod
+    def from_dict(cls, raw: object) -> _OutputTolerance:
+        limits = fields(
+            raw,
+            "workflow numeric tolerance",
+            required=set(),
+            optional={"abs_tol", "rel_tol"},
+        )
+        absolute = number(
+            limits.get("abs_tol", 0), "absolute workflow output tolerance"
+        )
+        relative = number(
+            limits.get("rel_tol", 0), "relative workflow output tolerance"
+        )
+        if absolute < 0 or relative < 0:
+            raise FormatError("workflow output tolerances must be nonnegative")
+        return cls(absolute, relative)
+
+    def to_dict(self) -> dict[str, float]:
+        return {"abs_tol": self.abs_tol, "rel_tol": self.rel_tol}
+
+
+_EXACT = _OutputTolerance()
+
+
+def _output_tolerances(
+    raw: object, expected: Mapping[str, Value] | None
+) -> Mapping[str, _OutputTolerance]:
+    numeric_outputs = {
+        name for name, value in (expected or {}).items() if isinstance(value, float)
+    }
+    limits = fields(
+        raw,
+        "workflow tolerances for numeric outputs",
+        required=set(),
+        optional=numeric_outputs,
+    )
+    return MappingProxyType({
+        name: _OutputTolerance.from_dict(item) for name, item in limits.items()
+    })
+
+
+@dataclass(frozen=True, slots=True)
 class WorkflowCase:
     id: str
     inputs: Mapping[str, Value]
@@ -68,6 +116,9 @@ class WorkflowCase:
     expected_final: str | None
     expected_calls: tuple[ExpectedToolResult, ...]
     expected_outputs: Mapping[str, Value] | None = None
+    output_tolerances: Mapping[str, _OutputTolerance] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
     @classmethod
     def from_dict(cls, raw: object) -> WorkflowCase:
@@ -75,7 +126,12 @@ class WorkflowCase:
             raw,
             "workflow task case",
             required={"id", "inputs", "expected_calls"},
-            optional={"expected_stop", "expected_final", "expected_outputs"},
+            optional={
+                "expected_stop",
+                "expected_final",
+                "expected_outputs",
+                "output_tolerances",
+            },
         )
         try:
             stop = StopReason(value.get("expected_stop", StopReason.COMPLETED))
@@ -99,15 +155,19 @@ class WorkflowCase:
         calls = value["expected_calls"]
         if not isinstance(calls, list) or len(calls) > MAX_EPISODE_TOOL_CALLS:
             raise FormatError("expected workflow calls must be a bounded array")
+        outputs = (
+            _output_values(value["expected_outputs"], "expected workflow outputs")
+            if "expected_outputs" in value
+            else None
+        )
         return cls(
             token(value["id"], "workflow case ID"),
             scalar_fields(value["inputs"], "workflow case inputs"),
             stop,
             answer,
             tuple(ExpectedToolResult.from_dict(item) for item in calls),
-            _output_values(value["expected_outputs"], "expected workflow outputs")
-            if "expected_outputs" in value
-            else None,
+            outputs,
+            _output_tolerances(value.get("output_tolerances", {}), outputs),
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -121,6 +181,10 @@ class WorkflowCase:
             document["expected_final"] = self.expected_final
         if self.expected_outputs is not None:
             document["expected_outputs"] = dict(self.expected_outputs)
+        if self.output_tolerances:
+            document["output_tolerances"] = {
+                name: limit.to_dict() for name, limit in self.output_tolerances.items()
+            }
         return document
 
     @property
@@ -235,15 +299,29 @@ def _case_result(case: WorkflowCase, trace: ToolWorkflowTrace) -> WorkflowCaseRe
         final = transcript.attempts[-1].reply
         outcome = bool(final is not None and final.content == case.expected_final)
     if outcome and case.expected_outputs is not None:
-        outputs = trace.outputs or {}
-        outcome = all(
-            name in outputs
-            and kind_of(outputs[name]) is kind_of(value)
-            and outputs[name] == value
-            for name, value in case.expected_outputs.items()
+        outcome = _match_outputs(
+            trace.outputs or {}, case.expected_outputs, case.output_tolerances
         )
     calls = _observed_calls(transcript) == case.expected_calls
     return WorkflowCaseResult(case.fingerprint, trace, outcome, calls)
+
+
+def _match_outputs(
+    outputs: Mapping[str, Value],
+    expected: Mapping[str, Value],
+    tolerances: Mapping[str, _OutputTolerance],
+) -> bool:
+    for name, value in expected.items():
+        actual = outputs.get(name)
+        tolerance = tolerances.get(name, _EXACT)
+        if actual is None or not _matches_expected(
+            actual,
+            value,
+            abs_tol=tolerance.abs_tol,
+            rel_tol=tolerance.rel_tol,
+        ):
+            return False
+    return True
 
 
 def _bind_cases(

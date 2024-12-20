@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -210,3 +211,75 @@ def test_nonterminal_cases_cannot_assert_structured_outputs():
     document["cases"][0]["expected_stop"] = "tool_call_budget"
     with pytest.raises(FormatError, match="expects final text or typed outputs"):
         ToolWorkflowSuite.from_dict(document)
+
+
+@pytest.mark.parametrize("tolerance", [{"abs_tol": 1e-15}, {"rel_tol": 1e-15}])
+def test_typed_workflow_scoring_can_allow_rounding_for_one_numeric_output(tolerance):
+    episode = ToolEpisode.from_dict(_read("delivery.workflow-episode.json"))
+    workflow = ToolWorkflow.from_dict({
+        "schema": "ldp.tool-workflow.v2",
+        "start": "add_fee",
+        "inputs": {"price": "number", "fee": "number"},
+        "steps": [
+            {
+                "id": "add_fee",
+                "tool": "add",
+                "next": "total",
+                "on_error": "unavailable",
+                "arguments": {"left": {"input": "price"}, "right": {"input": "fee"}},
+            },
+            {
+                "id": "total",
+                "answer": ["Subtotal recorded."],
+                "outputs": {"total": {"result": "add_fee"}},
+            },
+            {"id": "unavailable", "answer": ["Subtotal unavailable."]},
+        ],
+    })
+    expected = float(Decimal("0.10") + Decimal("0.20"))
+    raw = {
+        "schema": "ldp.tool-workflow-suite.v2",
+        "id": "decimal-fee",
+        "cases": [
+            {
+                "id": "decimal-order",
+                "inputs": {"price": 0.1, "fee": 0.2},
+                "expected_outputs": {"total": expected},
+                "expected_calls": [{"tool": "add"}],
+            }
+        ],
+    }
+    exact = ToolWorkflowSuite.from_dict(raw)
+    strict_report = evaluate_tool_workflow(episode, workflow, exact)
+    assert strict_report.results[0].trace.outputs["total"] == 0.30000000000000004
+    assert strict_report.results[0].calls_matched
+    assert not strict_report.results[0].matched
+
+    raw["cases"][0]["output_tolerances"] = {"total": tolerance}
+    tolerant = ToolWorkflowSuite.from_dict(raw)
+    evaluated = evaluate_tool_workflow(episode, workflow, tolerant)
+    assert evaluated.results[0].trace == strict_report.results[0].trace
+    tuned = evaluated.to_dict()
+    assert evaluated.summary()["matches"] == 1
+    replay = verify_tool_workflow_evaluation(episode, workflow, tolerant, tuned)
+    assert replay.to_dict() == tuned
+    with pytest.raises(ReplayMismatchError, match="inputs differ"):
+        verify_tool_workflow_evaluation(episode, workflow, exact, tuned)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("available", 0.1, "numeric outputs contains unknown fields"),
+        ("missing", 0.1, "numeric outputs contains unknown fields"),
+        ("stock", -1, "must be nonnegative"),
+        ("stock", float("inf"), "must be a finite number"),
+    ],
+)
+def test_workflow_tolerances_only_apply_to_declared_finite_numeric_expectations(
+    field, value, message
+):
+    raw = _read("inventory.availability.tool-workflow-suite.json")
+    raw["cases"][0]["output_tolerances"] = {field: {"abs_tol": value}}
+    with pytest.raises(FormatError, match=message):
+        ToolWorkflowSuite.from_dict(raw)
