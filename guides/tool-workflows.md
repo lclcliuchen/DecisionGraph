@@ -172,6 +172,13 @@ bind scalar literals, inputs, or previously successful tool results. A case's
 Boolean `true` and number `1` are distinct outcomes. When the case also
 specifies `expected_final`, the answer must match as well.
 
+Use `output_tolerances` to set a finite, nonnegative `abs_tol` or `rel_tol`
+on specific numeric expectations. For example, `"output_tolerances":
+{"total": {"abs_tol": 1e-15}}` allows the rounding difference between an
+expected total of `0.3` and a computed total of `0.30000000000000004`.
+Replay binds the declared tolerances and checks the original observed values
+exactly.
+
 ```sh
 episode=examples/inventory.workflow-episode.json
 workflow=examples/inventory.availability.tool-workflow.json
