@@ -79,6 +79,12 @@ def _serialize(binding: _Binding) -> object:
     )
 
 
+def _message_parts(raw: object, where: str) -> tuple[_Binding, ...]:
+    if not isinstance(raw, list) or not 1 <= len(raw) <= _MAX_OBJECT_FIELDS:
+        raise FormatError(f"{where} must have at least one bounded part")
+    return tuple(_binding(value) for value in raw)
+
+
 @dataclass(frozen=True, slots=True)
 class _Branch:
     value: Value
@@ -241,9 +247,7 @@ class _Answer:
         document = fields(
             raw, "workflow answer", required={"id", "answer"}, optional={"outputs"}
         )
-        parts = document["answer"]
-        if not isinstance(parts, list) or not 1 <= len(parts) <= _MAX_OBJECT_FIELDS:
-            raise FormatError("workflow answer must have at least one bounded part")
+        parts = _message_parts(document["answer"], "workflow answer")
         outputs = document.get("outputs", {})
         if (
             not isinstance(outputs, dict)
@@ -255,7 +259,7 @@ class _Answer:
             )
         return cls(
             _name(document["id"], "workflow answer ID"),
-            tuple(_binding(value) for value in parts),
+            parts,
             MappingProxyType({
                 _name(name, "workflow output name"): _binding(value)
                 for name, value in outputs.items()
@@ -359,6 +363,16 @@ def _input_kind(raw: object, name: str) -> Kind:
         raise FormatError(f"workflow input {name!r} has an unsupported type") from error
 
 
+def _input_message(raw: object, inputs: Mapping[str, Kind]) -> tuple[_Binding, ...]:
+    parts = _message_parts(raw, "workflow input message")
+    for part in parts:
+        if isinstance(part, _Reference) and (
+            part.source != "input" or part.name not in inputs
+        ):
+            raise FormatError("workflow input message can only read declared inputs")
+    return parts
+
+
 @dataclass(frozen=True, slots=True)
 class ToolWorkflow:
     """Acyclic local calls and answer rules with typed input and result references."""
@@ -366,11 +380,15 @@ class ToolWorkflow:
     start: str
     inputs: Mapping[str, Kind]
     steps: Mapping[str, _Step]
+    input_message: tuple[_Binding, ...] = ()
 
     @classmethod
     def from_dict(cls, raw: object) -> ToolWorkflow:
         document = fields(
-            raw, "tool workflow", required={"schema", "start", "inputs", "steps"}
+            raw,
+            "tool workflow",
+            required={"schema", "start", "inputs", "steps"},
+            optional={"input_message"},
         )
         if document["schema"] != _SCHEMA:
             raise FormatError(f"tool workflow schema must be {_SCHEMA!r}")
@@ -391,18 +409,28 @@ class ToolWorkflow:
         _verify_call_ids(indexed)
         start = _name(document["start"], "workflow start state")
         _verify_references(indexed, start, declared)
-        result = cls(start, declared, indexed)
+        message = (
+            _input_message(document["input_message"], declared)
+            if "input_message" in document
+            else ()
+        )
+        result = cls(start, declared, indexed, message)
         if len(encode(result.to_dict())) > _MAX_DOCUMENT_BYTES:
             raise FormatError(f"tool workflow exceeds {_MAX_DOCUMENT_BYTES:,} bytes")
         return result
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "schema": _SCHEMA,
             "start": self.start,
             "inputs": dict(self.inputs),
             "steps": [item.to_dict() for item in self.steps.values()],
         }
+        if self.input_message:
+            result["input_message"] = [
+                _serialize(value) for value in self.input_message
+            ]
+        return result
 
     @property
     def fingerprint(self) -> str:

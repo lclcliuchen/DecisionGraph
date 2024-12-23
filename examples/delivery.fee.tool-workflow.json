@@ -1,0 +1,25 @@
+{
+  "schema": "ldp.tool-workflow.v2",
+  "start": "read_fee",
+  "inputs": {"zone": "label"},
+  "input_message": ["Look up the delivery fee for the ", {"input": "zone"}, " zone."],
+  "steps": [
+    {
+      "id": "read_fee",
+      "tool": "delivery_fee",
+      "arguments": {"key": {"input": "zone"}},
+      "next": "quote",
+      "on_error": "unknown_zone"
+    },
+    {
+      "id": "quote",
+      "answer": ["Delivery fee: ", {"result": "read_fee"}, "."],
+      "outputs": {"available": true, "fee": {"result": "read_fee"}, "zone": {"input": "zone"}}
+    },
+    {
+      "id": "unknown_zone",
+      "answer": ["The delivery zone is unknown."],
+      "outputs": {"available": false, "zone": {"input": "zone"}}
+    }
+  ]
+}

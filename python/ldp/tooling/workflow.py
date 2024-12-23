@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import decode, document_hash, encode, fields
@@ -19,8 +19,10 @@ from .episode import (
 )
 from .protocol import (
     MAX_ARGUMENT_BYTES,
+    MAX_INITIAL_MESSAGES,
     MAX_MESSAGE_BYTES,
     ModelRequest,
+    PromptMessage,
     ToolCall,
     bounded_text,
     digest,
@@ -90,6 +92,32 @@ def _validate_branches(step: _Invoke, kinds: frozenset[Kind]) -> None:
             )
 
 
+def _render_message(values: Iterable[Value]) -> str:
+    return "".join(
+        value if isinstance(value, str) else encode(value) for value in values
+    )
+
+
+def _bound_episode(
+    episode: ToolEpisode, workflow: ToolWorkflow, inputs: Mapping[str, Value]
+) -> ToolEpisode:
+    if not workflow.input_message:
+        return episode
+    if len(episode.messages) >= MAX_INITIAL_MESSAGES:
+        raise FormatError(
+            "workflow input message exceeds the episode message count limit"
+        )
+    text = _render_message(
+        inputs[part.name] if isinstance(part, _Reference) else part
+        for part in workflow.input_message
+    )
+    message = PromptMessage(
+        "user",
+        bounded_text(text, "workflow input message", MAX_MESSAGE_BYTES, nonempty=True),
+    )
+    return replace(episode, messages=(*episode.messages, message))
+
+
 @dataclass(frozen=True, slots=True)
 class BoundToolWorkflow:
     episode: ToolEpisode
@@ -136,7 +164,9 @@ def bind_tool_workflow(
         _validate_call(call, tool, workflow.inputs, results)
         if isinstance(call, _Invoke):
             _validate_branches(call, results[call.id])
-    return BoundToolWorkflow(episode, workflow, values)
+    return BoundToolWorkflow(
+        _bound_episode(episode, workflow, values), workflow, values
+    )
 
 
 def _call_id(call: _Call) -> str:
@@ -227,10 +257,7 @@ class _WorkflowTransport:
             self._transition(request, self._waiting)
         step = self._bound.workflow.steps[self._current]
         if isinstance(step, _Answer):
-            values = (self._resolve(part) for part in step.parts)
-            text = "".join(
-                value if isinstance(value, str) else encode(value) for value in values
-            )
+            text = _render_message(self._resolve(part) for part in step.parts)
             bounded_text(text, "workflow answer", MAX_MESSAGE_BYTES, nonempty=True)
             if step.outputs:
                 self.outputs = _output_values(
