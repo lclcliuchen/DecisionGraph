@@ -28,6 +28,7 @@ from .protocol import (
     digest,
 )
 from .tools import Operation, ToolResult, ToolSpec
+from .transport import ToolFixture
 from .workflow_data import (
     ToolWorkflow,
     _Answer,
@@ -385,3 +386,11 @@ def verify_tool_workflow(bound: BoundToolWorkflow, recorded: ToolWorkflowTrace) 
         raise ReplayMismatchError("tool workflow trace binding differs")
     if encode(recorded.to_dict()) != encode(run_tool_workflow(bound).to_dict()):
         raise ReplayMismatchError("tool workflow trace differs from local replay")
+
+
+def capture_tool_workflow(
+    bound: BoundToolWorkflow, recorded: ToolWorkflowTrace
+) -> ToolFixture:
+    """Verify a workflow trace and capture its request-bound model reply tape."""
+    verify_tool_workflow(bound, recorded)
+    return ToolFixture._from_attempts(recorded.transcript.attempts)

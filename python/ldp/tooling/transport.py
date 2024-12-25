@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from ldp.formats import decode, document_hash, fields
 from ldp.values import FormatError, number
 
-from .episode import MAX_MODEL_TURNS
+from .episode import MAX_MODEL_TURNS, ModelAttempt
 from .protocol import (
     MAX_RESPONSE_BYTES,
     AssistantReply,
@@ -82,18 +82,34 @@ class ToolFixture:
             raise FormatError(f"fixture steps must have 1 to {MAX_MODEL_TURNS} entries")
         return cls(tuple(_Step.from_dict(step) for step in steps))
 
+    @classmethod
+    def _from_attempts(cls, attempts: tuple[ModelAttempt, ...]) -> ToolFixture:
+        if not 1 <= len(attempts) <= MAX_MODEL_TURNS:
+            raise FormatError(
+                f"fixture capture requires 1 to {MAX_MODEL_TURNS} attempts"
+            )
+        return cls(
+            tuple(
+                _Step(attempt.request_fingerprint, attempt.reply, attempt.error)
+                for attempt in attempts
+            )
+        )
+
     def transport(self) -> FixtureTransport:
         return FixtureTransport(self._steps)
 
     def async_transport(self) -> AsyncFixtureTransport:
         return AsyncFixtureTransport(self.transport())
 
-    @property
-    def fingerprint(self) -> str:
-        return document_hash({
+    def to_dict(self) -> dict[str, object]:
+        return {
             "schema": _FIXTURE_SCHEMA,
             "steps": [item.to_dict() for item in self._steps],
-        })
+        }
+
+    @property
+    def fingerprint(self) -> str:
+        return document_hash(self.to_dict())
 
 
 class FixtureTransport:

@@ -4,11 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from ldp import FormatError
+from ldp import FormatError, ReplayMismatchError
 from ldp.tooling import (
+    ModelErrorCode,
+    StopReason,
     ToolEpisode,
+    ToolFixture,
     ToolWorkflow,
     bind_tool_workflow,
+    capture_tool_workflow,
+    iter_tool_fixture,
     run_tool_episode,
     run_tool_workflow,
     verify_tool_workflow,
@@ -90,3 +95,56 @@ def test_workflow_context_validates_the_rendered_utf8_size(episode, program):
     workflow = ToolWorkflow.from_dict(program)
     with pytest.raises(FormatError, match=r"input message exceeds .* UTF-8 bytes"):
         bind_tool_workflow(episode, workflow, {"zone": "界" * MAX_MESSAGE_BYTES})
+
+
+def test_captured_fixture_replays_and_continues_through_standard_episode_paths(
+    episode, program
+):
+    workflow = ToolWorkflow.from_dict(program)
+    bound = bind_tool_workflow(episode, workflow, {"zone": "remote"})
+    trace = run_tool_workflow(bound)
+    fixture = capture_tool_workflow(bound, trace)
+    captured = fixture.to_dict()
+    assert [step["request_sha256"] for step in captured["steps"]] == [
+        attempt.request_fingerprint for attempt in trace.transcript.attempts
+    ]
+    restored = ToolFixture.from_dict(json.loads(json.dumps(captured)))
+    assert restored.fingerprint == fixture.fingerprint
+    assert run_tool_episode(bound.episode, restored.transport()) == trace.transcript
+    [prefix] = iter_tool_fixture(bound.episode, restored, max_new_attempts=1)
+    finished = list(iter_tool_fixture(bound.episode, restored, resume=prefix))[-1]
+    assert finished.transcript() == trace.transcript
+
+    changed = bind_tool_workflow(episode, workflow, {"zone": "local"})
+    failure = run_tool_episode(changed.episode, restored.transport())
+    assert failure.stop_reason is StopReason.MODEL_ERRORS
+    assert failure.attempts[0].error is ModelErrorCode.FIXTURE_REQUEST
+
+
+def test_capture_rejects_tampered_workflow_terminal_text(episode, program):
+    bound = bind_tool_workflow(
+        episode, ToolWorkflow.from_dict(program), {"zone": "remote"}
+    )
+    original = run_tool_workflow(bound)
+    last = original.transcript.attempts[-1]
+    forged = replace(last, reply=replace(last.reply, content="Delivery fee: 17.0."))
+    transcript = replace(
+        original.transcript, attempts=(*original.transcript.attempts[:-1], forged)
+    )
+    with pytest.raises(
+        ReplayMismatchError, match="workflow trace differs from local replay"
+    ):
+        capture_tool_workflow(bound, replace(original, transcript=transcript))
+
+
+def test_capture_requires_a_completed_model_attempt(episode, program):
+    message = replace(episode.messages[0], content="\x00" * MAX_MESSAGE_BYTES)
+    large = replace(episode, messages=(message,) * (MAX_INITIAL_MESSAGES - 1))
+    bound = bind_tool_workflow(
+        large, ToolWorkflow.from_dict(program), {"zone": "remote"}
+    )
+    trace = run_tool_workflow(bound)
+    assert trace.transcript.stop_reason is StopReason.REQUEST_LIMIT
+    assert not trace.transcript.attempts
+    with pytest.raises(FormatError, match="fixture capture requires 1 to 32 attempts"):
+        capture_tool_workflow(bound, trace)
