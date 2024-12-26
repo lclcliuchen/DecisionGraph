@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from ldp import FormatError, ReplayMismatchError
+from ldp.cli import main
 from ldp.tooling import (
     ModelErrorCode,
     StopReason,
@@ -17,6 +18,12 @@ from ldp.tooling import (
     run_tool_episode,
     run_tool_workflow,
     verify_tool_workflow,
+)
+from ldp.tooling.evaluation import (
+    ToolReplyCache,
+    ToolSuite,
+    evaluate_tools,
+    verify_tool_evaluation,
 )
 from ldp.tooling.protocol import MAX_INITIAL_MESSAGES, MAX_MESSAGE_BYTES
 
@@ -148,3 +155,93 @@ def test_capture_requires_a_completed_model_attempt(episode, program):
     assert not trace.transcript.attempts
     with pytest.raises(FormatError, match="fixture capture requires 1 to 32 attempts"):
         capture_tool_workflow(bound, trace)
+
+
+def test_cli_exports_bound_episode_and_fixture_for_standard_tool_replay(
+    tmp_path, capsys
+):
+    trace = tmp_path / "fee.workflow.json"
+    bound = tmp_path / "fee.episode.json"
+    fixture = tmp_path / "fee.fixture.json"
+    replayed = tmp_path / "fee.trace.jsonl"
+    sources = [
+        str(_EXAMPLES / name)
+        for name in (
+            "delivery.workflow-episode.json",
+            "delivery.fee.tool-workflow.json",
+            "delivery.fee-inputs.json",
+        )
+    ]
+    assert main(["tool-workflow-run", *sources, str(trace)]) == 0
+    expected = json.loads(capsys.readouterr().out)
+    assert main(["tool-workflow-bind", *sources, str(bound)]) == 0
+    bound_summary = json.loads(capsys.readouterr().out)
+    assert bound_summary["binding_sha256"] == expected["binding_sha256"]
+    assert main(["tool-workflow-capture", *sources, str(trace), str(fixture)]) == 0
+    captured = json.loads(capsys.readouterr().out)
+    assert captured["attempts"] == 2
+    assert captured["episode_sha256"] == bound_summary["episode_sha256"]
+    assert main(["tool-run", str(bound), str(replayed), "--fixture", str(fixture)]) == 0
+    assert json.loads(capsys.readouterr().out)["final_text"] == "Delivery fee: 7.0."
+    assert main(["replay-tools", str(bound), str(replayed)]) == 0
+    assert json.loads(replayed.read_text()) == json.loads(trace.read_text())["trace"]
+
+    unchanged = trace.read_bytes()
+    assert main(["tool-workflow-capture", *sources, str(trace), str(trace)]) == 1
+    assert "overwrite input" in capsys.readouterr().err
+    assert trace.read_bytes() == unchanged
+
+    previous = fixture.read_bytes()
+    forged = json.loads(unchanged)
+    forged["outputs"]["fee"] = 17
+    trace.write_text(json.dumps(forged), encoding="utf-8")
+    assert main(["tool-workflow-capture", *sources, str(trace), str(fixture)]) == 1
+    assert "differs from local replay" in capsys.readouterr().err
+    assert fixture.read_bytes() == previous
+
+
+def test_workflow_captures_feed_named_cases_to_the_native_evaluator(episode, program):
+    workflow = ToolWorkflow.from_dict(program)
+    cases = []
+    tapes = {}
+    for zone, expected in (
+        ("local", "Delivery fee: 3.0."),
+        ("remote", "Delivery fee: 7.0."),
+    ):
+        selected = bind_tool_workflow(
+            replace(episode, id=f"fee-{zone}"), workflow, {"zone": zone}
+        )
+        tape = capture_tool_workflow(selected, run_tool_workflow(selected))
+        cases.append({
+            "episode": selected.episode.to_dict(),
+            "expected_final": expected,
+            "expected_tools": ["delivery_fee"],
+        })
+        tapes[selected.episode.fingerprint] = tape.to_dict()
+
+    suite = ToolSuite.from_dict({
+        "schema": "ldp.tool-suite.v2",
+        "id": "captured-delivery-fees",
+        "cases": cases,
+    })
+    assert len({case.user_input for case in suite.cases}) == 2
+    cache = ToolReplyCache.from_dict({
+        "schema": "ldp.tool-reply-cache.v2",
+        "episodes": tapes,
+    })
+    evaluation = evaluate_tools(suite, cache)
+    assert evaluation.metrics.matches == 2
+    assert evaluation.metrics.tool_calls == 2
+    assert (
+        verify_tool_evaluation(suite, evaluation.to_dict(), fixtures=cache)
+        == evaluation
+    )
+
+    local, remote = tapes
+    tapes[local], tapes[remote] = tapes[remote], tapes[local]
+    substituted = ToolReplyCache.from_dict({
+        "schema": "ldp.tool-reply-cache.v2",
+        "episodes": tapes,
+    })
+    with pytest.raises(ReplayMismatchError, match="replies do not exactly fit"):
+        evaluate_tools(suite, substituted)

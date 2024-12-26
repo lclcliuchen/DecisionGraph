@@ -66,6 +66,7 @@ from .tooling import (
     ToolWorkflowSuiteProgress,
     ToolWorkflowTrace,
     bind_tool_workflow,
+    capture_tool_workflow,
     compare_tool_workflows,
     complete_tool_workflow_suite,
     evaluate_tool_workflow,
@@ -131,6 +132,7 @@ def _parser() -> argparse.ArgumentParser:
     _tool_parsers(commands.add_parser)
     _tool_stage_parsers(commands.add_parser)
     _tool_workflow_parsers(commands.add_parser)
+    _workflow_export_parsers(commands.add_parser)
     _tool_workflow_suite_parsers(commands.add_parser)
     _workflow_comparison_parsers(commands.add_parser)
     _evaluation_parsers(commands.add_parser)
@@ -559,6 +561,26 @@ def _tool_workflow_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -
     verify_stage.add_argument(
         "--trace", type=Path, help="export a completed workflow trace"
     )
+
+
+def _workflow_export_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    bind = add_parser(
+        "tool-workflow-bind", help="write the workflow's bound tool episode"
+    )
+    capture = add_parser(
+        "tool-workflow-capture",
+        help="export a verified workflow as a native reply fixture",
+    )
+    for parser in (bind, capture):
+        for name in ("episode", "workflow", "inputs"):
+            parser.add_argument(name, type=Path)
+    bind.add_argument("bound_episode", type=Path)
+    bind.set_defaults(handler=_tool_workflow_bind)
+    capture.add_argument("trace", type=Path)
+    capture.add_argument("fixture", type=Path)
+    capture.set_defaults(handler=_tool_workflow_capture)
 
 
 def _tool_workflow_suite_parsers(
@@ -1652,6 +1674,40 @@ def _tool_workflow(command: argparse.Namespace) -> dict[str, object]:
     trace = ToolWorkflowTrace.from_dict(_read_tool_json(command.trace))
     verify_tool_workflow(bound, trace)
     return {"verified": 1, **trace.summary()}
+
+
+def _tool_workflow_bind(command: argparse.Namespace) -> dict[str, object]:
+    _protect_inputs(
+        command.bound_episode, command.episode, command.workflow, command.inputs
+    )
+    bound = _bound_workflow(command)
+    _write_tool_document(
+        command.bound_episode, bound.episode.to_dict(), "bound tool episode"
+    )
+    return {
+        "id": bound.episode.id,
+        "episode_sha256": bound.episode.fingerprint,
+        "binding_sha256": bound.fingerprint,
+    }
+
+
+def _tool_workflow_capture(command: argparse.Namespace) -> dict[str, object]:
+    _protect_inputs(
+        command.fixture,
+        command.episode,
+        command.workflow,
+        command.inputs,
+        command.trace,
+    )
+    bound = _bound_workflow(command)
+    trace = ToolWorkflowTrace.from_dict(_read_tool_json(command.trace))
+    fixture = capture_tool_workflow(bound, trace)
+    _write_tool_document(command.fixture, fixture.to_dict(), "workflow fixture")
+    return {
+        "episode_sha256": bound.episode.fingerprint,
+        "fixture_sha256": fixture.fingerprint,
+        "attempts": len(trace.transcript.attempts),
+    }
 
 
 def _write_tool_document(path: Path, document: dict[str, object], label: str) -> None:
