@@ -108,13 +108,19 @@ def _bound_episode(
         raise FormatError(
             "workflow input message exceeds the episode message count limit"
         )
+    for value in inputs.values():
+        if isinstance(value, str):
+            bounded_text(value, "workflow context input", MAX_MESSAGE_BYTES)
     text = _render_message(
         inputs[part.name] if isinstance(part, _Reference) else part
         for part in workflow.input_message
     )
+    if not text.strip():
+        raise FormatError("workflow input message must be nonempty text")
+    content = f"{text}\n\nInputs: {encode(dict(inputs))}"
     message = PromptMessage(
         "user",
-        bounded_text(text, "workflow input message", MAX_MESSAGE_BYTES, nonempty=True),
+        bounded_text(content, "workflow input message", MAX_MESSAGE_BYTES),
     )
     return replace(episode, messages=(*episode.messages, message))
 

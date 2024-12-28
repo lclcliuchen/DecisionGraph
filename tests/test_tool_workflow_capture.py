@@ -69,7 +69,7 @@ def test_workflow_inputs_are_visible_in_declared_request_context(episode, progra
         first = transport.requests[0]
         assert first.to_dict()["messages"][-1] == {
             "role": "user",
-            "content": f"Look up the delivery fee for the {zone} zone.",
+            "content": f'Look up the delivery fee for the {zone} zone.\n\nInputs: {{"zone":"{zone}"}}',
         }
         assert first.fingerprint == observation.attempts[0].request_fingerprint
         first_requests.append(first.fingerprint)
@@ -78,6 +78,29 @@ def test_workflow_inputs_are_visible_in_declared_request_context(episode, progra
     assert (
         ToolWorkflow.from_dict(workflow.to_dict()).fingerprint == workflow.fingerprint
     )
+
+
+def test_fixture_binding_distinguishes_equal_renderings_of_different_inputs(episode):
+    workflow = ToolWorkflow.from_dict({
+        "schema": "ldp.tool-workflow.v2",
+        "start": "done",
+        "inputs": {"first": "label", "second": "label"},
+        "input_message": [{"input": "first"}, {"input": "second"}],
+        "steps": [{"id": "done", "answer": [{"input": "first"}]}],
+    })
+    first = bind_tool_workflow(episode, workflow, {"first": "dock", "second": "7"})
+    second = bind_tool_workflow(episode, workflow, {"first": "doc", "second": "k7"})
+    assert first.episode.messages[-1].content.splitlines()[0] == "dock7"
+    assert second.episode.messages[-1].content.splitlines()[0] == "dock7"
+    prior = run_tool_workflow(first)
+    current = run_tool_workflow(second)
+    assert (
+        prior.transcript.attempts[0].request_fingerprint
+        != current.transcript.attempts[0].request_fingerprint
+    )
+    tape = capture_tool_workflow(first, prior)
+    swapped = run_tool_episode(second.episode, tape.transport())
+    assert swapped.attempts[0].error is ModelErrorCode.FIXTURE_REQUEST
 
 
 @pytest.mark.parametrize("reference", [{"result": "read_fee"}, {"input": "missing"}])
@@ -101,7 +124,14 @@ def test_workflow_context_obeys_the_initial_message_limit(episode, program):
 def test_workflow_context_validates_the_rendered_utf8_size(episode, program):
     workflow = ToolWorkflow.from_dict(program)
     with pytest.raises(FormatError, match=r"input message exceeds .* UTF-8 bytes"):
-        bind_tool_workflow(episode, workflow, {"zone": "界" * MAX_MESSAGE_BYTES})
+        bind_tool_workflow(episode, workflow, {"zone": "界" * (MAX_MESSAGE_BYTES // 3)})
+
+
+def test_workflow_context_requires_rendered_text(episode, program):
+    program["input_message"] = [{"input": "zone"}]
+    workflow = ToolWorkflow.from_dict(program)
+    with pytest.raises(FormatError, match="input message must be nonempty text"):
+        bind_tool_workflow(episode, workflow, {"zone": "  "})
 
 
 def test_captured_fixture_replays_and_continues_through_standard_episode_paths(
