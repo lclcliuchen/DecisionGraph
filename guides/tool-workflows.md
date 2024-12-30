@@ -194,6 +194,34 @@ the displayed answer. The starter order returns `available` as `true` and
 orders and an unknown product. The verified trace and any completed checkpoint
 include the observed structured values.
 
+### Export an episode and reply fixture
+
+An optional `input_message` is a list of literal parts and declared input
+references. Binding the workflow renders those parts and appends the canonical
+JSON object of bound inputs in the same user message. This gives different
+input values distinct request identities even when their rendered text is
+identical. The bound episode can be used with the existing fixture, replay,
+and evaluation commands.
+
+```sh
+episode=examples/delivery.workflow-episode.json
+workflow=examples/delivery.fee.tool-workflow.json
+inputs=examples/delivery.fee-inputs.json
+ldp tool-workflow-run "$episode" "$workflow" "$inputs" fee.workflow.json
+ldp tool-workflow-bind "$episode" "$workflow" "$inputs" fee.episode.json
+ldp tool-workflow-capture "$episode" "$workflow" "$inputs" fee.workflow.json fee.fixture.json
+ldp tool-run fee.episode.json fee.trace.jsonl --fixture fee.fixture.json
+ldp replay-tools fee.episode.json fee.trace.jsonl
+```
+
+Capture reruns the bound workflow and checks the supplied trace. The exported
+fixture contains one observed reply or error per attempt with its exact
+request fingerprint. Standard episode replay regenerates the same tool
+observations for the bound episode. In Python, use `capture_tool_workflow`
+to obtain the `ToolFixture`, and use `bound.episode` for the corresponding
+`ToolEpisode`. Their `to_dict()` documents can go into a native reply cache
+and evaluation suite with independently supplied expected outcomes.
+
 ### Compare workflows on identical cases
 
 Run `tool-workflow-compare` with the baseline and candidate programs, one
