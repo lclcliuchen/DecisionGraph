@@ -10,7 +10,7 @@ from ldp.experiment import ReplayMismatchError, _matches_expected
 from ldp.formats import document_hash, encode, fields
 from ldp.values import FormatError, Value, integer, number, scalar_fields
 
-from .episode import StopReason, ToolEpisode, ToolTranscript
+from .episode import StopReason, ToolEpisode
 from .evaluation import (
     _MAX_REPORT_BYTES,
     EvaluatedCase,
@@ -22,10 +22,9 @@ from .protocol import (
     MAX_EPISODE_TOOL_CALLS,
     MAX_MESSAGE_BYTES,
     bounded_text,
-    function_name,
     token,
 )
-from .tools import ToolError
+from .tool_expectations import ExpectedToolResult, observed_tool_calls
 from .workflow import (
     BoundToolWorkflow,
     ToolWorkflowTrace,
@@ -36,29 +35,6 @@ from .workflow_data import ToolWorkflow, _output_values
 
 _SUITE_SCHEMA = "ldp.tool-workflow-suite.v2"
 _REPORT_SCHEMA = "ldp.tool-workflow-suite-report.v2"
-
-
-@dataclass(frozen=True, slots=True)
-class ExpectedToolResult:
-    tool: str
-    error: ToolError | None = None
-
-    @classmethod
-    def from_dict(cls, raw: object) -> ExpectedToolResult:
-        value = fields(
-            raw, "expected workflow tool call", required={"tool"}, optional={"error"}
-        )
-        try:
-            error = ToolError(value["error"]) if "error" in value else None
-        except ValueError as problem:
-            raise FormatError("unknown expected workflow tool error") from problem
-        return cls(function_name(value["tool"], "expected workflow tool name"), error)
-
-    def to_dict(self) -> dict[str, object]:
-        result: dict[str, object] = {"tool": self.tool}
-        if self.error is not None:
-            result["error"] = self.error
-        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,15 +198,6 @@ class ToolWorkflowSuite:
         return document_hash(self.to_dict())
 
 
-def _observed_calls(trace: ToolTranscript) -> tuple[ExpectedToolResult, ...]:
-    return tuple(
-        ExpectedToolResult(call.name, result.error)
-        for attempt in trace.attempts
-        if attempt.reply is not None
-        for call, result in zip(attempt.reply.calls, attempt.tool_results, strict=False)
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class WorkflowCaseResult:
     case_fingerprint: str
@@ -302,7 +269,7 @@ def _case_result(case: WorkflowCase, trace: ToolWorkflowTrace) -> WorkflowCaseRe
         outcome = _match_outputs(
             trace.outputs or {}, case.expected_outputs, case.output_tolerances
         )
-    calls = _observed_calls(transcript) == case.expected_calls
+    calls = observed_tool_calls(transcript) == case.expected_calls
     return WorkflowCaseResult(case.fingerprint, trace, outcome, calls)
 
 

@@ -22,6 +22,8 @@ from .protocol import (
     function_name,
     token,
 )
+from .tool_expectations import ExpectedToolResult
+from .tools import ToolError
 from .transport import FixtureTransport
 
 MAX_CASES = 32
@@ -34,11 +36,29 @@ _SETTINGS_SCHEMA = "ldp.tool-prompt-search.v2"
 FIXTURE_BINDING_ERRORS = {ModelErrorCode.FIXTURE_REQUEST, ModelErrorCode.FIXTURE_END}
 
 
+def _expected_calls(
+    raw: object, episode: ToolEpisode
+) -> tuple[ExpectedToolResult, ...]:
+    if not isinstance(raw, list) or len(raw) > episode.limits.tool_calls:
+        raise FormatError("expected_calls must fit the episode tool call budget")
+    calls = tuple(ExpectedToolResult.from_dict(item) for item in raw)
+    allowed = {tool.name for tool in episode.tools}
+    if any(
+        (call.tool not in allowed) != (call.error is ToolError.UNKNOWN_TOOL)
+        for call in calls
+    ):
+        raise FormatError(
+            "expected calls require declared tools or matching unknown-tool errors"
+        )
+    return calls
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCase:
     episode: ToolEpisode
     expected_final: str
     expected_tools: tuple[str, ...] | None
+    expected_calls: tuple[ExpectedToolResult, ...] | None = None
 
     @classmethod
     def from_dict(cls, raw: object) -> ToolCase:
@@ -46,8 +66,10 @@ class ToolCase:
             raw,
             "tool evaluation case",
             required={"episode", "expected_final"},
-            optional={"expected_tools"},
+            optional={"expected_tools", "expected_calls"},
         )
+        if "expected_tools" in value and "expected_calls" in value:
+            raise FormatError("tool cases may specify expected_tools or expected_calls")
         episode = ToolEpisode.from_dict(value["episode"])
         expected = bounded_text(
             value["expected_final"],
@@ -68,7 +90,12 @@ class ToolCase:
             allowed = {tool.name for tool in episode.tools}
             if not allowed.issuperset(expected_tools):
                 raise FormatError("expected tools must be declared by the episode")
-        return cls(episode, expected, expected_tools)
+        calls = (
+            _expected_calls(value["expected_calls"], episode)
+            if "expected_calls" in value
+            else None
+        )
+        return cls(episode, expected, expected_tools, calls)
 
     def to_dict(self) -> dict[str, object]:
         document: dict[str, object] = {
@@ -77,6 +104,10 @@ class ToolCase:
         }
         if self.expected_tools is not None:
             document["expected_tools"] = list(self.expected_tools)
+        if self.expected_calls is not None:
+            document["expected_calls"] = [
+                call.to_dict() for call in self.expected_calls
+            ]
         return document
 
     @property

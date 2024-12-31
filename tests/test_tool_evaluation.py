@@ -186,6 +186,58 @@ def _capture_cache(suite, model_steps):
     return ToolReplyCache.from_dict(_capture_document(suite, model_steps))
 
 
+def test_evaluator_matches_expected_calls_including_a_recovered_error():
+    case = _case("recovered-error")
+    case["expected_calls"] = [
+        {"tool": "price", "error": "unknown_key"},
+        {"tool": "price"},
+    ]
+    raw = {"schema": "ldp.tool-suite.v2", "id": "typed-calls", "cases": [case]}
+    suite = ToolSuite.from_dict(raw)
+    fixtures = _capture_cache(suite, ((_lookup("missing", "known"), _FINAL),))
+    report = evaluate_tools(suite, fixtures)
+    assert report.metrics.matches == 1
+    assert report.metrics.tool_errors == 1
+    assert report.metrics.tool_calls == 2
+    assert verify_tool_evaluation(suite, report.to_dict(), fixtures=fixtures) == report
+    assert ToolSuite.from_dict(suite.to_dict()).fingerprint == suite.fingerprint
+
+    case["expected_calls"].reverse()
+    changed = ToolSuite.from_dict(raw)
+    assert evaluate_tools(changed, fixtures).metrics.matches == 0
+    del case["expected_calls"]
+    case["expected_tools"] = ["price", "price"]
+    assert evaluate_tools(ToolSuite.from_dict(raw), fixtures).metrics.matches == 0
+
+
+def test_evaluator_can_expect_a_recovered_unrecognized_tool():
+    case = _case("unknown-tool-recovery")
+    case["expected_calls"] = [{"tool": "undeclared", "error": "unknown_tool"}]
+    raw = {"schema": "ldp.tool-suite.v2", "id": "unknown-tool", "cases": [case]}
+    suite = ToolSuite.from_dict(raw)
+    reply = _lookup("known")
+    reply["message"]["tool_calls"][0]["function"]["name"] = "undeclared"
+    fixtures = _capture_cache(suite, ((reply, _FINAL),))
+    assert evaluate_tools(suite, fixtures).metrics.matches == 1
+
+    case["expected_calls"][0]["error"] = "unknown_key"
+    with pytest.raises(
+        FormatError, match="declared tools or matching unknown-tool errors"
+    ):
+        ToolSuite.from_dict(raw)
+
+
+def test_evaluation_cases_reject_two_competing_call_contracts():
+    case = _case("duplicate-contract", expected_tools=["price"])
+    case["expected_calls"] = [{"tool": "price"}]
+    with pytest.raises(FormatError, match="expected_tools or expected_calls"):
+        ToolSuite.from_dict({
+            "schema": "ldp.tool-suite.v2",
+            "id": "typed-calls",
+            "cases": [case],
+        })
+
+
 def test_metrics_include_failures_retries_and_budgeted_tool_dispatch():
     oversized = _case("request-limit")
     oversized["episode"]["messages"] = [

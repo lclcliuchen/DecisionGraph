@@ -125,7 +125,7 @@ def test_suite_grades_budget_cutoff_without_a_final_reply(inputs):
     [
         ("duplicate", "case IDs must be unique"),
         ("missing-final", "expects final text"),
-        ("unknown-error", "unknown expected workflow tool error"),
+        ("unknown-error", "unknown expected tool error"),
     ],
 )
 def test_workflow_suite_requires_exact_bounded_grading_contract(mutation, error):

@@ -24,6 +24,7 @@ from .evaluation_data import (
 )
 from .memory import document_hash
 from .protocol import digest
+from .tool_expectations import ExpectedToolResult, observed_tool_calls
 
 __all__ = [
     "PromptSearchSettings",
@@ -171,18 +172,10 @@ def _matched(case: ToolCase, trace: ToolTranscript) -> bool:
     final = trace.attempts[-1].reply
     if final is None or final.content != case.expected_final:
         return False
-    if case.expected_tools is None:
-        return True
-    actual = []
-    for attempt in trace.attempts:
-        if attempt.reply is not None:
-            for call, result in zip(
-                attempt.reply.calls, attempt.tool_results, strict=False
-            ):
-                if result.error is not None:
-                    return False
-                actual.append(call.name)
-    return tuple(actual) == case.expected_tools
+    expected = case.expected_calls
+    if expected is None and case.expected_tools is not None:
+        expected = tuple(ExpectedToolResult(tool) for tool in case.expected_tools)
+    return expected is None or observed_tool_calls(trace) == expected
 
 
 class _EvaluationRun:
