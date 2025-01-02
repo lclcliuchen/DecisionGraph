@@ -53,6 +53,7 @@ from .workflow_comparison import (
     verify_tool_workflow_comparison,
 )
 from .workflow_data import ToolWorkflow
+from .workflow_export import bind_tool_workflow_suite, capture_tool_workflow_evaluation
 from .workflow_progress import (
     ToolWorkflowProgress,
     iter_tool_workflow,
@@ -107,7 +108,9 @@ __all__ = [
     "ToolWorkflowSuiteProgress",
     "ToolWorkflowTrace",
     "bind_tool_workflow",
+    "bind_tool_workflow_suite",
     "capture_tool_workflow",
+    "capture_tool_workflow_evaluation",
     "compare_tool_workflows",
     "complete_tool_workflow_suite",
     "evaluate_tool_workflow",

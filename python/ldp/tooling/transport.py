@@ -66,6 +66,13 @@ class _Step:
         return result
 
 
+def _captured_steps(attempts: tuple[ModelAttempt, ...]) -> tuple[_Step, ...]:
+    return tuple(
+        _Step(attempt.request_fingerprint, attempt.reply, attempt.error)
+        for attempt in attempts
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ToolFixture:
     """Immutable recorded replies with independent repeatable cursors."""
@@ -88,12 +95,7 @@ class ToolFixture:
             raise FormatError(
                 f"fixture capture requires 1 to {MAX_MODEL_TURNS} attempts"
             )
-        return cls(
-            tuple(
-                _Step(attempt.request_fingerprint, attempt.reply, attempt.error)
-                for attempt in attempts
-            )
-        )
+        return cls(_captured_steps(attempts))
 
     def transport(self) -> FixtureTransport:
         return FixtureTransport(self._steps)

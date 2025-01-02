@@ -24,7 +24,7 @@ from .protocol import (
 )
 from .tool_expectations import ExpectedToolResult
 from .tools import ToolError
-from .transport import FixtureTransport
+from .transport import FixtureTransport, ToolFixture, _captured_steps
 
 MAX_CASES = 32
 MAX_CANDIDATES = 8
@@ -286,6 +286,25 @@ class ToolReplyCache:
                 )
             captures[identity] = _CachedReplies(payload, len(steps))
         return cls(MappingProxyType(captures), document_hash(value))
+
+    @classmethod
+    def _capture(cls, traces: Iterable[ToolTranscript]) -> ToolReplyCache:
+        # A cache can also represent a request limit reached before the first attempt.
+        tapes = {
+            trace.episode_fingerprint: ToolFixture(
+                _captured_steps(trace.attempts)
+            ).to_dict()
+            for trace in traces
+        }
+        return cls.from_dict({"schema": _CACHE_SCHEMA, "episodes": tapes})
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema": _CACHE_SCHEMA,
+            "episodes": {
+                key: decode(tape.document) for key, tape in self._episodes.items()
+            },
+        }
 
     def play(self, episode: ToolEpisode) -> ToolTranscript:
         identity = episode.fingerprint
