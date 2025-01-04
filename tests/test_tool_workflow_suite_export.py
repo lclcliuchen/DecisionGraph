@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from ldp import FormatError, ReplayMismatchError
+from ldp.cli import main
 from ldp.tooling import (
     StopReason,
     ToolEpisode,
@@ -114,3 +115,59 @@ def test_verified_request_limit_can_export_a_native_empty_reply_tape(episode):
     bound = replace(oversized, id="oversized")
     assert standard.to_dict()["episodes"][bound.fingerprint]["steps"] == []
     assert standard.play(bound) == report.results[0].trace.transcript
+
+
+def test_cli_exports_a_verified_cache_and_the_equivalent_native_text_suite(
+    tmp_path, capsys
+):
+    workflow_report = tmp_path / "workflow.json"
+    native_suite = tmp_path / "native-suite.json"
+    cache = tmp_path / "cache.json"
+    native_report = tmp_path / "native-report.json"
+    sources = [
+        str(_EXAMPLES / name)
+        for name in (
+            "inventory.workflow-episode.json",
+            "inventory.tool-workflow.json",
+            "inventory.tool-workflow-suite.json",
+        )
+    ]
+    assert main(["tool-workflow-evaluate", *sources, str(workflow_report)]) == 0
+    expected = json.loads(capsys.readouterr().out)
+    assert main(["tool-workflow-suite-bind", *sources, str(native_suite)]) == 0
+    bound = json.loads(capsys.readouterr().out)
+    assert bound["cases"] == 6
+    capture = [
+        "tool-workflow-evaluation-capture",
+        *sources,
+        str(workflow_report),
+        str(cache),
+    ]
+    assert main(capture) == 0
+    captured = json.loads(capsys.readouterr().out)
+    assert captured["cases"] == 6
+    assert (
+        main(["tool-evaluate", str(native_suite), str(cache), str(native_report)]) == 0
+    )
+    measured = json.loads(capsys.readouterr().out)
+    for key in ("cases", "matches", "tool_calls", "tool_errors", "model_turns"):
+        assert measured[key] == expected[key]
+    assert (
+        main([
+            "replay-tool-evaluation",
+            str(native_suite),
+            str(native_report),
+            "--fixtures",
+            str(cache),
+        ])
+        == 0
+    )
+
+    original = cache.read_bytes()
+    forged = json.loads(workflow_report.read_bytes())
+    forged["cases"].pop()
+    workflow_report.write_text(json.dumps(forged), encoding="utf-8")
+    capsys.readouterr()
+    assert main(capture) == 1
+    assert "differs from deterministic replay" in capsys.readouterr().err
+    assert cache.read_bytes() == original

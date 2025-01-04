@@ -66,7 +66,9 @@ from .tooling import (
     ToolWorkflowSuiteProgress,
     ToolWorkflowTrace,
     bind_tool_workflow,
+    bind_tool_workflow_suite,
     capture_tool_workflow,
+    capture_tool_workflow_evaluation,
     compare_tool_workflows,
     complete_tool_workflow_suite,
     evaluate_tool_workflow,
@@ -133,6 +135,7 @@ def _parser() -> argparse.ArgumentParser:
     _tool_stage_parsers(commands.add_parser)
     _tool_workflow_parsers(commands.add_parser)
     _workflow_export_parsers(commands.add_parser)
+    _workflow_suite_export_parsers(commands.add_parser)
     _tool_workflow_suite_parsers(commands.add_parser)
     _workflow_comparison_parsers(commands.add_parser)
     _evaluation_parsers(commands.add_parser)
@@ -581,6 +584,27 @@ def _workflow_export_parsers(
     capture.add_argument("trace", type=Path)
     capture.add_argument("fixture", type=Path)
     capture.set_defaults(handler=_tool_workflow_capture)
+
+
+def _workflow_suite_export_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    bind = add_parser(
+        "tool-workflow-suite-bind",
+        help="export a native text and tool evaluation suite",
+    )
+    capture = add_parser(
+        "tool-workflow-evaluation-capture",
+        help="capture a verified suite in a native reply cache",
+    )
+    for parser in (bind, capture):
+        for name in ("episode", "workflow", "suite"):
+            parser.add_argument(name, type=Path)
+    bind.add_argument("bound_suite", type=Path)
+    bind.set_defaults(handler=_tool_workflow_suite_bind)
+    capture.add_argument("report", type=Path)
+    capture.add_argument("cache", type=Path)
+    capture.set_defaults(handler=_tool_workflow_evaluation_capture)
 
 
 def _tool_workflow_suite_parsers(
@@ -1751,6 +1775,35 @@ def _read_workflow_suite(
         ToolWorkflow.from_dict(_read_tool_json(command.workflow)),
         ToolWorkflowSuite.from_dict(_read_tool_json(command.suite)),
     )
+
+
+def _tool_workflow_suite_bind(command: argparse.Namespace) -> dict[str, object]:
+    _protect_inputs(
+        command.bound_suite, command.episode, command.workflow, command.suite
+    )
+    bound = bind_tool_workflow_suite(*_read_workflow_suite(command))
+    _write_tool_document(command.bound_suite, bound.to_dict(), "bound tool suite")
+    return {
+        "suite": bound.id,
+        "suite_sha256": bound.fingerprint,
+        "cases": len(bound.cases),
+    }
+
+
+def _tool_workflow_evaluation_capture(command: argparse.Namespace) -> dict[str, object]:
+    _protect_inputs(
+        command.cache, command.episode, command.workflow, command.suite, command.report
+    )
+    episode, workflow, suite = _read_workflow_suite(command)
+    cache = capture_tool_workflow_evaluation(
+        episode, workflow, suite, _read_tool_json(command.report)
+    )
+    _write_tool_document(command.cache, cache.to_dict(), "workflow reply cache")
+    return {
+        "cache_sha256": cache.fingerprint,
+        "suite_sha256": suite.fingerprint,
+        "cases": len(suite.cases),
+    }
 
 
 def _tool_workflow_evaluation(command: argparse.Namespace) -> dict[str, object]:
