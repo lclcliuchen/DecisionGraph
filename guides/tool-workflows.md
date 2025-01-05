@@ -222,6 +222,31 @@ to obtain the `ToolFixture`, and use `bound.episode` for the corresponding
 `ToolEpisode`. Their `to_dict()` documents can go into a native reply cache
 and evaluation suite with independently supplied expected outcomes.
 
+#### Capture an evaluated suite
+
+`tool-workflow-evaluation-capture` verifies a complete workflow report and
+writes the request-bound replies for all cases in a native reply cache.
+`tool-workflow-suite-bind` exports a suite whose completion contracts use
+final text and ordered tool results. It preserves expected tool error codes
+so the native evaluator scores the same task contract.
+
+```sh
+episode=examples/inventory.workflow-episode.json
+workflow=examples/inventory.tool-workflow.json
+suite=examples/inventory.tool-workflow-suite.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" quotes.workflow-report.json
+ldp tool-workflow-suite-bind "$episode" "$workflow" "$suite" quotes.tool-suite.json
+ldp tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
+  quotes.workflow-report.json quotes.reply-cache.json
+ldp tool-evaluate quotes.tool-suite.json quotes.reply-cache.json quotes.native-report.json
+ldp replay-tool-evaluation quotes.tool-suite.json quotes.native-report.json \
+  --fixtures quotes.reply-cache.json
+```
+
+Workflow grading remains available for typed output and budget-stop contracts.
+Their captured tapes can also replay as native episodes or be used with a
+separately specified native evaluation suite.
+
 ### Compare workflows on identical cases
 
 Run `tool-workflow-compare` with the baseline and candidate programs, one
@@ -494,8 +519,11 @@ bytes. The CLI replaces the destination only after the evaluation succeeds.
 An `ldp.tool-suite.v2` document contains 1 to 32 cases with unique episode IDs.
 Each case provides a tool episode and its expected final string. A match
 requires completion and exact text equality. Use `expected_tools` to also
-require an exact sequence of successful tool calls. A specified empty list
-requires a conversation without tool calls. The report records model attempts,
+require an exact sequence of successful tool calls. Use `expected_calls` to
+declare ordered tool names with optional error codes, such as
+`{"tool":"price","error":"unknown_key"}`. A call entry without an error code
+expects a successful result. An empty list requires a conversation without
+dispatched tools. The report records model attempts,
 model errors, dispatched tools, tool errors, and each stopping reason. Every
 case contributes to the accuracy denominator, including exhausted budgets.
 
