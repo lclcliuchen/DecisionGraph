@@ -60,6 +60,12 @@ from .workflow_progress import (
     iter_tool_workflow_async,
     verify_tool_workflow_progress,
 )
+from .workflow_selection import (
+    ToolWorkflowSelection,
+    WorkflowSelectionLimits,
+    select_tool_workflow,
+    verify_tool_workflow_selection,
+)
 from .workflow_suite import (
     ToolWorkflowEvaluation,
     ToolWorkflowSuite,
@@ -104,9 +110,11 @@ __all__ = [
     "ToolWorkflowComparison",
     "ToolWorkflowEvaluation",
     "ToolWorkflowProgress",
+    "ToolWorkflowSelection",
     "ToolWorkflowSuite",
     "ToolWorkflowSuiteProgress",
     "ToolWorkflowTrace",
+    "WorkflowSelectionLimits",
     "bind_tool_workflow",
     "bind_tool_workflow_suite",
     "capture_tool_workflow",
@@ -125,6 +133,7 @@ __all__ = [
     "run_tool_workflow",
     "run_tool_workflow_async",
     "search_tool_episode",
+    "select_tool_workflow",
     "verify_tool_episode",
     "verify_tool_fixture_progress",
     "verify_tool_search",
@@ -132,5 +141,6 @@ __all__ = [
     "verify_tool_workflow_comparison",
     "verify_tool_workflow_evaluation",
     "verify_tool_workflow_progress",
+    "verify_tool_workflow_selection",
     "verify_tool_workflow_suite_progress",
 ]
