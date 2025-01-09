@@ -65,6 +65,7 @@ from .tooling import (
     ToolWorkflowSuite,
     ToolWorkflowSuiteProgress,
     ToolWorkflowTrace,
+    WorkflowSelectionLimits,
     bind_tool_workflow,
     bind_tool_workflow_suite,
     capture_tool_workflow,
@@ -77,12 +78,14 @@ from .tooling import (
     iter_tool_workflow_suite,
     run_tool_episode,
     run_tool_workflow,
+    select_tool_workflow,
     verify_tool_episode,
     verify_tool_fixture_progress,
     verify_tool_workflow,
     verify_tool_workflow_comparison,
     verify_tool_workflow_evaluation,
     verify_tool_workflow_progress,
+    verify_tool_workflow_selection,
     verify_tool_workflow_suite_progress,
 )
 from .tooling.evaluation import (
@@ -99,6 +102,7 @@ from .tooling.evaluation_checkpoint import (
     advance_tool_evaluation,
     verify_tool_evaluation_checkpoint,
 )
+from .tooling.evaluation_data import MAX_CANDIDATES
 from .tooling.prompt_objective import (
     optimize_tool_prompts,
     verify_tool_prompt_optimization,
@@ -111,6 +115,7 @@ from .tooling.prompt_repair import (
 )
 from .tooling.search import search_tool_episode, verify_tool_search
 from .tooling.search_data import ToolSearchFixtures, ToolSearchSettings
+from .tooling.workflow_selection import MAX_SELECTION_CALLS, MAX_SELECTION_TURNS
 from .trust_region import optimize_trust_region, verify_trust_region
 from .tuning import tune_literals
 from .values import FormatError, integer
@@ -138,6 +143,7 @@ def _parser() -> argparse.ArgumentParser:
     _workflow_suite_export_parsers(commands.add_parser)
     _tool_workflow_suite_parsers(commands.add_parser)
     _workflow_comparison_parsers(commands.add_parser)
+    _workflow_selection_parsers(commands.add_parser)
     _evaluation_parsers(commands.add_parser)
     return parser
 
@@ -656,6 +662,31 @@ def _workflow_comparison_parsers(
         for name in ("episode", "baseline", "candidate", "suite", "report"):
             parser.add_argument(name, type=Path)
         parser.set_defaults(handler=_tool_workflow_comparison)
+
+
+def _workflow_selection_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    select = add_parser(
+        "tool-workflow-select",
+        help="select a workflow on training tasks and measure heldout outcomes",
+    )
+    replay = add_parser(
+        "replay-tool-workflow-selection",
+        help="verify workflow selection and optionally export the frozen winner",
+    )
+    for parser in (select, replay):
+        for name in ("episode", "baseline", "training", "holdout", "report"):
+            parser.add_argument(name, type=Path)
+        parser.add_argument("--candidate", action="append", type=Path, required=True)
+        parser.add_argument(
+            "--model-turn-budget", type=int, default=MAX_SELECTION_TURNS
+        )
+        parser.add_argument("--tool-call-budget", type=int, default=MAX_SELECTION_CALLS)
+        parser.set_defaults(handler=_tool_workflow_selection)
+    replay.add_argument(
+        "--selected-out", type=Path, help="write the verified selected workflow"
+    )
 
 
 def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -1876,6 +1907,51 @@ def _tool_workflow_comparison(command: argparse.Namespace) -> dict[str, object]:
         episode, baseline, candidate, suite, _read_tool_json(command.report)
     )
     return {"verified": len(report.baseline.results), **report.summary()}
+
+
+def _tool_workflow_selection(command: argparse.Namespace) -> dict[str, object]:
+    integer(len(command.candidate), "workflow candidate count", 1, MAX_CANDIDATES)
+    limits = WorkflowSelectionLimits(
+        command.model_turn_budget, command.tool_call_budget
+    )
+    episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
+    baseline = ToolWorkflow.from_dict(_read_tool_json(command.baseline))
+    candidates = tuple(
+        ToolWorkflow.from_dict(_read_tool_json(path)) for path in command.candidate
+    )
+    training = ToolWorkflowSuite.from_dict(_read_tool_json(command.training))
+    holdout = ToolWorkflowSuite.from_dict(_read_tool_json(command.holdout))
+    sources = (
+        command.episode,
+        command.baseline,
+        command.training,
+        command.holdout,
+        *command.candidate,
+    )
+    if command.command == "tool-workflow-select":
+        _protect_inputs(command.report, *sources)
+        report = select_tool_workflow(
+            episode, baseline, candidates, training, holdout, limits=limits
+        )
+        _write_tool_document(command.report, report.to_dict(), "workflow selection")
+        return report.summary()
+    if command.selected_out is not None:
+        _protect_inputs(command.selected_out, *sources, command.report)
+    report = verify_tool_workflow_selection(
+        episode,
+        baseline,
+        candidates,
+        training,
+        holdout,
+        _read_tool_json(command.report),
+        limits=limits,
+    )
+    if command.selected_out is not None:
+        winner = (baseline, *candidates)[report.selected_index]
+        _write_tool_document(
+            command.selected_out, winner.to_dict(), "selected workflow"
+        )
+    return {"verified": len(report.training), **report.summary()}
 
 
 def _bind_graph_tool(command: argparse.Namespace) -> dict[str, object]:

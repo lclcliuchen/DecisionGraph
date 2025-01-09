@@ -1,0 +1,38 @@
+{
+  "schema": "ldp.tool-workflow.v2",
+  "start": "read_price",
+  "inputs": {"product": "label", "quantity": "number", "zone": "label"},
+  "steps": [
+    {
+      "id": "read_price",
+      "tool": "unit_price",
+      "arguments": {"key": {"input": "product"}},
+      "next": "read_fee",
+      "on_error": "catalog_unavailable"
+    },
+    {
+      "id": "read_fee",
+      "tool": "delivery_fee",
+      "arguments": {"key": {"input": "zone"}},
+      "next": "subtotal",
+      "on_error": "catalog_unavailable"
+    },
+    {
+      "id": "subtotal",
+      "tool": "multiply",
+      "arguments": {"left": {"result": "read_price"}, "right": {"input": "quantity"}},
+      "next": "total",
+      "on_error": "calculation_unavailable"
+    },
+    {
+      "id": "total",
+      "tool": "add",
+      "arguments": {"left": {"result": "subtotal"}, "right": {"result": "read_fee"}},
+      "next": "quote",
+      "on_error": "calculation_unavailable"
+    },
+    {"id": "quote", "answer": ["Delivered total: ", {"result": "total"}, "."]},
+    {"id": "catalog_unavailable", "answer": ["A quote needs a known product and delivery zone."]},
+    {"id": "calculation_unavailable", "answer": ["Unable to calculate the delivered total."]}
+  ]
+}

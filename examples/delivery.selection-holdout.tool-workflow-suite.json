@@ -1,0 +1,18 @@
+{
+  "schema": "ldp.tool-workflow-suite.v2",
+  "id": "delivery-selection-holdout",
+  "cases": [
+    {
+      "id": "starter-one-local",
+      "inputs": {"product": "starter", "quantity": 1, "zone": "local"},
+      "expected_final": "Delivered total: 15.0.",
+      "expected_calls": [{"tool": "unit_price"}, {"tool": "delivery_fee"}, {"tool": "multiply"}, {"tool": "add"}]
+    },
+    {
+      "id": "sensor-three-remote",
+      "inputs": {"product": "sensor", "quantity": 3, "zone": "remote"},
+      "expected_final": "Delivered total: 35.5.",
+      "expected_calls": [{"tool": "unit_price"}, {"tool": "delivery_fee"}, {"tool": "multiply"}, {"tool": "add"}]
+    }
+  ]
+}

@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from ldp import FormatError, ReplayMismatchError
+from ldp.cli import main
 from ldp.tooling import (
     ToolEpisode,
     ToolWorkflow,
@@ -185,3 +186,58 @@ def test_workflow_selection_rejects_duplicate_programs_and_forged_winner(inputs)
         ReplayMismatchError, match="selection differs from deterministic replay"
     ):
         verify_tool_workflow_selection(*inputs, report)
+
+
+def test_cli_verifies_selection_before_exporting_the_selected_workflow(
+    tmp_path, capsys
+):
+    report = tmp_path / "delivery-selection.json"
+    selected = tmp_path / "selected.workflow.json"
+    sources = [
+        str(_EXAMPLES / name)
+        for name in (
+            "delivery.workflow-episode.json",
+            "delivery.sequential.tool-workflow.json",
+            "delivery.selection-training.tool-workflow-suite.json",
+            "delivery.selection-holdout.tool-workflow-suite.json",
+        )
+    ]
+    candidate = _EXAMPLES / "delivery.batch.tool-workflow.json"
+    args = [
+        *sources,
+        str(report),
+        "--candidate",
+        str(candidate),
+        "--model-turn-budget",
+        "40",
+        "--tool-call-budget",
+        "32",
+    ]
+    assert main(["tool-workflow-select", *args]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["selected_index"] == 1
+    assert result["holdout"]["candidate"]["matches"] == 2
+    replay = ["replay-tool-workflow-selection", *args, "--selected-out", str(selected)]
+    assert main(replay) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 2, **result}
+    expected = ToolWorkflow.from_dict(_read(candidate.name))
+    exported = ToolWorkflow.from_dict(json.loads(selected.read_bytes()))
+    assert exported.fingerprint == expected.fingerprint
+    assert (
+        main([
+            "replay-tool-workflow-selection",
+            *args,
+            "--selected-out",
+            str(candidate),
+        ])
+        == 1
+    )
+    assert "overwrite input" in capsys.readouterr().err
+
+    document = json.loads(report.read_bytes())
+    document["summary"]["selected_index"] = 0
+    report.write_text(json.dumps(document), encoding="utf-8")
+    saved = selected.read_bytes()
+    assert main(replay) == 1
+    assert "differs from deterministic replay" in capsys.readouterr().err
+    assert selected.read_bytes() == saved

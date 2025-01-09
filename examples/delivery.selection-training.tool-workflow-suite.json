@@ -1,0 +1,18 @@
+{
+  "schema": "ldp.tool-workflow-suite.v2",
+  "id": "delivery-selection-training",
+  "cases": [
+    {
+      "id": "starter-six-remote",
+      "inputs": {"product": "starter", "quantity": 6, "zone": "remote"},
+      "expected_final": "Delivered total: 79.0.",
+      "expected_calls": [{"tool": "unit_price"}, {"tool": "delivery_fee"}, {"tool": "multiply"}, {"tool": "add"}]
+    },
+    {
+      "id": "sensor-two-local",
+      "inputs": {"product": "sensor", "quantity": 2, "zone": "local"},
+      "expected_final": "Delivered total: 22.0.",
+      "expected_calls": [{"tool": "unit_price"}, {"tool": "delivery_fee"}, {"tool": "multiply"}, {"tool": "add"}]
+    }
+  ]
+}
