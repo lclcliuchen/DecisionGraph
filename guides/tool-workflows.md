@@ -273,6 +273,34 @@ programs and checks the per-case observations and summary. Python callers
 can use `compare_tool_workflows` and `verify_tool_workflow_comparison` from
 `ldp.tooling`.
 
+### Select a workflow on training tasks
+
+`tool-workflow-select` runs the baseline and the supplied candidates on a
+training suite. It ranks complete task matches first, then completed episodes,
+then fewer model errors, tool errors, model turns, and tool calls. Ties retain
+the earlier program, with the baseline first. Training and holdout must have
+distinct case IDs and typed inputs. Before running any tasks the command
+reserves enough budget for training and two holdout evaluations.
+
+```sh
+episode=examples/delivery.workflow-episode.json
+baseline=examples/delivery.sequential.tool-workflow.json
+batch=examples/delivery.batch.tool-workflow.json
+training=examples/delivery.selection-training.tool-workflow-suite.json
+holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
+ldp tool-workflow-select "$episode" "$baseline" "$training" "$holdout" delivery.selection.json \
+  --candidate "$batch" --model-turn-budget 40 --tool-call-budget 32
+ldp replay-tool-workflow-selection "$episode" "$baseline" "$training" "$holdout" \
+  delivery.selection.json --candidate "$batch" --model-turn-budget 40 \
+  --tool-call-budget 32 --selected-out delivery.selected.workflow.json
+```
+
+The batched program wins on the two training quotes and retains both correct
+holdout quotes. It saves one turn per case with the same dispatched tools.
+Selection fixes the winner before holdout runs. The holdout report pairs the
+baseline and winner observations, including regressions. Replay recomputes the
+training choice and holdout measurements before exporting the selected program.
+
 ### Bind a decision graph as a tool
 
 A `graph` tool declares an `ldp.graph.v2` document, a selected `output`, and a
