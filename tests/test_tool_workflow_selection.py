@@ -9,13 +9,17 @@ from ldp.cli import main
 from ldp.tooling import (
     ToolEpisode,
     ToolWorkflow,
+    ToolWorkflowSelectionCheckpoint,
     ToolWorkflowSuite,
     WorkflowSelectionLimits,
+    complete_tool_workflow_selection,
+    iter_tool_workflow_selection,
     select_tool_workflow,
     verify_tool_workflow_selection,
 )
 from ldp.tooling import workflow_comparison as comparison_runner
 from ldp.tooling import workflow_selection as selection_runner
+from ldp.tooling import workflow_selection_progress as staged_selection
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -241,3 +245,87 @@ def test_cli_verifies_selection_before_exporting_the_selected_workflow(
     assert main(replay) == 1
     assert "differs from deterministic replay" in capsys.readouterr().err
     assert selected.read_bytes() == saved
+
+
+def test_selection_checkpoint_locks_winner_before_any_holdout_trial(inputs):
+    limits = WorkflowSelectionLimits(40, 32)
+    first, locked = iter_tool_workflow_selection(
+        *inputs, limits=limits, max_new_trials=2
+    )
+    assert first.selected_index is None
+    assert not first.holdout_reports
+    assert locked.selected_index == 1
+    assert locked.summary()["completed_holdout_trials"] == 0
+    saved = ToolWorkflowSelectionCheckpoint.from_dict(
+        json.loads(json.dumps(locked.to_dict()))
+    )
+    [verified] = iter_tool_workflow_selection(
+        *inputs, limits=limits, resume=saved, max_new_trials=0
+    )
+    assert verified == saved
+    with pytest.raises(FormatError, match="selection checkpoint is incomplete"):
+        complete_tool_workflow_selection(*inputs, saved, limits=limits)
+
+    baseline, final = iter_tool_workflow_selection(
+        *inputs, limits=limits, resume=saved, max_new_trials=2
+    )
+    assert baseline.selected_index == final.selected_index == 1
+    assert baseline.summary()["completed_holdout_trials"] == 1
+    assert final.complete
+    report = complete_tool_workflow_selection(*inputs, final, limits=limits)
+    assert report.to_dict() == select_tool_workflow(*inputs, limits=limits).to_dict()
+
+
+def test_selection_checkpoint_recovers_after_a_later_training_trial_is_interrupted(
+    inputs, monkeypatch
+):
+    original = staged_selection._training_trial
+    recorded = []
+
+    def interrupt(episode, program, training):
+        if recorded:
+            raise RuntimeError("interrupted a later workflow trial")
+        recorded.append(program.fingerprint)
+        return original(episode, program, training)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(staged_selection, "_training_trial", interrupt)
+        trials = iter_tool_workflow_selection(*inputs, max_new_trials=4)
+        saved = next(trials)
+        with pytest.raises(RuntimeError, match="interrupted a later workflow trial"):
+            next(trials)
+    assert saved.summary()["completed_training_trials"] == 1
+    resumed = list(
+        iter_tool_workflow_selection(*inputs, resume=saved, max_new_trials=3)
+    )[-1]
+    assert resumed.complete
+    assert (
+        complete_tool_workflow_selection(*inputs, resumed).to_dict()
+        == select_tool_workflow(*inputs).to_dict()
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "description"),
+    [
+        ("binding", "inputs differ"),
+        ("training", "training report differs"),
+        ("winner", "winner differs"),
+        ("holdout", "holdout report differs"),
+    ],
+)
+def test_selection_checkpoint_rejects_modified_trial_evidence(
+    inputs, mutation, description
+):
+    saved = list(iter_tool_workflow_selection(*inputs, max_new_trials=3))[-1].to_dict()
+    if mutation == "binding":
+        saved["binding_sha256"] = "a" * 64
+    elif mutation == "training":
+        saved["training_reports"][0] = "a" * 64
+    elif mutation == "winner":
+        saved["selected_index"] = 0
+    else:
+        saved["holdout_reports"][0] = "a" * 64
+    checkpoint = ToolWorkflowSelectionCheckpoint.from_dict(saved)
+    with pytest.raises(ReplayMismatchError, match=description):
+        next(iter_tool_workflow_selection(*inputs, resume=checkpoint, max_new_trials=0))

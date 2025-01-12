@@ -66,6 +66,11 @@ from .workflow_selection import (
     select_tool_workflow,
     verify_tool_workflow_selection,
 )
+from .workflow_selection_progress import (
+    ToolWorkflowSelectionCheckpoint,
+    complete_tool_workflow_selection,
+    iter_tool_workflow_selection,
+)
 from .workflow_suite import (
     ToolWorkflowEvaluation,
     ToolWorkflowSuite,
@@ -111,6 +116,7 @@ __all__ = [
     "ToolWorkflowEvaluation",
     "ToolWorkflowProgress",
     "ToolWorkflowSelection",
+    "ToolWorkflowSelectionCheckpoint",
     "ToolWorkflowSuite",
     "ToolWorkflowSuiteProgress",
     "ToolWorkflowTrace",
@@ -120,12 +126,14 @@ __all__ = [
     "capture_tool_workflow",
     "capture_tool_workflow_evaluation",
     "compare_tool_workflows",
+    "complete_tool_workflow_selection",
     "complete_tool_workflow_suite",
     "evaluate_tool_workflow",
     "iter_tool_fixture",
     "iter_tool_fixture_async",
     "iter_tool_workflow",
     "iter_tool_workflow_async",
+    "iter_tool_workflow_selection",
     "iter_tool_workflow_suite",
     "memory_input_fingerprint",
     "run_tool_episode",

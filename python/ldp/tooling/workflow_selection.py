@@ -144,6 +144,45 @@ def _training_trial(
     )
 
 
+def _selection_programs(
+    baseline: ToolWorkflow, candidates: Sequence[ToolWorkflow]
+) -> tuple[ToolWorkflow, ...]:
+    integer(len(candidates), "workflow candidate count", 1, MAX_CANDIDATES)
+    programs = (baseline, *candidates)
+    if len({item.fingerprint for item in programs}) != len(programs):
+        raise FormatError("workflow selection requires distinct programs")
+    return programs
+
+
+def _winner(trials: Sequence[_WorkflowTrial]) -> int:
+    return max(range(len(trials)), key=lambda index: trials[index].metrics.rank())
+
+
+def _selection_report(
+    episode: ToolEpisode,
+    training: ToolWorkflowSuite,
+    measured: tuple[_WorkflowTrial, ...],
+    winner: int,
+    paired: ToolWorkflowComparison,
+    limits: WorkflowSelectionLimits,
+    reservation: tuple[int, int],
+) -> ToolWorkflowSelection:
+    turns, calls = reservation
+    result = ToolWorkflowSelection(
+        episode.fingerprint,
+        training.fingerprint,
+        paired.baseline.suite.fingerprint,
+        measured,
+        winner,
+        paired,
+        limits,
+        turns,
+        calls,
+    )
+    _check_report_size(result.to_dict())
+    return result
+
+
 def select_tool_workflow(
     episode: ToolEpisode,
     baseline: ToolWorkflow,
@@ -154,29 +193,16 @@ def select_tool_workflow(
     limits: WorkflowSelectionLimits = _DEFAULT_SELECTION_LIMITS,
 ) -> ToolWorkflowSelection:
     """Rank on training outcomes and evaluate the locked winner on held-out tasks."""
-    integer(len(candidates), "workflow candidate count", 1, MAX_CANDIDATES)
-    programs = (baseline, *candidates)
-    if len({item.fingerprint for item in programs}) != len(programs):
-        raise FormatError("workflow selection requires distinct programs")
-    turns, calls = _reserve(episode, training, holdout, len(programs), limits)
+    programs = _selection_programs(baseline, candidates)
+    reservation = _reserve(episode, training, holdout, len(programs), limits)
     measured = tuple(
         _training_trial(episode, workflow, training) for workflow in programs
     )
-    winner = max(range(len(programs)), key=lambda index: measured[index].metrics.rank())
+    winner = _winner(measured)
     paired = compare_tool_workflows(episode, baseline, programs[winner], holdout)
-    result = ToolWorkflowSelection(
-        episode.fingerprint,
-        training.fingerprint,
-        holdout.fingerprint,
-        measured,
-        winner,
-        paired,
-        limits,
-        turns,
-        calls,
+    return _selection_report(
+        episode, training, measured, winner, paired, limits, reservation
     )
-    _check_report_size(result.to_dict())
-    return result
 
 
 def verify_tool_workflow_selection(
