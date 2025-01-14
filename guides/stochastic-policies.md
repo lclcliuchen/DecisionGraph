@@ -117,6 +117,53 @@ part of the same prefix. Reports record phase starts, completed batches, the
 winner freeze, and completion as deterministic events. Report replay checks
 both complete runs and saved prefixes.
 
+### Inspect and export verified rollouts
+
+Run the corpus commands on a saved policy batch and its original manifest.
+The inspector replays every saved trajectory before filtering and reports
+whether the batch is complete. It groups selected episodes by split, policy,
+and environment, with discounted return statistics, termination counts,
+action counts, and the minimum probability of a sampled action.
+
+```sh
+python -m ldp.policy_corpus inspect examples/service.policy-batch.json service.batch.json \
+  --split holdout --policy baseline --environment weekend
+python -m ldp.policy_corpus select examples/service.policy-batch.json service.batch.json \
+  weekend.selection.json --split holdout --policy baseline --environment weekend \
+  --termination terminal --state waiting --action defer --max-return 0
+python -m ldp.policy_corpus export examples/service.policy-batch.json service.batch.json \
+  weekend.selection.json weekend.trace.jsonl
+```
+
+The complete service fixture selects one baseline episode in which the
+policy deferred while waiting and returned −0.6. Seed and return bounds are
+inclusive. When supplied together, `--state`, `--action`, and
+`--max-action-probability` apply to the same visited decision. `terminal`
+means the final observed transition ended the episode. `horizon` means the
+episode used its full step allowance and still had a successor state.
+
+The selection receipt binds the filters and selected episode identities to
+the canonical manifest and report hashes. A resumed run with additional
+observations produces a different report hash. Export reconstructs the
+selection before writing the original trace records as JSONL. Select a
+single graph and environment to use the output with `replay-policy`.
+For the example, extract the matching graph and environment from the batch
+manifest and verify the exported trace.
+
+```sh
+python - <<'PY'
+import json
+from pathlib import Path
+
+manifest = json.loads(Path("examples/service.policy-batch.json").read_text())
+graph = next(item["graph"] for item in manifest["policies"] if item["id"] == "baseline")
+environment = next(item["environment"] for item in manifest["holdout"] if item["id"] == "weekend")
+Path("weekend.graph.json").write_text(json.dumps(graph))
+Path("weekend.environment.json").write_text(json.dumps(environment))
+PY
+ldp replay-policy weekend.graph.json weekend.environment.json weekend.trace.jsonl
+```
+
 ### Train graph literals on seeded rollouts
 
 `policy-train` uses the current graph to sample a fresh training batch at
