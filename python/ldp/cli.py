@@ -62,6 +62,7 @@ from .tooling import (
     ToolTranscript,
     ToolWorkflow,
     ToolWorkflowProgress,
+    ToolWorkflowSelectionCheckpoint,
     ToolWorkflowSuite,
     ToolWorkflowSuiteProgress,
     ToolWorkflowTrace,
@@ -71,10 +72,12 @@ from .tooling import (
     capture_tool_workflow,
     capture_tool_workflow_evaluation,
     compare_tool_workflows,
+    complete_tool_workflow_selection,
     complete_tool_workflow_suite,
     evaluate_tool_workflow,
     iter_tool_fixture,
     iter_tool_workflow,
+    iter_tool_workflow_selection,
     iter_tool_workflow_suite,
     run_tool_episode,
     run_tool_workflow,
@@ -675,15 +678,35 @@ def _workflow_selection_parsers(
         "replay-tool-workflow-selection",
         help="verify workflow selection and optionally export the frozen winner",
     )
-    for parser in (select, replay):
-        for name in ("episode", "baseline", "training", "holdout", "report"):
+    stage = add_parser(
+        "tool-workflow-select-stage",
+        help="checkpoint completed workflow selection trials",
+    )
+    replay_stage = add_parser(
+        "replay-tool-workflow-selection-stage",
+        help="verify a workflow selection checkpoint",
+    )
+    for parser in (select, replay, stage, replay_stage):
+        for name in ("episode", "baseline", "training", "holdout"):
             parser.add_argument(name, type=Path)
         parser.add_argument("--candidate", action="append", type=Path, required=True)
         parser.add_argument(
             "--model-turn-budget", type=int, default=MAX_SELECTION_TURNS
         )
         parser.add_argument("--tool-call-budget", type=int, default=MAX_SELECTION_CALLS)
+    for parser in (select, replay):
+        parser.add_argument("report", type=Path)
         parser.set_defaults(handler=_tool_workflow_selection)
+    for parser in (stage, replay_stage):
+        parser.add_argument("checkpoint", type=Path)
+        parser.set_defaults(handler=_tool_workflow_selection_stage)
+    stage.add_argument(
+        "--resume", action="store_true", help="extend the verified trial prefix"
+    )
+    stage.add_argument("--max-new-trials", type=int, default=1)
+    replay_stage.add_argument(
+        "--report-out", type=Path, help="export the completed selection report"
+    )
     replay.add_argument(
         "--selected-out", type=Path, help="write the verified selected workflow"
     )
@@ -1909,7 +1932,16 @@ def _tool_workflow_comparison(command: argparse.Namespace) -> dict[str, object]:
     return {"verified": len(report.baseline.results), **report.summary()}
 
 
-def _tool_workflow_selection(command: argparse.Namespace) -> dict[str, object]:
+def _read_workflow_selection(
+    command: argparse.Namespace,
+) -> tuple[
+    ToolEpisode,
+    ToolWorkflow,
+    tuple[ToolWorkflow, ...],
+    ToolWorkflowSuite,
+    ToolWorkflowSuite,
+    WorkflowSelectionLimits,
+]:
     integer(len(command.candidate), "workflow candidate count", 1, MAX_CANDIDATES)
     limits = WorkflowSelectionLimits(
         command.model_turn_budget, command.tool_call_budget
@@ -1921,13 +1953,24 @@ def _tool_workflow_selection(command: argparse.Namespace) -> dict[str, object]:
     )
     training = ToolWorkflowSuite.from_dict(_read_tool_json(command.training))
     holdout = ToolWorkflowSuite.from_dict(_read_tool_json(command.holdout))
-    sources = (
+    return episode, baseline, candidates, training, holdout, limits
+
+
+def _workflow_selection_sources(command: argparse.Namespace) -> tuple[Path, ...]:
+    return (
         command.episode,
         command.baseline,
         command.training,
         command.holdout,
         *command.candidate,
     )
+
+
+def _tool_workflow_selection(command: argparse.Namespace) -> dict[str, object]:
+    episode, baseline, candidates, training, holdout, limits = _read_workflow_selection(
+        command
+    )
+    sources = _workflow_selection_sources(command)
     if command.command == "tool-workflow-select":
         _protect_inputs(command.report, *sources)
         report = select_tool_workflow(
@@ -1952,6 +1995,48 @@ def _tool_workflow_selection(command: argparse.Namespace) -> dict[str, object]:
             command.selected_out, winner.to_dict(), "selected workflow"
         )
     return {"verified": len(report.training), **report.summary()}
+
+
+def _tool_workflow_selection_stage(command: argparse.Namespace) -> dict[str, object]:
+    episode, baseline, candidates, training, holdout, limits = _read_workflow_selection(
+        command
+    )
+    arguments = (episode, baseline, candidates, training, holdout)
+    sources = _workflow_selection_sources(command)
+    if command.command == "tool-workflow-select-stage":
+        _protect_inputs(command.checkpoint, *sources)
+        previous = (
+            ToolWorkflowSelectionCheckpoint.from_dict(
+                _read_tool_json(command.checkpoint)
+            )
+            if command.resume
+            else None
+        )
+        for progress in iter_tool_workflow_selection(
+            *arguments,
+            limits=limits,
+            resume=previous,
+            max_new_trials=command.max_new_trials,
+        ):
+            _write_tool_document(
+                command.checkpoint, progress.to_dict(), "workflow selection checkpoint"
+            )
+        return progress.summary()
+
+    progress = ToolWorkflowSelectionCheckpoint.from_dict(
+        _read_tool_json(command.checkpoint)
+    )
+    if command.report_out is None:
+        next(
+            iter_tool_workflow_selection(
+                *arguments, limits=limits, resume=progress, max_new_trials=0
+            )
+        )
+    else:
+        _protect_inputs(command.report_out, *sources, command.checkpoint)
+        report = complete_tool_workflow_selection(*arguments, progress, limits=limits)
+        _write_tool_document(command.report_out, report.to_dict(), "workflow selection")
+    return progress.summary()
 
 
 def _bind_graph_tool(command: argparse.Namespace) -> dict[str, object]:

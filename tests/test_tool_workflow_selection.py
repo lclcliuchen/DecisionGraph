@@ -192,11 +192,7 @@ def test_workflow_selection_rejects_duplicate_programs_and_forged_winner(inputs)
         verify_tool_workflow_selection(*inputs, report)
 
 
-def test_cli_verifies_selection_before_exporting_the_selected_workflow(
-    tmp_path, capsys
-):
-    report = tmp_path / "delivery-selection.json"
-    selected = tmp_path / "selected.workflow.json"
+def _selection_arguments(output):
     sources = [
         str(_EXAMPLES / name)
         for name in (
@@ -206,17 +202,25 @@ def test_cli_verifies_selection_before_exporting_the_selected_workflow(
             "delivery.selection-holdout.tool-workflow-suite.json",
         )
     ]
-    candidate = _EXAMPLES / "delivery.batch.tool-workflow.json"
-    args = [
+    return [
         *sources,
-        str(report),
+        str(output),
         "--candidate",
-        str(candidate),
+        str(_EXAMPLES / "delivery.batch.tool-workflow.json"),
         "--model-turn-budget",
         "40",
         "--tool-call-budget",
         "32",
     ]
+
+
+def test_cli_verifies_selection_before_exporting_the_selected_workflow(
+    tmp_path, capsys
+):
+    report = tmp_path / "delivery-selection.json"
+    selected = tmp_path / "selected.workflow.json"
+    candidate = _EXAMPLES / "delivery.batch.tool-workflow.json"
+    args = _selection_arguments(report)
     assert main(["tool-workflow-select", *args]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["selected_index"] == 1
@@ -329,3 +333,46 @@ def test_selection_checkpoint_rejects_modified_trial_evidence(
     checkpoint = ToolWorkflowSelectionCheckpoint.from_dict(saved)
     with pytest.raises(ReplayMismatchError, match=description):
         next(iter_tool_workflow_selection(*inputs, resume=checkpoint, max_new_trials=0))
+
+
+def test_cli_recovers_a_workflow_selection_after_trial_interruption(
+    tmp_path, capsys, monkeypatch
+):
+    checkpoint = tmp_path / "selection.checkpoint.json"
+    recovered = tmp_path / "recovered.json"
+    direct = tmp_path / "direct.json"
+    args = _selection_arguments(checkpoint)
+    stage = ["tool-workflow-select-stage", *args]
+    replay = ["replay-tool-workflow-selection-stage", *args]
+    trial = staged_selection._training_trial
+    called = 0
+
+    def interrupt(episode, workflow, suite):
+        nonlocal called
+        called += 1
+        if called == 2:
+            raise RuntimeError("interrupted the second training trial")
+        return trial(episode, workflow, suite)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(staged_selection, "_training_trial", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted the second training trial"):
+            main([*stage, "--max-new-trials", "4"])
+
+    assert main(replay) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["completed_training_trials"] == 1
+    assert summary["selected_index"] is None
+    assert main([*replay, "--report-out", str(recovered)]) == 1
+    assert "checkpoint is incomplete" in capsys.readouterr().err
+    assert not recovered.exists()
+
+    assert main([*stage, "--resume"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["selected_index"] == 1
+    assert summary["completed_holdout_trials"] == 0
+    assert main([*stage, "--resume", "--max-new-trials", "2"]) == 0
+    assert json.loads(capsys.readouterr().out)["complete"] is True
+    assert main([*replay, "--report-out", str(recovered)]) == 0
+    assert main(["tool-workflow-select", *_selection_arguments(direct)]) == 0
+    assert recovered.read_bytes() == direct.read_bytes()
