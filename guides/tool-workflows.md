@@ -301,6 +301,34 @@ Selection fixes the winner before holdout runs. The holdout report pairs the
 baseline and winner observations, including regressions. Replay recomputes the
 training choice and holdout measurements before exporting the selected program.
 
+#### Resume workflow selection between trials
+
+`tool-workflow-select-stage` saves a checkpoint after each completed trial.
+The checkpoint records the training winner before any heldout trial begins.
+A continuation reruns the recorded trials to verify their results and runs up
+to `--max-new-trials` additional trials. Work interrupted within a trial
+resumes from its beginning. A complete checkpoint exports the ordinary
+workflow selection report. The example compares its export with the report
+from the preceding selection run.
+
+```sh
+episode=examples/delivery.workflow-episode.json
+baseline=examples/delivery.sequential.tool-workflow.json
+batch=examples/delivery.batch.tool-workflow.json
+training=examples/delivery.selection-training.tool-workflow-suite.json
+holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
+ldp tool-workflow-select-stage "$episode" "$baseline" "$training" "$holdout" \
+  delivery.selection.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
+  --tool-call-budget 32 --max-new-trials 2
+ldp tool-workflow-select-stage "$episode" "$baseline" "$training" "$holdout" \
+  delivery.selection.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
+  --tool-call-budget 32 --resume --max-new-trials 2
+ldp replay-tool-workflow-selection-stage "$episode" "$baseline" "$training" "$holdout" \
+  delivery.selection.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
+  --tool-call-budget 32 --report-out delivery.restored.selection.json
+cmp delivery.selection.json delivery.restored.selection.json
+```
+
 ### Bind a decision graph as a tool
 
 A `graph` tool declares an `ldp.graph.v2` document, a selected `output`, and a
