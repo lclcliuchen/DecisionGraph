@@ -18,6 +18,7 @@ from .policy_batch import (
     PolicyBatchReport,
     verify_policy_batch,
 )
+from .policy_corpus_compare import compare_policy_cohorts
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode
 from .records import write_document, write_traces
 from .values import FormatError, identifier, integer, number
@@ -305,7 +306,10 @@ def _commands() -> argparse.ArgumentParser:
     export = commands.add_parser(
         "export", help="write replayable episodes from a selection"
     )
-    for command in (inspect, select, export):
+    compare = commands.add_parser(
+        "compare", help="compare two named policy cohorts on matched seeds"
+    )
+    for command in (inspect, select, export, compare):
         command.add_argument("manifest", type=Path)
         command.add_argument("report", type=Path)
     for command in (inspect, select):
@@ -323,6 +327,10 @@ def _commands() -> argparse.ArgumentParser:
     select.add_argument("output", type=Path)
     export.add_argument("selection", type=Path)
     export.add_argument("output", type=Path)
+    compare.add_argument("--split", choices=_SPLITS, required=True)
+    compare.add_argument("--baseline", required=True)
+    compare.add_argument("--candidate", required=True)
+    compare.add_argument("--environment")
     return parser
 
 
@@ -333,6 +341,14 @@ def _run(command: argparse.Namespace) -> dict[str, object]:
         _read_bounded_json(command.manifest, label="policy batch manifest"),
         _read_bounded_json(command.report, label="policy batch report"),
     )
+    if command.command == "compare":
+        return compare_policy_cohorts(
+            corpus,
+            split=command.split,
+            baseline=command.baseline,
+            candidate=command.candidate,
+            environment=command.environment,
+        )
     if command.command == "export":
         _protect_inputs(
             command.output, command.manifest, command.report, command.selection

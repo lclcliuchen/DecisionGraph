@@ -164,6 +164,33 @@ PY
 ldp replay-policy weekend.graph.json weekend.environment.json weekend.trace.jsonl
 ```
 
+### Compare named policies on matched rollouts
+
+```sh
+python -m ldp.policy_corpus compare examples/service.policy-batch.json service.batch.json \
+  --split holdout --baseline baseline --candidate load-aware --environment weekend
+```
+
+The comparison pairs policies by environment, replicate, and starting seed
+within the requested split. Each environment reports its observed pairs,
+unmatched episodes, return changes, and the standard error of the mean
+paired change when at least two changes are available. The service holdout
+has three improvements and one tie, for a mean change of 0.9.
+
+Open a pair to see the trace IDs and the first different state, action, or
+sampled outcome. The corresponding step records show both sampled decisions,
+including probabilities and rewards. Matching trajectories have a null
+`first_divergence` value. Starting seeds match even when later actions use
+different outcome draws.
+
+An incomplete batch reports the pairs already observed. Until the winner is
+frozen, a nonbaseline holdout policy's scheduling status is null. Once the
+winner is known, only the baseline and winner are scheduled for holdout, so
+other requested policies have zero expected holdout pairs. A return change
+that exceeds the binary64 range is counted and represented by null. The
+comparison retains its improved or regressed classification and leaves the
+aggregate change and standard error undefined for that environment.
+
 ### Train graph literals on seeded rollouts
 
 `policy-train` uses the current graph to sample a fresh training batch at
