@@ -6,7 +6,8 @@ import argparse
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, fields as dataclass_fields
+from dataclasses import asdict, dataclass
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 from statistics import mean
 
@@ -31,6 +32,28 @@ _TERMINATIONS = ("terminal", "horizon")
 
 def _termination(episode: PolicyEpisode) -> str:
     return "terminal" if episode.terminated else "horizon"
+
+
+def _ordered_bounds(label: str, lower: float | None, upper: float | None) -> None:
+    if lower is not None and upper is not None and lower > upper:
+        raise FormatError(f"corpus minimum {label} exceeds maximum {label}")
+
+
+def _probability_ceiling(value: object) -> float | None:
+    if value is None:
+        return None
+    probability = number(value, "corpus max_action_probability")
+    if not 0 <= probability <= 1:
+        raise FormatError("corpus action probability must be in [0, 1]")
+    return probability
+
+
+def _inside(value: float, lower: float | None, upper: float | None) -> bool:
+    return (lower is None or value >= lower) and (upper is None or value <= upper)
+
+
+def _labels_match(*labels: tuple[str | None, str]) -> bool:
+    return all(wanted is None or wanted == recorded for wanted, recorded in labels)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,20 +83,16 @@ class PolicyCorpusFilter:
         for name in ("min_seed", "max_seed"):
             if (value := getattr(self, name)) is not None:
                 integer(value, f"corpus {name}", 0, MAX_POLICY_SEED)
-        for name in ("min_return", "max_return", "max_action_probability"):
+        for name in ("min_return", "max_return"):
             if (value := getattr(self, name)) is not None:
                 object.__setattr__(self, name, number(value, f"corpus {name}"))
-        if self.min_seed is not None and self.max_seed is not None:
-            if self.min_seed > self.max_seed:
-                raise FormatError("corpus minimum seed exceeds maximum seed")
-        if self.min_return is not None and self.max_return is not None:
-            if self.min_return > self.max_return:
-                raise FormatError("corpus minimum return exceeds maximum return")
-        if (
-            self.max_action_probability is not None
-            and not 0 <= self.max_action_probability <= 1
-        ):
-            raise FormatError("corpus action probability must be in [0, 1]")
+        _ordered_bounds("seed", self.min_seed, self.max_seed)
+        _ordered_bounds("return", self.min_return, self.max_return)
+        object.__setattr__(
+            self,
+            "max_action_probability",
+            _probability_ceiling(self.max_action_probability),
+        )
 
     @classmethod
     def from_dict(cls, raw: object) -> PolicyCorpusFilter:
@@ -82,32 +101,20 @@ class PolicyCorpusFilter:
 
     def matches(self, item: PolicyBatchObservation) -> bool:
         job, trace = item.job, item.trace
-        if (
-            (self.split is not None and job.split != self.split)
-            or (self.policy is not None and job.policy != self.policy)
-            or (self.environment is not None and job.environment != self.environment)
-            or (self.min_seed is not None and trace.seed < self.min_seed)
-            or (self.max_seed is not None and trace.seed > self.max_seed)
-            or (
-                self.termination is not None and _termination(trace) != self.termination
+        if not (
+            _labels_match(
+                (self.split, job.split),
+                (self.policy, job.policy),
+                (self.environment, job.environment),
+                (self.termination, _termination(trace)),
             )
-            or (
-                self.min_return is not None
-                and trace.discounted_return < self.min_return
-            )
-            or (
-                self.max_return is not None
-                and trace.discounted_return > self.max_return
-            )
+            and _inside(trace.seed, self.min_seed, self.max_seed)
+            and _inside(trace.discounted_return, self.min_return, self.max_return)
         ):
             return False
         return any(
-            (self.state is None or step.state == self.state)
-            and (self.action is None or step.action == self.action)
-            and (
-                self.max_action_probability is None
-                or step.probability <= self.max_action_probability
-            )
+            _labels_match((self.state, step.state), (self.action, step.action))
+            and _inside(step.probability, None, self.max_action_probability)
             for step in trace.steps
         )
 
@@ -282,12 +289,10 @@ class PolicyCorpus:
         if not episodes:
             raise FormatError("policy corpus selection contains no episodes")
         if (
-            len(
-                {
-                    (item.graph_fingerprint, item.environment_fingerprint)
-                    for item in episodes
-                }
-            )
+            len({
+                (item.graph_fingerprint, item.environment_fingerprint)
+                for item in episodes
+            })
             != 1
         ):
             raise FormatError("policy trace export requires one graph and environment")
@@ -359,12 +364,10 @@ def _run(command: argparse.Namespace) -> dict[str, object]:
             "selection_sha256": document_hash(receipt),
         }
 
-    selection = PolicyCorpusFilter(
-        **{
-            item.name: getattr(command, item.name)
-            for item in dataclass_fields(PolicyCorpusFilter)
-        }
-    )
+    selection = PolicyCorpusFilter(**{
+        item.name: getattr(command, item.name)
+        for item in dataclass_fields(PolicyCorpusFilter)
+    })
     if command.command == "inspect":
         return corpus.audit(selection)
     _protect_inputs(command.output, command.manifest, command.report)

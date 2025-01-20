@@ -54,11 +54,13 @@ def test_horizon_and_valid_unobserved_cohort_in_prefix(campaign, tmp_path):
     prefix = run_policy_batch(parsed, tmp_path / "partial.sqlite", max_new_jobs=5)
     corpus = PolicyCorpus.from_documents(manifest, prefix.to_dict())
     audit = corpus.audit(PolicyCorpusFilter(termination="horizon"))
-    assert audit["complete"] is False and audit["winner"] is None
+    assert audit["complete"] is False
+    assert audit["winner"] is None
     assert audit["committed_episodes"] == audit["selected_episodes"] == 5
     assert sum(row["termination_counts"]["horizon"] for row in audit["groups"]) == 5
     empty = corpus.audit(PolicyCorpusFilter(split="holdout", environment="weekend"))
-    assert empty["selected_episodes"] == 0 and empty["groups"] == []
+    assert empty["selected_episodes"] == 0
+    assert empty["groups"] == []
 
 
 def test_seed_and_decision_predicates_share_one_step(campaign):
@@ -121,7 +123,7 @@ def test_receipt_binds_filter_source_and_selected_identities(campaign, tmp_path)
 
 @pytest.mark.parametrize(
     "kwargs",
-    (
+    [
         {"min_seed": True},
         {"max_seed": MAX_POLICY_SEED + 1},
         {"min_seed": 7, "max_seed": 6},
@@ -129,7 +131,7 @@ def test_receipt_binds_filter_source_and_selected_identities(campaign, tmp_path)
         {"max_return": float("nan")},
         {"max_action_probability": 1.01},
         {"termination": "failure"},
-    ),
+    ],
 )
 def test_invalid_filter_is_rejected(kwargs):
     with pytest.raises(FormatError):
@@ -158,9 +160,15 @@ def test_cli_exports_existing_trace_format_and_preserves_inputs(
     assert main(("inspect", *args, "--split", "holdout", "--max-return", "0")) == 0
     assert decode(capsys.readouterr().out.encode())["selected_episodes"] == 1
     assert (
-        main(
-            ("select", *args, str(selection), "--split", "holdout", "--max-return", "0")
-        )
+        main((
+            "select",
+            *args,
+            str(selection),
+            "--split",
+            "holdout",
+            "--max-return",
+            "0",
+        ))
         == 0
     )
     assert main(("export", *args, str(selection), str(trace_file))) == 0

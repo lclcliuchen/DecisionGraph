@@ -17,6 +17,34 @@ if TYPE_CHECKING:
     from .policy_corpus import PolicyCorpus
 
 
+def _scheduled_policy(corpus: PolicyCorpus, split: str, policy: str) -> bool | None:
+    if split == "training" or policy == corpus.report.manifest.baseline:
+        return True
+    winner = corpus.report.winner
+    return None if winner is None else winner == policy
+
+
+def _replicate_groups(
+    corpus: PolicyCorpus, split: str, policies: set[str], environments: tuple[str, ...]
+) -> dict[str, dict[int, dict[str, PolicyBatchObservation]]]:
+    groups: dict[str, dict[int, dict[str, PolicyBatchObservation]]] = {
+        name: {} for name in environments
+    }
+    for item in corpus.report.observations:
+        job = item.job
+        if (
+            job.split != split
+            or job.policy not in policies
+            or job.environment not in groups
+        ):
+            continue
+        entries = groups[job.environment].setdefault(job.replicate, {})
+        if job.policy in entries:
+            raise ReplayMismatch("duplicate policy in corpus comparison replicate")
+        entries[job.policy] = item
+    return groups
+
+
 def _first_divergence(
     baseline: PolicyEpisode, candidate: PolicyEpisode
 ) -> dict[str, object] | None:
@@ -87,18 +115,16 @@ def _comparison_group(
         finite = isfinite(difference)
         if finite:
             changes.append(difference)
-        pairs.append(
-            {
-                "replicate": replicate,
-                "seed": earlier.seed,
-                "baseline_id": earlier.id,
-                "candidate_id": later.id,
-                "baseline_return": old,
-                "candidate_return": new,
-                "return_change": difference if finite else None,
-                "first_divergence": _first_divergence(earlier, later),
-            }
-        )
+        pairs.append({
+            "replicate": replicate,
+            "seed": earlier.seed,
+            "baseline_id": earlier.id,
+            "candidate_id": later.id,
+            "baseline_return": old,
+            "candidate_return": new,
+            "return_change": difference if finite else None,
+            "first_divergence": _first_divergence(earlier, later),
+        })
     unrepresentable = len(pairs) - len(changes)
     measured = tuple(changes) if not unrepresentable else ()
     return {
@@ -126,7 +152,7 @@ def compare_policy_cohorts(
 ) -> dict[str, object]:
     """Compare two named policies on their observed pairs in one batch split."""
     manifest = corpus.report.manifest
-    if split not in ("training", "holdout"):
+    if not isinstance(split, str) or split not in {"training", "holdout"}:
         raise FormatError("corpus comparison split must be training or holdout")
     for name in (baseline, candidate):
         identifier(name, "corpus comparison policy")
@@ -145,29 +171,10 @@ def compare_policy_cohorts(
     selected = (
         (environment,) if environment is not None else tuple(sorted(environments))
     )
-    groups: dict[str, dict[int, dict[str, PolicyBatchObservation]]] = {
-        name: {} for name in selected
+    groups = _replicate_groups(corpus, split, {baseline, candidate}, selected)
+    scheduled = {
+        name: _scheduled_policy(corpus, split, name) for name in (baseline, candidate)
     }
-    for item in corpus.report.observations:
-        job = item.job
-        if (
-            job.split == split
-            and job.policy in (baseline, candidate)
-            and job.environment in groups
-        ):
-            entries = groups[job.environment].setdefault(job.replicate, {})
-            if job.policy in entries:
-                raise ReplayMismatch("duplicate policy in corpus comparison replicate")
-            entries[job.policy] = item
-
-    scheduled = {}
-    for name in (baseline, candidate):
-        if split == "training" or name == manifest.baseline:
-            scheduled[name] = True
-        elif corpus.report.winner is None:
-            scheduled[name] = None
-        else:
-            scheduled[name] = corpus.report.winner == name
     if False in scheduled.values():
         expected_pairs = 0
     elif None in scheduled.values():

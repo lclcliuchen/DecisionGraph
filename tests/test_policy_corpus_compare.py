@@ -1,5 +1,5 @@
-from copy import deepcopy
 import math
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -41,9 +41,12 @@ def test_matched_holdout_returns_and_first_divergence(tmp_path):
     assert result["scheduled"] == {"baseline": True, "load-aware": True}
     assert comparison["expected_pairs"] == comparison["paired_episodes"] == 4
     assert comparison["baseline_only"] == comparison["candidate_only"] == []
-    assert [pair["return_change"] for pair in comparison["pairs"]] == pytest.approx(
-        [0.8, 2, 0, 0.8]
-    )
+    assert [pair["return_change"] for pair in comparison["pairs"]] == pytest.approx([
+        0.8,
+        2,
+        0,
+        0.8,
+    ])
     assert comparison["mean_return_change"] == pytest.approx(0.9)
     assert comparison["standard_error"] == pytest.approx(math.sqrt(2.04 / 12))
     assert (comparison["improved"], comparison["regressed"], comparison["tied"]) == (
