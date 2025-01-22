@@ -20,6 +20,7 @@ from .policy_batch import (
     verify_policy_batch,
 )
 from .policy_corpus_compare import compare_policy_cohorts
+from .policy_corpus_runs import compare_policy_runs
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode
 from .records import write_document, write_traces
 from .values import FormatError, identifier, integer, number
@@ -314,6 +315,9 @@ def _commands() -> argparse.ArgumentParser:
     compare = commands.add_parser(
         "compare", help="compare two named policy cohorts on matched seeds"
     )
+    compare_runs = commands.add_parser(
+        "compare-runs", help="pair policy cohorts across independently verified batches"
+    )
     for command in (inspect, select, export, compare):
         command.add_argument("manifest", type=Path)
         command.add_argument("report", type=Path)
@@ -332,20 +336,43 @@ def _commands() -> argparse.ArgumentParser:
     select.add_argument("output", type=Path)
     export.add_argument("selection", type=Path)
     export.add_argument("output", type=Path)
-    compare.add_argument("--split", choices=_SPLITS, required=True)
-    compare.add_argument("--baseline", required=True)
-    compare.add_argument("--candidate", required=True)
-    compare.add_argument("--environment")
+    for name in (
+        "baseline_manifest",
+        "baseline_report",
+        "candidate_manifest",
+        "candidate_report",
+    ):
+        compare_runs.add_argument(name, type=Path)
+    for command in (compare, compare_runs):
+        command.add_argument("--split", choices=_SPLITS, required=True)
+        command.add_argument("--baseline", required=True)
+        command.add_argument("--candidate", required=True)
+        command.add_argument("--environment")
     return parser
+
+
+def _load_corpus(manifest: Path, report: Path) -> PolicyCorpus:
+    from .cli import _read_bounded_json
+
+    return PolicyCorpus.from_documents(
+        _read_bounded_json(manifest, label="policy batch manifest"),
+        _read_bounded_json(report, label="policy batch report"),
+    )
 
 
 def _run(command: argparse.Namespace) -> dict[str, object]:
     from .cli import _protect_inputs, _read_bounded_json
 
-    corpus = PolicyCorpus.from_documents(
-        _read_bounded_json(command.manifest, label="policy batch manifest"),
-        _read_bounded_json(command.report, label="policy batch report"),
-    )
+    if command.command == "compare-runs":
+        return compare_policy_runs(
+            _load_corpus(command.baseline_manifest, command.baseline_report),
+            _load_corpus(command.candidate_manifest, command.candidate_report),
+            split=command.split,
+            baseline=command.baseline,
+            candidate=command.candidate,
+            environment=command.environment,
+        )
+    corpus = _load_corpus(command.manifest, command.report)
     if command.command == "compare":
         return compare_policy_cohorts(
             corpus,

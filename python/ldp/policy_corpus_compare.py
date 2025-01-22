@@ -89,7 +89,7 @@ def _comparison_group(
     baseline_only = []
     candidate_only = []
     improved = regressed = tied = 0
-    for replicate, entries in sorted(slots.items()):
+    for _, entries in sorted(slots.items()):
         left = entries.get(baseline)
         right = entries.get(candidate)
         if left is None:
@@ -115,8 +115,8 @@ def _comparison_group(
         finite = isfinite(difference)
         if finite:
             changes.append(difference)
-        pairs.append({
-            "replicate": replicate,
+        pair = {
+            "replicate": left.job.replicate,
             "seed": earlier.seed,
             "baseline_id": earlier.id,
             "candidate_id": later.id,
@@ -124,7 +124,10 @@ def _comparison_group(
             "candidate_return": new,
             "return_change": difference if finite else None,
             "first_divergence": _first_divergence(earlier, later),
-        })
+        }
+        if right.job.replicate != left.job.replicate:
+            pair["candidate_replicate"] = right.job.replicate
+        pairs.append(pair)
     unrepresentable = len(pairs) - len(changes)
     measured = tuple(changes) if not unrepresentable else ()
     return {

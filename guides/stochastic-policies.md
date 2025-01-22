@@ -191,6 +191,39 @@ that exceeds the binary64 range is counted and represented by null. The
 comparison retains its improved or regressed classification and leaves the
 aggregate change and standard error undefined for that environment.
 
+### Compare policies across separate batches
+
+`compare-runs` independently replays both batches. It pairs episodes with
+the same split, environment name, environment fingerprint, and starting
+seed. A policy name can occur in both runs with a different graph. The
+comparison records each graph fingerprint and both source report hashes.
+
+```sh
+python - <<'PY'
+import json
+from pathlib import Path
+
+manifest = json.loads(Path("examples/service.policy-batch.json").read_text())
+manifest["policies"][0]["graph"] = manifest["policies"][1]["graph"]
+manifest["repetitions"] = 3
+Path("service.updated.manifest.json").write_text(json.dumps(manifest))
+PY
+ldp policy-batch service.updated.manifest.json service.updated.sqlite3 service.updated.batch.json
+python -m ldp.policy_corpus compare-runs \
+  examples/service.policy-batch.json service.batch.json \
+  service.updated.manifest.json service.updated.batch.json \
+  --split holdout --baseline baseline --candidate baseline --environment weekend
+```
+
+This example pairs three weekend seeds and lists the fourth seed only on the
+baseline side. The report distinguishes expected pairs from observed pairs
+and gives each cohort's planned and observed episode counts. Expected pairs
+use the overlap of the manifest-generated seeds. When a holdout schedule is
+still undecided, its expected count and any unresolved overlap are null.
+If an environment changes under the same name, the report still gives the
+observed seed overlap and listing of unmatched episodes. The changed
+environment produces zero pairs.
+
 ### Train graph literals on seeded rollouts
 
 `policy-train` uses the current graph to sample a fresh training batch at
