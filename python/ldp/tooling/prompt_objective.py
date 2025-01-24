@@ -7,17 +7,13 @@ from fractions import Fraction
 from operator import itemgetter
 
 from ldp.decision import DecisionGraph
-from ldp.experiment import ReplayMismatch, run_case
+from ldp.experiment import ReplayMismatch
 from ldp.formats import encode, fields
-from ldp.records import Case, Trace
-from ldp.values import FormatError, Kind, Value, number
+from ldp.records import Trace
+from ldp.values import FormatError
 
-from .episode import StopReason
 from .evaluation import (
-    _MAX_REPORT_BYTES,
-    EvaluatedCase,
     ToolEvaluation,
-    ToolMetrics,
     ToolPromptSearch,
     _check_report_size,
     _run_prompt_search,
@@ -28,41 +24,9 @@ from .evaluation_data import (
     ToolReplyCache,
     ToolSuite,
 )
+from .tool_objective import _ObjectiveScorer, _trial_utility
 
 _SCHEMA = "ldp.tool-prompt-optimization.v2"
-_INPUTS = {
-    "matched": Kind.BOOLEAN,
-    "completed": Kind.BOOLEAN,
-    "model_turns": Kind.NUMBER,
-    "model_errors": Kind.NUMBER,
-    "tool_calls": Kind.NUMBER,
-    "tool_errors": Kind.NUMBER,
-}
-
-
-def _validate_objective(graph: DecisionGraph) -> None:
-    for name, kind in graph.input_kinds.items():
-        if _INPUTS.get(name) != kind:
-            raise FormatError(f"unknown or mistyped prompt objective input {name!r}")
-    outputs = {"utility": Kind.NUMBER}
-    if "eligible" in graph.output_kinds:
-        outputs["eligible"] = Kind.BOOLEAN
-    if graph.output_kinds != outputs:
-        raise FormatError(
-            "prompt objective must output numeric utility and optional boolean eligible"
-        )
-
-
-def _case_inputs(record: EvaluatedCase) -> dict[str, Value]:
-    totals = ToolMetrics.measure((record,))
-    return {
-        "matched": record.matched,
-        "completed": record.transcript.stop_reason is StopReason.COMPLETED,
-        "model_turns": float(totals.model_turns),
-        "model_errors": float(totals.model_errors),
-        "tool_calls": float(totals.tool_calls),
-        "tool_errors": float(totals.tool_errors),
-    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,35 +47,10 @@ class PromptUtility:
         return {**self.summary(), "cases": [trace.to_dict() for trace in self.traces]}
 
 
-class _ObjectiveScorer:
-    def __init__(self, graph: DecisionGraph):
-        _validate_objective(graph)
-        self.graph = graph
-        self.evidence_bytes = 0
-
-    def case(self, record: EvaluatedCase) -> Trace:
-        observed = _case_inputs(record)
-        case = Case.from_dict({
-            "id": record.transcript.id,
-            "inputs": {name: observed[name] for name in self.graph.input_kinds},
-        })
-        trace = run_case(self.graph, case)
-        self.evidence_bytes += len(encode(trace.to_dict()))
-        if self.evidence_bytes > _MAX_REPORT_BYTES:
-            raise FormatError(
-                "prompt objective graph traces exceed the report size limit"
-            )
-        return trace
-
-    def measure(self, trial: ToolEvaluation) -> PromptUtility:
-        traces = tuple(self.case(record) for record in trial.records)
-        outputs = tuple(trace.evaluation.outputs for trace in traces)
-        utility = sum(
-            (Fraction(number(item["utility"], "case utility")) for item in outputs),
-            Fraction(),
-        ) / len(outputs)
-        eligible = all(item.get("eligible", True) is True for item in outputs)
-        return PromptUtility(trial.prompt.id, utility, eligible, traces)
+def _measure_prompt(scorer: _ObjectiveScorer, trial: ToolEvaluation) -> PromptUtility:
+    traces = tuple(scorer.case(record) for record in trial.records)
+    utility, eligible = _trial_utility(traces)
+    return PromptUtility(trial.prompt.id, utility, eligible, traces)
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,12 +89,12 @@ def optimize_tool_prompts(
     max_in_flight: int | None = None,
 ) -> ToolPromptOptimization:
     """Choose by eligible training utility and measure only frozen prompts on holdout."""
-    scorer = _ObjectiveScorer(graph)
+    scorer = _ObjectiveScorer(graph, "prompt")
     training_scores: tuple[PromptUtility, ...] = ()
 
     def choose(trials: tuple[ToolEvaluation, ...]) -> PromptVariant:
         nonlocal training_scores
-        training_scores = tuple(scorer.measure(trial) for trial in trials)
+        training_scores = tuple(_measure_prompt(scorer, trial) for trial in trials)
         eligible = (
             (score.utility, trial.prompt)
             for score, trial in zip(training_scores, trials, strict=True)
@@ -175,7 +114,7 @@ def optimize_tool_prompts(
         workers=workers,
         max_in_flight=max_in_flight,
     )
-    heldout_scores = tuple(scorer.measure(trial) for trial in search.heldout)
+    heldout_scores = tuple(_measure_prompt(scorer, trial) for trial in search.heldout)
     result = ToolPromptOptimization(
         graph.fingerprint, search, training_scores, heldout_scores
     )

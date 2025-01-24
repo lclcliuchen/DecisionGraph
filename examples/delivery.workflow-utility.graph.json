@@ -1,0 +1,20 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {"id": "outcome", "op": "input", "type": "boolean", "name": "outcome_matched"},
+    {"id": "calls_match", "op": "input", "type": "boolean", "name": "calls_matched"},
+    {"id": "turns", "op": "input", "type": "number", "name": "model_turns"},
+    {"id": "calls", "op": "input", "type": "number", "name": "tool_calls"},
+    {"id": "reward", "op": "literal", "value": 2},
+    {"id": "zero", "op": "literal", "value": 0},
+    {"id": "turn_charge", "op": "literal", "value": 0.125},
+    {"id": "call_charge", "op": "literal", "value": 0.0625},
+    {"id": "quality", "op": "select", "args": ["outcome", "reward", "zero"]},
+    {"id": "turn_cost", "op": "multiply", "args": ["turns", "turn_charge"]},
+    {"id": "call_cost", "op": "multiply", "args": ["calls", "call_charge"]},
+    {"id": "cost", "op": "add", "args": ["turn_cost", "call_cost"]},
+    {"id": "utility", "op": "subtract", "args": ["quality", "cost"]},
+    {"id": "eligible", "op": "select", "args": ["outcome", "calls_match", "outcome"]}
+  ],
+  "outputs": {"utility": "utility", "eligible": "eligible"}
+}

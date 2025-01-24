@@ -1,0 +1,236 @@
+import json
+from dataclasses import replace
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+from ldp.decision import DecisionGraph
+from ldp.experiment import ReplayMismatchError, verify_trace
+from ldp.formats import encode
+from ldp.tooling import (
+    ToolEpisode,
+    ToolWorkflow,
+    ToolWorkflowSuite,
+    WorkflowSelectionLimits,
+    optimize_tool_workflows,
+    verify_tool_workflow_optimization,
+)
+from ldp.tooling import workflow_comparison as comparison_runner
+from ldp.tooling import workflow_objective as objective_runner
+from ldp.values import FormatError
+
+_EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+def _read(name):
+    return json.loads((_EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+def _graph(*, turn_charge=0.125, eligible=True):
+    document = _read("delivery.workflow-utility.graph.json")
+    next(node for node in document["nodes"] if node["id"] == "turn_charge")["value"] = (
+        turn_charge
+    )
+    if not eligible:
+        del document["outputs"]["eligible"]
+    return DecisionGraph.from_dict(document)
+
+
+def _workflow(name, *, text=None, output=None):
+    document = _read(f"delivery.{name}.tool-workflow.json")
+    quote = next(step for step in document["steps"] if step["id"] == "quote")
+    quote["outputs"] = {"total": {"result": "total"} if output is None else output}
+    if text is not None:
+        quote["answer"] = [text]
+    return ToolWorkflow.from_dict(document)
+
+
+def _suite(split, totals):
+    document = _read(f"delivery.selection-{split}.tool-workflow-suite.json")
+    for case, total in zip(document["cases"], totals, strict=True):
+        case["expected_outputs"] = {"total": total}
+    return ToolWorkflowSuite.from_dict(document)
+
+
+@pytest.fixture
+def inputs():
+    return (
+        ToolEpisode.from_dict(_read("delivery.workflow-episode.json")),
+        _workflow("sequential"),
+        (_workflow("batch"),),
+        _suite("training", (79.0, 22.0)),
+        _suite("holdout", (15.0, 35.5)),
+    )
+
+
+def test_objective_verifies_typed_outcomes_cost_and_each_score_trace(inputs):
+    graph = _graph()
+    limits = WorkflowSelectionLimits(model_turns=40, tool_calls=32)
+    result = optimize_tool_workflows(graph, *inputs, limits=limits)
+    assert result.selection.selected_index == 1
+    assert [score.utility for score in result.training] == [
+        Fraction(9, 8),
+        Fraction(5, 4),
+    ]
+    assert result.holdout[1].utility == Fraction(5, 4)
+    assert result.summary()["model_turns"] == 36
+    assert result.summary()["tool_calls"] == 32
+    for trial, turns in zip(result.training, (5, 4), strict=True):
+        assert trial.eligible
+        for trace in trial.traces:
+            verify_trace(graph, trace)
+            assert trace.case.inputs == {
+                "outcome_matched": True,
+                "calls_matched": True,
+                "model_turns": turns,
+                "tool_calls": 4,
+            }
+            assert Fraction(trace.evaluation.outputs["utility"]) == (
+                2 - Fraction(turns, 8) - Fraction(4, 16)
+            )
+    raw = json.loads(encode(result.to_dict()))
+    replayed = verify_tool_workflow_optimization(graph, *inputs, raw, limits=limits)
+    assert replayed == result
+    raw["training_utility"][1]["cases"][0]["case"]["inputs"]["model_turns"] = 3
+    with pytest.raises(ReplayMismatchError, match="differs from deterministic replay"):
+        verify_tool_workflow_optimization(graph, *inputs, raw, limits=limits)
+
+
+def test_ineligible_higher_utility_cannot_select_a_shortcut(inputs):
+    episode, baseline, (batch,), training, holdout = inputs
+    document = _read("delivery.batch.tool-workflow.json")
+    document["steps"] = [{"id": "ready", "answer": ["Quote ready."]}]
+    document["start"] = "ready"
+    shortcut = ToolWorkflow.from_dict(document)
+    programs = (batch, shortcut)
+    rejected = optimize_tool_workflows(
+        _graph(turn_charge=1), episode, baseline, programs, training, holdout
+    )
+    assert [trial.utility for trial in rejected.training] == [
+        Fraction(-13, 4),
+        Fraction(-9, 4),
+        -1,
+    ]
+    assert [trial.eligible for trial in rejected.training] == [True, True, False]
+    assert rejected.selection.selected_index == 1
+    admitted = optimize_tool_workflows(
+        _graph(turn_charge=1, eligible=False),
+        episode,
+        baseline,
+        programs,
+        training,
+        holdout,
+    )
+    assert admitted.selection.selected_index == 2
+    assert admitted.selection.holdout.summary()["task_matches"]["regressed"] == 2
+
+
+def test_holdout_eligibility_and_regression_leave_the_training_choice_fixed(inputs):
+    episode, baseline, _, training, holdout = inputs
+    candidate = _workflow("batch", text="The total is in the output.")
+    training = replace(
+        training,
+        cases=tuple(replace(case, expected_final=None) for case in training.cases),
+    )
+    first, second = holdout.cases
+    holdout = replace(holdout, cases=(replace(first, expected_final=None), second))
+    report = optimize_tool_workflows(
+        _graph(), episode, baseline, (candidate,), training, holdout
+    )
+    assert report.selection.selected_index == 1
+    assert [trial.utility for trial in report.holdout] == [
+        Fraction(9, 8),
+        Fraction(1, 4),
+    ]
+    assert [trial.eligible for trial in report.holdout] == [True, False]
+    assert report.selection.holdout.summary()["task_matches"]["regressed"] == 1
+
+
+def test_selection_uses_exact_mean_before_float_serialization(inputs):
+    episode, _, candidates, training, holdout = inputs
+    baseline = _workflow("sequential", output=0)
+    first, second = training.cases
+    training = replace(
+        training, cases=(first, replace(second, expected_outputs={"total": -1}))
+    )
+    graph = DecisionGraph.from_dict({
+        "schema": "ldp.graph.v2",
+        "nodes": [
+            {
+                "id": "outcome",
+                "op": "input",
+                "type": "boolean",
+                "name": "outcome_matched",
+            },
+            {"id": "ok", "op": "literal", "value": 1.0000000000000002},
+            {"id": "failure", "op": "literal", "value": 1},
+            {"id": "score", "op": "select", "args": ["outcome", "ok", "failure"]},
+        ],
+        "outputs": {"utility": "score"},
+    })
+    result = optimize_tool_workflows(
+        graph, episode, baseline, candidates, training, holdout
+    )
+    assert [float(trial.utility) for trial in result.training] == [1.0, 1.0]
+    assert result.training[1].utility - result.training[0].utility == Fraction(1, 2**53)
+    assert result.selection.selected_index == 1
+
+
+def test_all_ineligible_stops_before_any_holdout_cases(inputs, monkeypatch):
+    def unexpected_holdout(*_args):
+        pytest.fail("eligibility rejected every program before holdout")
+
+    monkeypatch.setattr(objective_runner, "compare_tool_workflows", unexpected_holdout)
+    document = _read("delivery.workflow-utility.graph.json")
+    document["nodes"].append({"id": "reject", "op": "literal", "value": False})
+    document["outputs"]["eligible"] = "reject"
+    with pytest.raises(FormatError, match="excluded every training program"):
+        optimize_tool_workflows(DecisionGraph.from_dict(document), *inputs)
+
+
+def test_exact_tie_uses_only_one_holdout_evaluation(inputs, monkeypatch):
+    visited = []
+    run = comparison_runner.evaluate_tool_workflow
+
+    def observe(episode, workflow, suite):
+        visited.append(workflow.fingerprint)
+        return run(episode, workflow, suite)
+
+    monkeypatch.setattr(comparison_runner, "evaluate_tool_workflow", observe)
+    result = optimize_tool_workflows(_graph(turn_charge=0), *inputs)
+    assert result.selection.selected_index == 0
+    assert visited == [inputs[1].fingerprint]
+    assert len(result.holdout) == 1
+
+
+@pytest.mark.parametrize(
+    "problem", ["budget", "graph-input", "graph-replay", "nonfinite"]
+)
+def test_invalid_objective_inputs_reject_before_running_training(
+    inputs, monkeypatch, problem
+):
+    graph = _graph()
+    report = optimize_tool_workflows(graph, *inputs).to_dict()
+
+    def unexpected_training(*_args):
+        pytest.fail("training ran before the inputs were verified")
+
+    monkeypatch.setattr(objective_runner, "evaluate_tool_workflow", unexpected_training)
+    if problem == "budget":
+        with pytest.raises(FormatError, match="reserves 40 turns and 32 tool calls"):
+            optimize_tool_workflows(
+                graph, *inputs, limits=WorkflowSelectionLimits(39, 32)
+            )
+    elif problem == "graph-input":
+        document = _read("delivery.workflow-utility.graph.json")
+        document["nodes"][0]["name"] = "missing"
+        with pytest.raises(FormatError, match="workflow objective input"):
+            optimize_tool_workflows(DecisionGraph.from_dict(document), *inputs)
+    elif problem == "graph-replay":
+        with pytest.raises(ReplayMismatchError, match="graph identity differs"):
+            verify_tool_workflow_optimization(_graph(turn_charge=2), *inputs, report)
+    else:
+        report["holdout_utility"][0]["mean_utility"] = float("nan")
+        with pytest.raises(ReplayMismatchError, match="not finite JSON"):
+            verify_tool_workflow_optimization(graph, *inputs, report)

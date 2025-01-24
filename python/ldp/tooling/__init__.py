@@ -54,6 +54,12 @@ from .workflow_comparison import (
 )
 from .workflow_data import ToolWorkflow
 from .workflow_export import bind_tool_workflow_suite, capture_tool_workflow_evaluation
+from .workflow_objective import (
+    ToolWorkflowOptimization,
+    WorkflowUtility,
+    optimize_tool_workflows,
+    verify_tool_workflow_optimization,
+)
 from .workflow_progress import (
     ToolWorkflowProgress,
     iter_tool_workflow,
@@ -114,6 +120,7 @@ __all__ = [
     "ToolWorkflow",
     "ToolWorkflowComparison",
     "ToolWorkflowEvaluation",
+    "ToolWorkflowOptimization",
     "ToolWorkflowProgress",
     "ToolWorkflowSelection",
     "ToolWorkflowSelectionCheckpoint",
@@ -121,6 +128,7 @@ __all__ = [
     "ToolWorkflowSuiteProgress",
     "ToolWorkflowTrace",
     "WorkflowSelectionLimits",
+    "WorkflowUtility",
     "bind_tool_workflow",
     "bind_tool_workflow_suite",
     "capture_tool_workflow",
@@ -136,6 +144,7 @@ __all__ = [
     "iter_tool_workflow_selection",
     "iter_tool_workflow_suite",
     "memory_input_fingerprint",
+    "optimize_tool_workflows",
     "run_tool_episode",
     "run_tool_episode_async",
     "run_tool_workflow",
@@ -148,6 +157,7 @@ __all__ = [
     "verify_tool_workflow",
     "verify_tool_workflow_comparison",
     "verify_tool_workflow_evaluation",
+    "verify_tool_workflow_optimization",
     "verify_tool_workflow_progress",
     "verify_tool_workflow_selection",
     "verify_tool_workflow_suite_progress",

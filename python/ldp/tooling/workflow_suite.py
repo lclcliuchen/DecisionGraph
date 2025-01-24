@@ -209,6 +209,9 @@ class WorkflowCaseResult:
     def matched(self) -> bool:
         return self.outcome_matched and self.calls_matched
 
+    def _as_evaluated_case(self) -> EvaluatedCase:
+        return EvaluatedCase(self.case_fingerprint, self.trace.transcript, self.matched)
+
     def to_dict(self) -> dict[str, object]:
         return {
             "case_sha256": self.case_fingerprint,
@@ -228,12 +231,7 @@ class ToolWorkflowEvaluation:
 
     def metrics(self) -> ToolMetrics:
         return ToolMetrics.measure(
-            tuple(
-                EvaluatedCase(
-                    item.case_fingerprint, item.trace.transcript, item.matched
-                )
-                for item in self.results
-            )
+            tuple(item._as_evaluated_case() for item in self.results)
         )
 
     def summary(self) -> dict[str, object]:

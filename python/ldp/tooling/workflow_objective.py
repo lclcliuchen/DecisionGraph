@@ -1,0 +1,179 @@
+"""Select local workflows with a typed, replayable quality and cost objective."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from fractions import Fraction
+
+from ldp.decision import DecisionGraph
+from ldp.experiment import ReplayMismatchError
+from ldp.formats import encode, fields
+from ldp.records import Trace
+from ldp.values import FormatError, Kind, integer
+
+from .episode import ToolEpisode
+from .evaluation import _check_report_size
+from .evaluation_data import MAX_CANDIDATES
+from .tool_objective import _ObjectiveScorer, _trial_utility
+from .workflow_comparison import compare_tool_workflows
+from .workflow_data import ToolWorkflow
+from .workflow_selection import (
+    _DEFAULT_SELECTION_LIMITS,
+    _SELECTION_FIELDS,
+    ToolWorkflowSelection,
+    WorkflowSelectionLimits,
+    _measured_trial,
+    _reserve,
+    _selection_programs,
+    _selection_report,
+    _verify_selection_inputs,
+)
+from .workflow_suite import (
+    ToolWorkflowEvaluation,
+    ToolWorkflowSuite,
+    evaluate_tool_workflow,
+)
+
+_SCHEMA = "ldp.tool-workflow-optimization.v2"
+_FIELDS = _SELECTION_FIELDS | {"graph_sha256", "training_utility", "holdout_utility"}
+_EXTRA_INPUTS = {"outcome_matched": Kind.BOOLEAN, "calls_matched": Kind.BOOLEAN}
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowUtility:
+    workflow_fingerprint: str
+    utility: Fraction
+    eligible: bool
+    traces: tuple[Trace, ...]
+
+    def summary(self) -> dict[str, object]:
+        return {
+            "workflow_sha256": self.workflow_fingerprint,
+            "mean_utility": float(self.utility),
+            "eligible": self.eligible,
+        }
+
+    def to_dict(self) -> dict[str, object]:
+        return {**self.summary(), "cases": [trace.to_dict() for trace in self.traces]}
+
+
+@dataclass(frozen=True, slots=True)
+class ToolWorkflowOptimization:
+    graph_fingerprint: str
+    selection: ToolWorkflowSelection
+    training: tuple[WorkflowUtility, ...]
+    holdout: tuple[WorkflowUtility, ...]
+
+    def summary(self) -> dict[str, object]:
+        return {
+            **self.selection.summary(),
+            "graph_sha256": self.graph_fingerprint,
+            "training_utility": [trial.summary() for trial in self.training],
+            "holdout_utility": [trial.summary() for trial in self.holdout],
+        }
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            **self.selection.to_dict(),
+            "schema": _SCHEMA,
+            "graph_sha256": self.graph_fingerprint,
+            "training_utility": [trial.to_dict() for trial in self.training],
+            "holdout_utility": [trial.to_dict() for trial in self.holdout],
+        }
+
+
+def _measure_workflow(
+    scorer: _ObjectiveScorer, evaluation: ToolWorkflowEvaluation
+) -> WorkflowUtility:
+    traces = tuple(
+        scorer.case(
+            row._as_evaluated_case(),
+            {
+                "outcome_matched": row.outcome_matched,
+                "calls_matched": row.calls_matched,
+            },
+        )
+        for row in evaluation.results
+    )
+    utility, eligible = _trial_utility(traces)
+    return WorkflowUtility(evaluation.workflow.fingerprint, utility, eligible, traces)
+
+
+def optimize_tool_workflows(
+    graph: DecisionGraph,
+    episode: ToolEpisode,
+    baseline: ToolWorkflow,
+    candidates: Sequence[ToolWorkflow],
+    training: ToolWorkflowSuite,
+    holdout: ToolWorkflowSuite,
+    *,
+    limits: WorkflowSelectionLimits = _DEFAULT_SELECTION_LIMITS,
+) -> ToolWorkflowOptimization:
+    """Maximize eligible mean training utility and measure the frozen holdout pair."""
+    scorer = _ObjectiveScorer(graph, "workflow", extra_inputs=_EXTRA_INPUTS)
+    programs = _selection_programs(baseline, candidates)
+    reservation = _reserve(episode, training, holdout, len(programs), limits)
+    measured = []
+    scores = []
+    for program in programs:
+        evaluation = evaluate_tool_workflow(episode, program, training)
+        measured.append(_measured_trial(evaluation))
+        scores.append(_measure_workflow(scorer, evaluation))
+    selected = max(
+        (index for index, score in enumerate(scores) if score.eligible),
+        key=lambda index: scores[index].utility,
+        default=None,
+    )
+    if selected is None:
+        raise FormatError("workflow objective excluded every training program")
+    paired = compare_tool_workflows(episode, baseline, programs[selected], holdout)
+    heldout = (paired.baseline, paired.candidate) if selected else (paired.baseline,)
+    selection = _selection_report(
+        episode, training, tuple(measured), selected, paired, limits, reservation
+    )
+    result = ToolWorkflowOptimization(
+        graph.fingerprint,
+        selection,
+        tuple(scores),
+        tuple(_measure_workflow(scorer, trial) for trial in heldout),
+    )
+    _check_report_size(result.to_dict())
+    return result
+
+
+def verify_tool_workflow_optimization(
+    graph: DecisionGraph,
+    episode: ToolEpisode,
+    baseline: ToolWorkflow,
+    candidates: Sequence[ToolWorkflow],
+    training: ToolWorkflowSuite,
+    holdout: ToolWorkflowSuite,
+    raw: object,
+    *,
+    limits: WorkflowSelectionLimits = _DEFAULT_SELECTION_LIMITS,
+) -> ToolWorkflowOptimization:
+    """Recompute the trial observations, eligibility, utilities, and frozen choice."""
+    integer(len(candidates), "workflow candidate count", 1, MAX_CANDIDATES)
+    value = fields(raw, "workflow optimization", required=_FIELDS)
+    if value["schema"] != _SCHEMA:
+        raise FormatError(f"workflow optimization schema must be {_SCHEMA!r}")
+    if value["graph_sha256"] != graph.fingerprint:
+        raise ReplayMismatchError("workflow optimization graph identity differs")
+    _verify_selection_inputs(
+        value, episode, (baseline, *candidates), training, holdout, limits
+    )
+    try:
+        recorded = encode(value)
+    except (TypeError, ValueError, RecursionError) as error:
+        raise ReplayMismatchError(
+            "workflow optimization report is not finite JSON"
+        ) from error
+    replayed = optimize_tool_workflows(
+        graph, episode, baseline, candidates, training, holdout, limits=limits
+    )
+    if recorded != encode(replayed.to_dict()):
+        raise ReplayMismatchError(
+            "workflow optimization differs from deterministic replay"
+        )
+    return replayed

@@ -15,9 +15,25 @@ from .evaluation_data import MAX_CANDIDATES, MAX_CASES
 from .protocol import MAX_EPISODE_TOOL_CALLS
 from .workflow_comparison import ToolWorkflowComparison, compare_tool_workflows
 from .workflow_data import ToolWorkflow
-from .workflow_suite import ToolWorkflowSuite, WorkflowCase, evaluate_tool_workflow
+from .workflow_suite import (
+    ToolWorkflowEvaluation,
+    ToolWorkflowSuite,
+    WorkflowCase,
+    evaluate_tool_workflow,
+)
 
 _SCHEMA = "ldp.tool-workflow-selection.v2"
+_SELECTION_FIELDS = {
+    "schema",
+    "episode_sha256",
+    "training_sha256",
+    "holdout_sha256",
+    "programs",
+    "limits",
+    "summary",
+    "training",
+    "holdout",
+}
 _MAX_EPISODES = MAX_CASES * (MAX_CANDIDATES + 3)
 MAX_SELECTION_TURNS = _MAX_EPISODES * MAX_MODEL_TURNS
 MAX_SELECTION_CALLS = _MAX_EPISODES * MAX_EPISODE_TOOL_CALLS
@@ -138,9 +154,12 @@ def _reserve(
 def _training_trial(
     episode: ToolEpisode, workflow: ToolWorkflow, training: ToolWorkflowSuite
 ) -> _WorkflowTrial:
-    report = evaluate_tool_workflow(episode, workflow, training)
+    return _measured_trial(evaluate_tool_workflow(episode, workflow, training))
+
+
+def _measured_trial(report: ToolWorkflowEvaluation) -> _WorkflowTrial:
     return _WorkflowTrial(
-        workflow.fingerprint, document_hash(report.to_dict()), report.metrics()
+        report.workflow.fingerprint, document_hash(report.to_dict()), report.metrics()
     )
 
 
@@ -217,32 +236,12 @@ def verify_tool_workflow_selection(
 ) -> ToolWorkflowSelection:
     """Verify input bindings, the training choice, and both holdout measurements."""
     integer(len(candidates), "workflow candidate count", 1, MAX_CANDIDATES)
-    value = fields(
-        raw,
-        "workflow selection",
-        required={
-            "schema",
-            "episode_sha256",
-            "training_sha256",
-            "holdout_sha256",
-            "programs",
-            "limits",
-            "summary",
-            "training",
-            "holdout",
-        },
-    )
+    value = fields(raw, "workflow selection", required=_SELECTION_FIELDS)
     if value["schema"] != _SCHEMA:
         raise FormatError(f"workflow selection schema must be {_SCHEMA!r}")
-    if (
-        value["episode_sha256"] != episode.fingerprint
-        or value["training_sha256"] != training.fingerprint
-        or value["holdout_sha256"] != holdout.fingerprint
-        or value["programs"]
-        != [workflow.fingerprint for workflow in (baseline, *candidates)]
-        or value["limits"] != limits.to_dict()
-    ):
-        raise ReplayMismatchError("workflow selection inputs differ")
+    _verify_selection_inputs(
+        value, episode, (baseline, *candidates), training, holdout, limits
+    )
     replayed = select_tool_workflow(
         episode, baseline, candidates, training, holdout, limits=limits
     )
@@ -251,3 +250,21 @@ def verify_tool_workflow_selection(
             "workflow selection differs from deterministic replay"
         )
     return replayed
+
+
+def _verify_selection_inputs(
+    value: dict[str, object],
+    episode: ToolEpisode,
+    programs: Sequence[ToolWorkflow],
+    training: ToolWorkflowSuite,
+    holdout: ToolWorkflowSuite,
+    limits: WorkflowSelectionLimits,
+) -> None:
+    if (
+        value["episode_sha256"] != episode.fingerprint
+        or value["training_sha256"] != training.fingerprint
+        or value["holdout_sha256"] != holdout.fingerprint
+        or value["programs"] != [workflow.fingerprint for workflow in programs]
+        or value["limits"] != limits.to_dict()
+    ):
+        raise ReplayMismatchError("workflow selection inputs differ")
