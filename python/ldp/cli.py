@@ -79,6 +79,7 @@ from .tooling import (
     iter_tool_workflow,
     iter_tool_workflow_selection,
     iter_tool_workflow_suite,
+    optimize_tool_workflows,
     run_tool_episode,
     run_tool_workflow,
     select_tool_workflow,
@@ -87,6 +88,7 @@ from .tooling import (
     verify_tool_workflow,
     verify_tool_workflow_comparison,
     verify_tool_workflow_evaluation,
+    verify_tool_workflow_optimization,
     verify_tool_workflow_progress,
     verify_tool_workflow_selection,
     verify_tool_workflow_suite_progress,
@@ -686,7 +688,17 @@ def _workflow_selection_parsers(
         "replay-tool-workflow-selection-stage",
         help="verify a workflow selection checkpoint",
     )
-    for parser in (select, replay, stage, replay_stage):
+    optimize = add_parser(
+        "tool-workflow-optimize",
+        help="select a workflow with a decision graph objective",
+    )
+    replay_objective = add_parser(
+        "replay-tool-workflow-optimization",
+        help="verify workflow utilities and optionally export the frozen winner",
+    )
+    for parser in (optimize, replay_objective):
+        parser.add_argument("graph", type=Path)
+    for parser in (select, replay, stage, replay_stage, optimize, replay_objective):
         for name in ("episode", "baseline", "training", "holdout"):
             parser.add_argument(name, type=Path)
         parser.add_argument("--candidate", action="append", type=Path, required=True)
@@ -697,6 +709,9 @@ def _workflow_selection_parsers(
     for parser in (select, replay):
         parser.add_argument("report", type=Path)
         parser.set_defaults(handler=_tool_workflow_selection)
+    for parser in (optimize, replay_objective):
+        parser.add_argument("report", type=Path)
+        parser.set_defaults(handler=_tool_workflow_optimization)
     for parser in (stage, replay_stage):
         parser.add_argument("checkpoint", type=Path)
         parser.set_defaults(handler=_tool_workflow_selection_stage)
@@ -707,9 +722,10 @@ def _workflow_selection_parsers(
     replay_stage.add_argument(
         "--report-out", type=Path, help="export the completed selection report"
     )
-    replay.add_argument(
-        "--selected-out", type=Path, help="write the verified selected workflow"
-    )
+    for parser in (replay, replay_objective):
+        parser.add_argument(
+            "--selected-out", type=Path, help="write the verified selected workflow"
+        )
 
 
 def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -1995,6 +2011,31 @@ def _tool_workflow_selection(command: argparse.Namespace) -> dict[str, object]:
             command.selected_out, winner.to_dict(), "selected workflow"
         )
     return {"verified": len(report.training), **report.summary()}
+
+
+def _tool_workflow_optimization(command: argparse.Namespace) -> dict[str, object]:
+    graph = DecisionGraph.from_dict(_read_tool_json(command.graph))
+    episode, baseline, candidates, training, holdout, limits = _read_workflow_selection(
+        command
+    )
+    arguments = (graph, episode, baseline, candidates, training, holdout)
+    sources = (command.graph, *_workflow_selection_sources(command))
+    if command.command == "tool-workflow-optimize":
+        _protect_inputs(command.report, *sources)
+        result = optimize_tool_workflows(*arguments, limits=limits)
+        _write_tool_document(command.report, result.to_dict(), "workflow optimization")
+        return result.summary()
+    if command.selected_out is not None:
+        _protect_inputs(command.selected_out, *sources, command.report)
+    result = verify_tool_workflow_optimization(
+        *arguments, _read_tool_json(command.report), limits=limits
+    )
+    if command.selected_out is not None:
+        winner = (baseline, *candidates)[result.selection.selected_index]
+        _write_tool_document(
+            command.selected_out, winner.to_dict(), "selected workflow"
+        )
+    return {"verified": len(result.training), **result.summary()}
 
 
 def _tool_workflow_selection_stage(command: argparse.Namespace) -> dict[str, object]:

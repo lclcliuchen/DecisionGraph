@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.decision import DecisionGraph
 from ldp.experiment import ReplayMismatchError, verify_trace
 from ldp.formats import encode
@@ -234,3 +235,47 @@ def test_invalid_objective_inputs_reject_before_running_training(
         report["holdout_utility"][0]["mean_utility"] = float("nan")
         with pytest.raises(ReplayMismatchError, match="not finite JSON"):
             verify_tool_workflow_optimization(graph, *inputs, report)
+
+
+def test_cli_round_trips_graph_objective_and_exports_only_verified_workflows(
+    tmp_path, capsys
+):
+    graph = _EXAMPLES / "delivery.workflow-utility.graph.json"
+    candidate = _EXAMPLES / "delivery.batch.tool-workflow.json"
+    source_bytes = graph.read_bytes()
+    report = tmp_path / "delivery-optimization.json"
+    winner = tmp_path / "selected.workflow.json"
+    args = [
+        str(graph),
+        *(
+            str(_EXAMPLES / name)
+            for name in (
+                "delivery.workflow-episode.json",
+                "delivery.sequential.tool-workflow.json",
+                "delivery.selection-training.tool-workflow-suite.json",
+                "delivery.selection-holdout.tool-workflow-suite.json",
+            )
+        ),
+        str(report),
+        "--candidate",
+        str(candidate),
+        "--model-turn-budget",
+        "40",
+        "--tool-call-budget",
+        "32",
+    ]
+    assert main(["tool-workflow-optimize", *args]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["selected_index"] == 1
+    replay = ["replay-tool-workflow-optimization", *args, "--selected-out"]
+    assert main([*replay, str(winner)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 2, **summary}
+    assert json.loads(winner.read_bytes()) == json.loads(candidate.read_bytes())
+    assert main([*replay, str(graph)]) == 1
+    assert graph.read_bytes() == source_bytes
+    forged = json.loads(report.read_bytes())
+    forged["training_utility"][1]["mean_utility"] = 0
+    report.write_text(encode(forged), encoding="utf-8")
+    winner.unlink()
+    assert main([*replay, str(winner)]) == 1
+    assert not winner.exists()
