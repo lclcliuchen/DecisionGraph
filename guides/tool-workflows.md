@@ -329,6 +329,41 @@ ldp replay-tool-workflow-selection-stage "$episode" "$baseline" "$training" "$ho
 cmp delivery.selection.json delivery.restored.selection.json
 ```
 
+#### Choose a workflow by cost and quality
+
+`tool-workflow-optimize` uses a decision graph to score each case. The graph
+emits numeric `utility` and can emit boolean `eligible`. A program is eligible
+when every training case passes that gate. Selection maximizes exact mean
+training utility, with the baseline first on a tie. Holdout measures the
+baseline and the frozen winner and reports each program's eligibility there.
+
+The graph can read boolean `matched`, `completed`, `outcome_matched`, and
+`calls_matched`, and numeric `model_turns`, `model_errors`, `tool_calls`, and
+`tool_errors`. Outcome matching uses the case's stop, final text, and typed
+output requirements. Call matching uses the ordered dispatched tools and
+expected error classes. The graph inputs are observations from the case run.
+
+The delivery objective awards 2 for a correct outcome, charges 0.125 per model
+turn and 0.0625 per dispatched call, and requires both outcome and call matches.
+The baseline scores 1.125 and batching scores 1.25 on both sets of delivery
+quotes. The report includes each graph trace, training evaluation digests, and
+paired holdout observations. Replay verifies the graph, source inputs, trial
+order, scores, and winner before writing the selected program.
+
+```sh
+graph=examples/delivery.workflow-utility.graph.json
+episode=examples/delivery.workflow-episode.json
+baseline=examples/delivery.sequential.tool-workflow.json
+batch=examples/delivery.batch.tool-workflow.json
+training=examples/delivery.selection-training.tool-workflow-suite.json
+holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
+ldp tool-workflow-optimize "$graph" "$episode" "$baseline" "$training" "$holdout" \
+  delivery.optimization.json --candidate "$batch" --model-turn-budget 40 --tool-call-budget 32
+ldp replay-tool-workflow-optimization "$graph" "$episode" "$baseline" "$training" "$holdout" \
+  delivery.optimization.json --candidate "$batch" --model-turn-budget 40 \
+  --tool-call-budget 32 --selected-out delivery.optimized.workflow.json
+```
+
 ### Bind a decision graph as a tool
 
 A `graph` tool declares an `ldp.graph.v2` document, a selected `output`, and a
