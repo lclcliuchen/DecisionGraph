@@ -1,0 +1,227 @@
+"""Replay and filter standalone policy-sample JSONL traces offline."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+
+from .decision import DecisionGraph
+from .experiment import ReplayMismatch
+from .formats import decode, encode
+from .policy import CategoricalPolicy, PolicyEnvironment
+from .policy_corpus import (
+    PolicyCorpusFilter,
+    _episode_stats,
+    _filter_arguments,
+    _trace_filter_arguments,
+)
+from .policy_records import PolicyEpisode
+from .records import write_traces
+from .values import FormatError
+
+_MAX_TRACE_BYTES = 32 * 1024 * 1024
+_MAX_TRACE_EPISODES = 4096
+
+
+def _read_episodes(
+    payload: bytes, policy: CategoricalPolicy
+) -> tuple[PolicyEpisode, ...]:
+    episodes = []
+    identities: set[str] = set()
+    for ordinal, line in enumerate(BytesIO(payload), 1):
+        if ordinal > _MAX_TRACE_EPISODES:
+            raise FormatError(
+                f"policy trace corpus exceeds {_MAX_TRACE_EPISODES:,} episodes"
+            )
+        try:
+            episode = PolicyEpisode.from_dict(decode(line))
+        except FormatError as error:
+            raise FormatError(f"policy trace line {ordinal}: {error}") from error
+        if episode.id in identities:
+            raise FormatError(
+                f"policy trace line {ordinal} has duplicate episode ID {episode.id!r}"
+            )
+        try:
+            policy.verify(episode)
+        except ReplayMismatch as error:
+            raise ReplayMismatch(f"policy trace line {ordinal}: {error}") from error
+        identities.add(episode.id)
+        episodes.append(episode)
+    if not episodes:
+        raise FormatError("policy trace corpus contains no episodes")
+    return tuple(episodes)
+
+
+def _export_digest(episodes: Sequence[PolicyEpisode]) -> str:
+    digest = sha256()
+    for episode in episodes:
+        digest.update((encode(episode.to_dict()) + "\n").encode("ascii"))
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyTraceCorpus:
+    """Policy traces verified against one graph and one finite environment."""
+
+    graph_sha256: str
+    environment_sha256: str
+    source_trace_sha256: str
+    states: frozenset[str]
+    actions: frozenset[str]
+    episodes: tuple[PolicyEpisode, ...]
+
+    @classmethod
+    def from_payload(
+        cls, graph: DecisionGraph, environment: PolicyEnvironment, payload: bytes
+    ) -> PolicyTraceCorpus:
+        if len(payload) > _MAX_TRACE_BYTES:
+            raise FormatError(f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes")
+        episodes = _read_episodes(payload, CategoricalPolicy(graph, environment))
+        return cls(
+            graph.fingerprint,
+            environment.fingerprint,
+            sha256(payload).hexdigest(),
+            frozenset(environment.states),
+            frozenset(environment.actions),
+            episodes,
+        )
+
+    def _select(
+        self, selection: PolicyCorpusFilter, unique_seeds: bool
+    ) -> tuple[PolicyEpisode, ...]:
+        if any(
+            value is not None
+            for value in (selection.split, selection.policy, selection.environment)
+        ):
+            raise FormatError(
+                "split, policy and environment filters require a policy batch report"
+            )
+        if not isinstance(unique_seeds, bool):
+            raise FormatError("unique_seeds must be a boolean")
+        if selection.state is not None and selection.state not in self.states:
+            raise FormatError(f"unknown policy trace state {selection.state!r}")
+        if selection.action is not None and selection.action not in self.actions:
+            raise FormatError(f"unknown policy trace action {selection.action!r}")
+        matches = tuple(
+            episode for episode in self.episodes if selection.matches_trace(episode)
+        )
+        if not unique_seeds:
+            return matches
+        by_seed: dict[int, PolicyEpisode] = {}
+        for episode in matches:
+            by_seed.setdefault(episode.seed, episode)
+        return tuple(by_seed.values())
+
+    def _describe(
+        self,
+        selection: PolicyCorpusFilter,
+        unique_seeds: bool,
+        matches: tuple[PolicyEpisode, ...],
+    ) -> dict[str, object]:
+        seeds = Counter(episode.seed for episode in self.episodes)
+        return {
+            "schema": "ldp.policy-trace-corpus-audit.v2",
+            "graph_sha256": self.graph_sha256,
+            "environment_sha256": self.environment_sha256,
+            "source_trace_sha256": self.source_trace_sha256,
+            "verified_episodes": len(self.episodes),
+            "distinct_seeds": len(seeds),
+            "repeated_seeds": [
+                {"seed": seed, "episodes": count}
+                for seed, count in sorted(seeds.items())
+                if count > 1
+            ],
+            "filter": asdict(selection),
+            "unique_seeds": unique_seeds,
+            "selected_episodes": len(matches),
+            "selected_trace_sha256": _export_digest(matches),
+            "metrics": _episode_stats(matches) if matches else None,
+        }
+
+    def audit(
+        self, selection: PolicyCorpusFilter, *, unique_seeds: bool = False
+    ) -> dict[str, object]:
+        """Summarize verified traces and the selected episode distribution."""
+        return self._describe(
+            selection, unique_seeds, self._select(selection, unique_seeds)
+        )
+
+    def export(
+        self,
+        selection: PolicyCorpusFilter,
+        destination: Path,
+        *,
+        unique_seeds: bool = False,
+    ) -> dict[str, object]:
+        """Atomically write the selected traces in their original order."""
+        matches = self._select(selection, unique_seeds)
+        if not matches:
+            raise FormatError("policy trace corpus selection contains no episodes")
+        audit = self._describe(selection, unique_seeds, matches)
+        return {**audit, "written": write_traces(destination, matches)}
+
+
+def _commands() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m ldp.policy_trace_corpus", description=__doc__
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    inspect = commands.add_parser(
+        "inspect", help="audit replayed episodes and starting seeds"
+    )
+    select = commands.add_parser(
+        "select", help="export replayed episodes matching a filter"
+    )
+    for command in (inspect, select):
+        command.add_argument("graph", type=Path)
+        command.add_argument("environment_path", metavar="environment", type=Path)
+        command.add_argument("trace", type=Path)
+        command.add_argument(
+            "--unique-seeds",
+            action="store_true",
+            help="select the first episode for each starting seed",
+        )
+        _trace_filter_arguments(command)
+    select.add_argument("output", type=Path)
+    return parser
+
+
+def _run(options: argparse.Namespace) -> dict[str, object]:
+    from .cli import _protect_inputs, _read_bounded_json
+
+    graph = DecisionGraph.from_dict(
+        _read_bounded_json(options.graph, label="policy graph")
+    )
+    environment = PolicyEnvironment.from_dict(
+        _read_bounded_json(options.environment_path, label="policy environment")
+    )
+    with options.trace.open("rb") as source:
+        payload = source.read(_MAX_TRACE_BYTES + 1)
+    corpus = PolicyTraceCorpus.from_payload(graph, environment, payload)
+    selection = _filter_arguments(options)
+    if options.command == "inspect":
+        return corpus.audit(selection, unique_seeds=options.unique_seeds)
+    _protect_inputs(
+        options.output, options.graph, options.environment_path, options.trace
+    )
+    return corpus.export(selection, options.output, unique_seeds=options.unique_seeds)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    options = _commands().parse_args(argv)
+    try:
+        print(encode(_run(options)))
+    except (OSError, ValueError) as error:
+        print(f"ldp policy trace corpus: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

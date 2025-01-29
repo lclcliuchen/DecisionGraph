@@ -101,14 +101,16 @@ class PolicyCorpusFilter:
         return cls(**fields(raw, "policy corpus filter", required=names))
 
     def matches(self, item: PolicyBatchObservation) -> bool:
-        job, trace = item.job, item.trace
+        job = item.job
+        return _labels_match(
+            (self.split, job.split),
+            (self.policy, job.policy),
+            (self.environment, job.environment),
+        ) and self.matches_trace(item.trace)
+
+    def matches_trace(self, trace: PolicyEpisode) -> bool:
         if not (
-            _labels_match(
-                (self.split, job.split),
-                (self.policy, job.policy),
-                (self.environment, job.environment),
-                (self.termination, _termination(trace)),
-            )
+            _labels_match((self.termination, _termination(trace)))
             and _inside(trace.seed, self.min_seed, self.max_seed)
             and _inside(trace.discounted_return, self.min_return, self.max_return)
         ):
@@ -120,8 +122,7 @@ class PolicyCorpusFilter:
         )
 
 
-def _group_stats(observations: Sequence[PolicyBatchObservation]) -> dict[str, object]:
-    episodes = [item.trace for item in observations]
+def _episode_stats(episodes: Sequence[PolicyEpisode]) -> dict[str, object]:
     returns = sorted(episode.discounted_return for episode in episodes)
     middle = len(returns) // 2
     central = (
@@ -229,7 +230,7 @@ class PolicyCorpus:
                     "split": split,
                     "policy": policy,
                     "environment": environment,
-                    **_group_stats(items),
+                    **_episode_stats([item.trace for item in items]),
                 }
                 for (split, policy, environment), items in sorted(groups.items())
             ],
@@ -300,6 +301,24 @@ class PolicyCorpus:
         return write_traces(destination, episodes)
 
 
+def _trace_filter_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--min-seed", type=int)
+    parser.add_argument("--max-seed", type=int)
+    parser.add_argument("--termination", choices=_TERMINATIONS)
+    parser.add_argument("--min-return", type=float)
+    parser.add_argument("--max-return", type=float)
+    parser.add_argument("--state")
+    parser.add_argument("--action")
+    parser.add_argument("--max-action-probability", type=float)
+
+
+def _filter_arguments(options: argparse.Namespace) -> PolicyCorpusFilter:
+    return PolicyCorpusFilter(**{
+        item.name: getattr(options, item.name, None)
+        for item in dataclass_fields(PolicyCorpusFilter)
+    })
+
+
 def _commands() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m ldp.policy_corpus", description=__doc__
@@ -325,14 +344,7 @@ def _commands() -> argparse.ArgumentParser:
         command.add_argument("--split", choices=_SPLITS)
         command.add_argument("--policy")
         command.add_argument("--environment")
-        command.add_argument("--min-seed", type=int)
-        command.add_argument("--max-seed", type=int)
-        command.add_argument("--termination", choices=_TERMINATIONS)
-        command.add_argument("--min-return", type=float)
-        command.add_argument("--max-return", type=float)
-        command.add_argument("--state")
-        command.add_argument("--action")
-        command.add_argument("--max-action-probability", type=float)
+        _trace_filter_arguments(command)
     select.add_argument("output", type=Path)
     export.add_argument("selection", type=Path)
     export.add_argument("output", type=Path)
@@ -391,10 +403,7 @@ def _run(command: argparse.Namespace) -> dict[str, object]:
             "selection_sha256": document_hash(receipt),
         }
 
-    selection = PolicyCorpusFilter(**{
-        item.name: getattr(command, item.name)
-        for item in dataclass_fields(PolicyCorpusFilter)
-    })
+    selection = _filter_arguments(command)
     if command.command == "inspect":
         return corpus.audit(selection)
     _protect_inputs(command.output, command.manifest, command.report)

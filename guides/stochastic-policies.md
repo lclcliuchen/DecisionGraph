@@ -82,6 +82,33 @@ return. `replay-policy` recomputes the trajectory and checks each recorded
 value. A sampled return describes one path. Optimization uses the value
 table over the entire model of the environment.
 
+### Inspect standalone policy traces
+
+Use the graph and environment that produced a `policy-sample` JSONL file.
+The trace corpus verifies every episode, reports repeated starting seeds,
+and shows the distribution of returns and sampled actions. Keep the first
+matching episode per starting seed with `--unique-seeds`.
+
+```sh
+ldp policy-sample examples/service.policy.graph.json examples/service.policy.environment.json \
+  sampled-service.trace.jsonl --seed 0 --count 10
+python -m ldp.policy_trace_corpus inspect examples/service.policy.graph.json \
+  examples/service.policy.environment.json sampled-service.trace.jsonl
+python -m ldp.policy_trace_corpus select examples/service.policy.graph.json \
+  examples/service.policy.environment.json sampled-service.trace.jsonl low-return.trace.jsonl \
+  --max-return 0 --unique-seeds
+ldp replay-policy examples/service.policy.graph.json examples/service.policy.environment.json \
+  low-return.trace.jsonl
+```
+
+The audit includes the source JSONL SHA-256 and a deterministic SHA-256
+for the selection. Run `inspect` with the same filters and seed option to
+compute the export hash before writing a file. Episode IDs must be unique
+within the source. Repeated seeds with distinct episode IDs are valid and
+appear in the diagnostics. The same inclusive seed and return limits,
+terminal or horizon rules, and state-action predicates apply as in batch
+inspection below.
+
 ### Collect and resume policy batches
 
 Use `policy-batch` to compare fixed graph policies on seeded training
