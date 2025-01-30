@@ -53,6 +53,14 @@ from .workflow_comparison import (
     verify_tool_workflow_comparison,
 )
 from .workflow_data import ToolWorkflow
+from .workflow_diagnostics import (
+    ToolWorkflowDiagnostics,
+    WorkflowCallIssue,
+    WorkflowCallMismatch,
+    WorkflowCaseDiagnosis,
+    diagnose_tool_workflow_evaluation,
+    verify_tool_workflow_diagnostics,
+)
 from .workflow_export import bind_tool_workflow_suite, capture_tool_workflow_evaluation
 from .workflow_objective import (
     ToolWorkflowOptimization,
@@ -80,6 +88,8 @@ from .workflow_selection_progress import (
 from .workflow_suite import (
     ToolWorkflowEvaluation,
     ToolWorkflowSuite,
+    WorkflowOutcomeIssue,
+    WorkflowOutcomeMismatch,
     evaluate_tool_workflow,
     verify_tool_workflow_evaluation,
 )
@@ -119,6 +129,7 @@ __all__ = [
     "ToolTranscript",
     "ToolWorkflow",
     "ToolWorkflowComparison",
+    "ToolWorkflowDiagnostics",
     "ToolWorkflowEvaluation",
     "ToolWorkflowOptimization",
     "ToolWorkflowProgress",
@@ -127,6 +138,11 @@ __all__ = [
     "ToolWorkflowSuite",
     "ToolWorkflowSuiteProgress",
     "ToolWorkflowTrace",
+    "WorkflowCallIssue",
+    "WorkflowCallMismatch",
+    "WorkflowCaseDiagnosis",
+    "WorkflowOutcomeIssue",
+    "WorkflowOutcomeMismatch",
     "WorkflowSelectionLimits",
     "WorkflowUtility",
     "bind_tool_workflow",
@@ -136,6 +152,7 @@ __all__ = [
     "compare_tool_workflows",
     "complete_tool_workflow_selection",
     "complete_tool_workflow_suite",
+    "diagnose_tool_workflow_evaluation",
     "evaluate_tool_workflow",
     "iter_tool_fixture",
     "iter_tool_fixture_async",
@@ -156,6 +173,7 @@ __all__ = [
     "verify_tool_search",
     "verify_tool_workflow",
     "verify_tool_workflow_comparison",
+    "verify_tool_workflow_diagnostics",
     "verify_tool_workflow_evaluation",
     "verify_tool_workflow_optimization",
     "verify_tool_workflow_progress",

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from ldp.formats import fields
 from ldp.values import FormatError
 
 from .episode import ToolTranscript
-from .protocol import function_name
-from .tools import ToolError
+from .protocol import ToolCall, function_name
+from .tools import ToolError, ToolResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,10 +34,19 @@ class ExpectedToolResult:
         return result
 
 
+def _tool_dispatches(
+    trace: ToolTranscript,
+) -> Iterator[tuple[int, ToolCall, ToolResult]]:
+    for turn, attempt in enumerate(trace.attempts, start=1):
+        if attempt.reply is not None:
+            for call, result in zip(
+                attempt.reply.calls, attempt.tool_results, strict=False
+            ):
+                yield turn, call, result
+
+
 def observed_tool_calls(trace: ToolTranscript) -> tuple[ExpectedToolResult, ...]:
     return tuple(
         ExpectedToolResult(call.name, result.error)
-        for attempt in trace.attempts
-        if attempt.reply is not None
-        for call, result in zip(attempt.reply.calls, attempt.tool_results, strict=False)
+        for _, call, result in _tool_dispatches(trace)
     )

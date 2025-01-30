@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from types import MappingProxyType
 
 from ldp.experiment import ReplayMismatchError, _matches_expected
 from ldp.formats import document_hash, encode, fields
-from ldp.values import FormatError, Value, integer, number, scalar_fields
+from ldp.values import FormatError, Value, integer, kind_of, number, scalar_fields
 
 from .episode import StopReason, ToolEpisode
 from .evaluation import (
@@ -257,36 +258,87 @@ class ToolWorkflowEvaluation:
         }
 
 
-def _case_result(case: WorkflowCase, trace: ToolWorkflowTrace) -> WorkflowCaseResult:
+class WorkflowOutcomeIssue(StrEnum):
+    STOP_REASON = "stop_reason"
+    FINAL_TEXT = "final_text"
+    MISSING_OUTPUT = "missing_output"
+    OUTPUT_TYPE = "output_type"
+    OUTPUT_VALUE = "output_value"
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowOutcomeMismatch:
+    issue: WorkflowOutcomeIssue
+    expected: Value
+    actual: Value | None
+    output: str | None = None
+    tolerance: _OutputTolerance | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        document: dict[str, object] = {
+            "issue": self.issue,
+            "expected": self.expected,
+            "actual": self.actual,
+        }
+        if self.output is not None:
+            document["output"] = self.output
+        if self.tolerance is not None:
+            document["tolerance"] = self.tolerance.to_dict()
+        return document
+
+
+def _outcome_mismatches(
+    case: WorkflowCase, trace: ToolWorkflowTrace
+) -> Iterator[WorkflowOutcomeMismatch]:
     transcript = trace.transcript
-    outcome = transcript.stop_reason is case.expected_stop
-    if outcome and case.expected_final is not None:
-        final = transcript.attempts[-1].reply
-        outcome = bool(final is not None and final.content == case.expected_final)
-    if outcome and case.expected_outputs is not None:
-        outcome = _match_outputs(
-            trace.outputs or {}, case.expected_outputs, case.output_tolerances
+    if transcript.stop_reason is not case.expected_stop:
+        yield WorkflowOutcomeMismatch(
+            WorkflowOutcomeIssue.STOP_REASON, case.expected_stop, transcript.stop_reason
         )
-    calls = observed_tool_calls(transcript) == case.expected_calls
-    return WorkflowCaseResult(case.fingerprint, trace, outcome, calls)
+        return
+    if case.expected_final is not None:
+        final = transcript.attempts[-1].reply if transcript.attempts else None
+        text = final.content if final is not None else None
+        if text != case.expected_final:
+            yield WorkflowOutcomeMismatch(
+                WorkflowOutcomeIssue.FINAL_TEXT, case.expected_final, text
+            )
+    yield from _output_mismatches(case, trace.outputs or {})
 
 
-def _match_outputs(
-    outputs: Mapping[str, Value],
-    expected: Mapping[str, Value],
-    tolerances: Mapping[str, _OutputTolerance],
-) -> bool:
-    for name, value in expected.items():
+def _output_mismatches(
+    case: WorkflowCase, outputs: Mapping[str, Value]
+) -> Iterator[WorkflowOutcomeMismatch]:
+    for name, value in sorted((case.expected_outputs or {}).items()):
         actual = outputs.get(name)
-        tolerance = tolerances.get(name, _EXACT)
-        if actual is None or not _matches_expected(
+        tolerance = case.output_tolerances.get(name, _EXACT)
+        if actual is None:
+            yield WorkflowOutcomeMismatch(
+                WorkflowOutcomeIssue.MISSING_OUTPUT, value, None, name
+            )
+        elif kind_of(actual) is not kind_of(value):
+            yield WorkflowOutcomeMismatch(
+                WorkflowOutcomeIssue.OUTPUT_TYPE, value, actual, name
+            )
+        elif not _matches_expected(
             actual,
             value,
             abs_tol=tolerance.abs_tol,
             rel_tol=tolerance.rel_tol,
         ):
-            return False
-    return True
+            yield WorkflowOutcomeMismatch(
+                WorkflowOutcomeIssue.OUTPUT_VALUE,
+                value,
+                actual,
+                name,
+                tolerance if isinstance(value, float) else None,
+            )
+
+
+def _case_result(case: WorkflowCase, trace: ToolWorkflowTrace) -> WorkflowCaseResult:
+    outcome = next(_outcome_mismatches(case, trace), None) is None
+    calls = observed_tool_calls(trace.transcript) == case.expected_calls
+    return WorkflowCaseResult(case.fingerprint, trace, outcome, calls)
 
 
 def _bind_cases(
