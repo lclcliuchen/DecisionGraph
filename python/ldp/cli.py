@@ -74,6 +74,7 @@ from .tooling import (
     compare_tool_workflows,
     complete_tool_workflow_selection,
     complete_tool_workflow_suite,
+    diagnose_tool_workflow_evaluation,
     evaluate_tool_workflow,
     iter_tool_fixture,
     iter_tool_workflow,
@@ -87,6 +88,7 @@ from .tooling import (
     verify_tool_fixture_progress,
     verify_tool_workflow,
     verify_tool_workflow_comparison,
+    verify_tool_workflow_diagnostics,
     verify_tool_workflow_evaluation,
     verify_tool_workflow_optimization,
     verify_tool_workflow_progress,
@@ -632,6 +634,18 @@ def _tool_workflow_suite_parsers(
         for name in ("episode", "workflow", "suite", "report"):
             parser.add_argument(name, type=Path)
         parser.set_defaults(handler=_tool_workflow_evaluation)
+    diagnose = add_parser(
+        "tool-workflow-diagnose",
+        help="explain unmet task contracts in a verified workflow evaluation",
+    )
+    verify_diagnostics = add_parser(
+        "replay-tool-workflow-diagnostics",
+        help="verify the source evaluation and its case diagnoses",
+    )
+    for parser in (diagnose, verify_diagnostics):
+        for name in ("episode", "workflow", "suite", "report", "diagnostics"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_tool_workflow_diagnostics)
     stage = add_parser(
         "tool-workflow-evaluate-stage",
         help="checkpoint a workflow suite after each attempt",
@@ -1889,6 +1903,28 @@ def _tool_workflow_evaluation(command: argparse.Namespace) -> dict[str, object]:
         episode, workflow, suite, _read_tool_json(command.report)
     )
     return {"verified": len(report.results), **report.summary()}
+
+
+def _tool_workflow_diagnostics(command: argparse.Namespace) -> dict[str, object]:
+    episode, workflow, suite = _read_workflow_suite(command)
+    sources = (episode, workflow, suite, _read_tool_json(command.report))
+    if command.command == "tool-workflow-diagnose":
+        _protect_inputs(
+            command.diagnostics,
+            command.episode,
+            command.workflow,
+            command.suite,
+            command.report,
+        )
+        result = diagnose_tool_workflow_evaluation(*sources)
+        _write_tool_document(
+            command.diagnostics, result.to_dict(), "workflow diagnostics"
+        )
+        return result.summary()
+    result = verify_tool_workflow_diagnostics(
+        *sources, _read_tool_json(command.diagnostics)
+    )
+    return {"verified": len(result.cases), **result.summary()}
 
 
 def _tool_workflow_evaluation_stage(command: argparse.Namespace) -> dict[str, object]:

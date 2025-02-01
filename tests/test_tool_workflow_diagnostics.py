@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import document_hash, encode
 from ldp.tooling import (
@@ -221,3 +222,31 @@ def test_replay_binds_both_the_evaluation_and_its_diagnoses(inventory):
     later = replace(suite, cases=suite.cases[1:])
     with pytest.raises(ReplayMismatchError, match="diagnostic inputs differ"):
         verify_tool_workflow_diagnostics(episode, workflow, later, source, recorded)
+
+
+def test_cli_diagnoses_verified_report_and_rejects_forged_diagnostics(tmp_path, capsys):
+    report = tmp_path / "quotes.report.json"
+    diagnostics = tmp_path / "quotes.diagnostics.json"
+    args = [
+        str(_EXAMPLES / "inventory.workflow-episode.json"),
+        str(_EXAMPLES / "inventory.quote-only.workflow.json"),
+        str(_EXAMPLES / "inventory.tool-workflow-suite.json"),
+        str(report),
+    ]
+    assert main(["tool-workflow-evaluate", *args]) == 0
+    capsys.readouterr()
+    payload = report.read_bytes()
+    assert main(["tool-workflow-diagnose", *args, str(diagnostics)]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["outcome_failures"] == 3
+    assert summary["call_failures"] == 6
+    replay = ["replay-tool-workflow-diagnostics", *args, str(diagnostics)]
+    assert main(replay) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 6, **summary}
+    assert main(["tool-workflow-diagnose", *args, str(report)]) == 1
+    assert report.read_bytes() == payload
+    forged = json.loads(diagnostics.read_bytes())
+    forged["cases"][0]["call_mismatch"]["model_turn"] = 2
+    diagnostics.write_text(encode(forged), encoding="utf-8")
+    assert main(replay) == 1
+    assert "workflow diagnostics differ" in capsys.readouterr().err
