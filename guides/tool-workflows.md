@@ -164,6 +164,32 @@ skips the required inventory checks. The suite checkpoint saves both completed
 cases and the current case's attempts. A verified complete checkpoint produces
 the same report as a single run.
 
+#### Inspect failed task requirements
+
+`tool-workflow-diagnose` replays a saved evaluation and writes the exact
+unmet requirements for each task. It reports a stop mismatch when execution
+ends differently from the contract. On a matching stop, it reports mismatched
+final text and missing, mistyped, or incorrect output values. A numeric
+mismatch includes the absolute and relative tolerances used for grading.
+
+For the ordered tool contract, the report gives the first divergence in
+dispatched calls. It records the zero-based call position and, when a call was
+dispatched, its one-based model turn and call ID. A budget cutoff can leave a
+model request without a dispatched call. Replay verifies the source report
+and every diagnosis.
+
+```sh
+episode=examples/inventory.workflow-episode.json
+workflow=examples/inventory.quote-only.workflow.json
+suite=examples/inventory.tool-workflow-suite.json
+ldp tool-workflow-diagnose "$episode" "$workflow" "$suite" quote-only.report.json quote-only.diagnostics.json
+ldp replay-tool-workflow-diagnostics "$episode" "$workflow" "$suite" \
+  quote-only.report.json quote-only.diagnostics.json
+```
+
+All six quote-only cases first diverge by dispatching `price` where the suite
+expects `stock`. Three cases also return different text.
+
 #### Verify typed outputs
 
 A final step can declare `outputs` alongside its answer text. Output names
