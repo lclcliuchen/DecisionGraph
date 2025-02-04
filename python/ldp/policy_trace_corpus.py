@@ -6,7 +6,7 @@ import argparse
 import sys
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -14,7 +14,7 @@ from pathlib import Path
 from .decision import DecisionGraph
 from .experiment import ReplayMismatch
 from .formats import decode, encode
-from .policy import CategoricalPolicy, PolicyEnvironment
+from .policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
 from .policy_corpus import (
     PolicyCorpusFilter,
     _episode_stats,
@@ -22,7 +22,8 @@ from .policy_corpus import (
     _trace_filter_arguments,
 )
 from .policy_records import PolicyEpisode
-from .records import write_traces
+from .policy_trace_diagnostics import explain_policy_episode
+from .records import record_id, write_traces
 from .values import FormatError
 
 _MAX_TRACE_BYTES = 32 * 1024 * 1024
@@ -75,6 +76,7 @@ class PolicyTraceCorpus:
     states: frozenset[str]
     actions: frozenset[str]
     episodes: tuple[PolicyEpisode, ...]
+    _policy: PolicyDistribution = field(repr=False, compare=False)
 
     @classmethod
     def from_payload(
@@ -82,7 +84,8 @@ class PolicyTraceCorpus:
     ) -> PolicyTraceCorpus:
         if len(payload) > _MAX_TRACE_BYTES:
             raise FormatError(f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes")
-        episodes = _read_episodes(payload, CategoricalPolicy(graph, environment))
+        policy = CategoricalPolicy(graph, environment)
+        episodes = _read_episodes(payload, policy)
         return cls(
             graph.fingerprint,
             environment.fingerprint,
@@ -90,6 +93,7 @@ class PolicyTraceCorpus:
             frozenset(environment.states),
             frozenset(environment.actions),
             episodes,
+            policy._distribution,
         )
 
     def _select(
@@ -166,6 +170,17 @@ class PolicyTraceCorpus:
         audit = self._describe(selection, unique_seeds, matches)
         return {**audit, "written": write_traces(destination, matches)}
 
+    def explain(self, episode_id: str, *, step: int | None = None) -> dict[str, object]:
+        """Explain a verified episode from this source using its original policy."""
+        name = record_id(episode_id)
+        episode = next((item for item in self.episodes if item.id == name), None)
+        if episode is None:
+            raise FormatError(f"policy trace corpus has no episode {name!r}")
+        return {
+            **explain_policy_episode(self._policy, episode, step=step),
+            "source_trace_sha256": self.source_trace_sha256,
+        }
+
 
 def _commands() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -178,10 +193,14 @@ def _commands() -> argparse.ArgumentParser:
     select = commands.add_parser(
         "select", help="export replayed episodes matching a filter"
     )
-    for command in (inspect, select):
+    explain = commands.add_parser(
+        "explain", help="explain expected action values for a verified episode"
+    )
+    for command in (inspect, select, explain):
         command.add_argument("graph", type=Path)
         command.add_argument("environment_path", metavar="environment", type=Path)
         command.add_argument("trace", type=Path)
+    for command in (inspect, select):
         command.add_argument(
             "--unique-seeds",
             action="store_true",
@@ -189,6 +208,8 @@ def _commands() -> argparse.ArgumentParser:
         )
         _trace_filter_arguments(command)
     select.add_argument("output", type=Path)
+    explain.add_argument("--episode", required=True)
+    explain.add_argument("--step", type=int)
     return parser
 
 
@@ -204,6 +225,8 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
     with options.trace.open("rb") as source:
         payload = source.read(_MAX_TRACE_BYTES + 1)
     corpus = PolicyTraceCorpus.from_payload(graph, environment, payload)
+    if options.command == "explain":
+        return corpus.explain(options.episode, step=options.step)
     selection = _filter_arguments(options)
     if options.command == "inspect":
         return corpus.audit(selection, unique_seeds=options.unique_seeds)

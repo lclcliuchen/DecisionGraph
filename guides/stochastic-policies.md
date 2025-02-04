@@ -109,6 +109,31 @@ appear in the diagnostics. The same inclusive seed and return limits,
 terminal or horizon rules, and state-action predicates apply as in batch
 inspection below.
 
+### Explain one sampled decision
+
+```sh
+python -m ldp.policy_trace_corpus explain examples/service.policy.graph.json \
+  examples/service.policy.environment.json sampled-service.trace.jsonl \
+  --episode episode-1 --step 1
+```
+
+The command first replays the source traces. For the requested visit, it
+computes the exact expected discounted return for each available first
+action, averaging over its outcomes and following the original policy for
+the rest of the configured horizon. The action gap compares the chosen
+action with the best first action. The advantage compares it with the
+policy's expected return at the same state. This expectation averages the
+action values using the policy's action probabilities.
+
+The realized branch value conditions on the sampled outcome and again
+uses the policy to compute the remaining expected return. Its delta from
+the chosen action value measures the effect of seeing that outcome. The
+observed step separately records the reward, outcome and random draws, and
+the report includes the source and episode fingerprints. Omit `--step` to
+explain every visited step. At the horizon the action value includes only
+the immediate reward. A candidate value outside binary64 range is null,
+and the best action and gap are left undefined for that decision.
+
 ### Collect and resume policy batches
 
 Use `policy-batch` to compare fixed graph policies on seeded training
