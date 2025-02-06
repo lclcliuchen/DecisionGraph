@@ -100,6 +100,28 @@ def _measure_workflow(
     return WorkflowUtility(evaluation.workflow.fingerprint, utility, eligible, traces)
 
 
+def _choose_utility(scores: Sequence[WorkflowUtility]) -> int:
+    selected = max(
+        (index for index, score in enumerate(scores) if score.eligible),
+        key=lambda index: scores[index].utility,
+        default=None,
+    )
+    if selected is None:
+        raise FormatError("workflow objective excluded every training program")
+    return selected
+
+
+def _optimization_report(
+    graph_fingerprint: str,
+    selection: ToolWorkflowSelection,
+    training: tuple[WorkflowUtility, ...],
+    holdout: tuple[WorkflowUtility, ...],
+) -> ToolWorkflowOptimization:
+    result = ToolWorkflowOptimization(graph_fingerprint, selection, training, holdout)
+    _check_report_size(result.to_dict())
+    return result
+
+
 def optimize_tool_workflows(
     graph: DecisionGraph,
     episode: ToolEpisode,
@@ -120,26 +142,18 @@ def optimize_tool_workflows(
         evaluation = evaluate_tool_workflow(episode, program, training)
         measured.append(_measured_trial(evaluation))
         scores.append(_measure_workflow(scorer, evaluation))
-    selected = max(
-        (index for index, score in enumerate(scores) if score.eligible),
-        key=lambda index: scores[index].utility,
-        default=None,
-    )
-    if selected is None:
-        raise FormatError("workflow objective excluded every training program")
+    selected = _choose_utility(scores)
     paired = compare_tool_workflows(episode, baseline, programs[selected], holdout)
     heldout = (paired.baseline, paired.candidate) if selected else (paired.baseline,)
     selection = _selection_report(
         episode, training, tuple(measured), selected, paired, limits, reservation
     )
-    result = ToolWorkflowOptimization(
+    return _optimization_report(
         graph.fingerprint,
         selection,
         tuple(scores),
         tuple(_measure_workflow(scorer, trial) for trial in heldout),
     )
-    _check_report_size(result.to_dict())
-    return result
 
 
 def verify_tool_workflow_optimization(

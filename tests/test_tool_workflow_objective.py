@@ -12,8 +12,12 @@ from ldp.formats import encode
 from ldp.tooling import (
     ToolEpisode,
     ToolWorkflow,
+    ToolWorkflowSelectionCheckpoint,
     ToolWorkflowSuite,
     WorkflowSelectionLimits,
+    complete_tool_workflow_optimization,
+    complete_tool_workflow_selection,
+    iter_tool_workflow_selection,
     optimize_tool_workflows,
     verify_tool_workflow_optimization,
 )
@@ -52,6 +56,13 @@ def _suite(split, totals):
     for case, total in zip(document["cases"], totals, strict=True):
         case["expected_outputs"] = {"total": total}
     return ToolWorkflowSuite.from_dict(document)
+
+
+def _shortcut():
+    document = _read("delivery.batch.tool-workflow.json")
+    document["steps"] = [{"id": "ready", "answer": ["Quote ready."]}]
+    document["start"] = "ready"
+    return ToolWorkflow.from_dict(document)
 
 
 @pytest.fixture
@@ -100,11 +111,7 @@ def test_objective_verifies_typed_outcomes_cost_and_each_score_trace(inputs):
 
 def test_ineligible_higher_utility_cannot_select_a_shortcut(inputs):
     episode, baseline, (batch,), training, holdout = inputs
-    document = _read("delivery.batch.tool-workflow.json")
-    document["steps"] = [{"id": "ready", "answer": ["Quote ready."]}]
-    document["start"] = "ready"
-    shortcut = ToolWorkflow.from_dict(document)
-    programs = (batch, shortcut)
+    programs = (batch, _shortcut())
     rejected = optimize_tool_workflows(
         _graph(turn_charge=1), episode, baseline, programs, training, holdout
     )
@@ -235,6 +242,103 @@ def test_invalid_objective_inputs_reject_before_running_training(
         report["holdout_utility"][0]["mean_utility"] = float("nan")
         with pytest.raises(ReplayMismatchError, match="not finite JSON"):
             verify_tool_workflow_optimization(graph, *inputs, report)
+
+
+def test_graph_checkpoint_locks_utility_winner_before_holdout_and_replays_exactly(
+    inputs,
+):
+    graph = _graph(turn_charge=1, eligible=False)
+    episode, baseline, (batch,), training, holdout = inputs
+    arguments = (episode, baseline, (batch, _shortcut()), training, holdout)
+    first = next(iter_tool_workflow_selection(*arguments, objective=graph))
+    assert first.selected_index is None
+    assert first.holdout_reports == ()
+    baseline_grade = next(iter_tool_workflow_selection(*arguments))
+    assert first.training_reports != baseline_grade.training_reports
+    frozen = list(
+        iter_tool_workflow_selection(
+            *arguments, objective=graph, resume=first, max_new_trials=2
+        )
+    )[-1]
+    assert frozen.selected_index == 2
+    assert frozen.holdout_reports == ()
+    serialized = json.loads(encode(frozen.to_dict()))
+    assert serialized["schema"] == "ldp.tool-workflow-optimization-checkpoint.v2"
+    assert serialized["graph_sha256"] == graph.fingerprint
+    saved = ToolWorkflowSelectionCheckpoint.from_dict(serialized)
+    assert saved == frozen
+    with pytest.raises(FormatError, match="checkpoint is incomplete"):
+        complete_tool_workflow_optimization(graph, *arguments, saved)
+    baseline_holdout, final = iter_tool_workflow_selection(
+        *arguments, objective=graph, resume=saved, max_new_trials=2
+    )
+    assert len(baseline_holdout.holdout_reports) == 1
+    assert final.complete
+    report = complete_tool_workflow_optimization(graph, *arguments, final)
+    direct = optimize_tool_workflows(graph, *arguments)
+    assert encode(report.to_dict()) == encode(direct.to_dict())
+    assert report.selection.holdout.summary()["task_matches"]["regressed"] == 2
+
+
+def test_checkpoint_rejects_graph_substitution_and_plain_rank_replay(inputs):
+    graph = _graph()
+    ordinary = next(iter_tool_workflow_selection(*inputs))
+    assert "graph_sha256" not in ordinary.to_dict()
+    saved = next(iter_tool_workflow_selection(*inputs, objective=graph))
+    with pytest.raises(ReplayMismatchError, match="checkpoint inputs differ"):
+        next(iter_tool_workflow_selection(*inputs, objective=graph, resume=ordinary))
+    with pytest.raises(ReplayMismatchError, match="checkpoint inputs differ"):
+        next(
+            iter_tool_workflow_selection(
+                *inputs, objective=_graph(turn_charge=2), resume=saved
+            )
+        )
+    with pytest.raises(ReplayMismatchError, match="checkpoint inputs differ"):
+        complete_tool_workflow_selection(*inputs, saved)
+    value = saved.to_dict()
+    value.pop("graph_sha256")
+    with pytest.raises(FormatError, match="workflow objective graph SHA-256"):
+        ToolWorkflowSelectionCheckpoint.from_dict(value)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("training_reports", "training report differs"),
+        ("selected_index", "winner differs"),
+        ("holdout_reports", "holdout report differs"),
+    ],
+)
+def test_objective_checkpoint_detects_modified_trial_and_choice_evidence(
+    inputs, mutation, message
+):
+    graph = _graph()
+    checkpoint = list(
+        iter_tool_workflow_selection(*inputs, objective=graph, max_new_trials=3)
+    )[-1].to_dict()
+    if mutation == "selected_index":
+        checkpoint[mutation] = 0
+    else:
+        checkpoint[mutation][0] = "f" * 64
+    saved = ToolWorkflowSelectionCheckpoint.from_dict(checkpoint)
+    with pytest.raises(ReplayMismatchError, match=message):
+        next(
+            iter_tool_workflow_selection(
+                *inputs, objective=graph, resume=saved, max_new_trials=0
+            )
+        )
+
+
+def test_checkpoint_baseline_tie_completes_with_one_holdout_trial(inputs):
+    graph = _graph(turn_charge=0)
+    saved = list(
+        iter_tool_workflow_selection(*inputs, objective=graph, max_new_trials=3)
+    )[-1]
+    assert saved.selected_index == 0
+    assert saved.complete
+    assert len(saved.holdout_reports) == 1
+    replayed = complete_tool_workflow_optimization(graph, *inputs, saved)
+    assert replayed.to_dict() == optimize_tool_workflows(graph, *inputs).to_dict()
 
 
 def test_cli_round_trips_graph_objective_and_exports_only_verified_workflows(

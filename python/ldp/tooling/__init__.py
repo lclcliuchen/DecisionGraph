@@ -82,6 +82,7 @@ from .workflow_selection import (
 )
 from .workflow_selection_progress import (
     ToolWorkflowSelectionCheckpoint,
+    complete_tool_workflow_optimization,
     complete_tool_workflow_selection,
     iter_tool_workflow_selection,
 )
@@ -150,6 +151,7 @@ __all__ = [
     "capture_tool_workflow",
     "capture_tool_workflow_evaluation",
     "compare_tool_workflows",
+    "complete_tool_workflow_optimization",
     "complete_tool_workflow_selection",
     "complete_tool_workflow_suite",
     "diagnose_tool_workflow_evaluation",
