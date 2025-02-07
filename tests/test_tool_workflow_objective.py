@@ -341,15 +341,8 @@ def test_checkpoint_baseline_tie_completes_with_one_holdout_trial(inputs):
     assert replayed.to_dict() == optimize_tool_workflows(graph, *inputs).to_dict()
 
 
-def test_cli_round_trips_graph_objective_and_exports_only_verified_workflows(
-    tmp_path, capsys
-):
-    graph = _EXAMPLES / "delivery.workflow-utility.graph.json"
-    candidate = _EXAMPLES / "delivery.batch.tool-workflow.json"
-    source_bytes = graph.read_bytes()
-    report = tmp_path / "delivery-optimization.json"
-    winner = tmp_path / "selected.workflow.json"
-    args = [
+def _cli_arguments(graph, report):
+    return [
         str(graph),
         *(
             str(_EXAMPLES / name)
@@ -362,12 +355,23 @@ def test_cli_round_trips_graph_objective_and_exports_only_verified_workflows(
         ),
         str(report),
         "--candidate",
-        str(candidate),
+        str(_EXAMPLES / "delivery.batch.tool-workflow.json"),
         "--model-turn-budget",
         "40",
         "--tool-call-budget",
         "32",
     ]
+
+
+def test_cli_round_trips_graph_objective_and_exports_only_verified_workflows(
+    tmp_path, capsys
+):
+    graph = _EXAMPLES / "delivery.workflow-utility.graph.json"
+    candidate = _EXAMPLES / "delivery.batch.tool-workflow.json"
+    source_bytes = graph.read_bytes()
+    report = tmp_path / "delivery-optimization.json"
+    winner = tmp_path / "selected.workflow.json"
+    args = _cli_arguments(graph, report)
     assert main(["tool-workflow-optimize", *args]) == 0
     summary = json.loads(capsys.readouterr().out)
     assert summary["selected_index"] == 1
@@ -383,3 +387,31 @@ def test_cli_round_trips_graph_objective_and_exports_only_verified_workflows(
     winner.unlink()
     assert main([*replay, str(winner)]) == 1
     assert not winner.exists()
+
+
+def test_cli_recovers_graph_optimization_and_protects_the_objective_file(
+    tmp_path, capsys
+):
+    graph = _EXAMPLES / "delivery.workflow-utility.graph.json"
+    source_bytes = graph.read_bytes()
+    checkpoint = tmp_path / "delivery-checkpoint.json"
+    report = tmp_path / "recovered-optimization.json"
+    direct = tmp_path / "direct-optimization.json"
+    args = _cli_arguments(graph, checkpoint)
+    stage = ["tool-workflow-optimize-stage", *args]
+    replay = ["replay-tool-workflow-optimization-stage", *args]
+    assert main([*stage, "--max-new-trials", "2"]) == 0
+    observed = json.loads(capsys.readouterr().out)
+    assert observed["selected_index"] == 1
+    assert observed["completed_training_trials"] == 2
+    assert observed["completed_holdout_trials"] == 0
+    assert main([*replay, "--report-out", str(report)]) == 1
+    assert "checkpoint is incomplete" in capsys.readouterr().err
+    assert not report.exists()
+    assert main([*stage, "--resume", "--max-new-trials", "2"]) == 0
+    assert json.loads(capsys.readouterr().out)["complete"] is True
+    assert main([*replay, "--report-out", str(graph)]) == 1
+    assert graph.read_bytes() == source_bytes
+    assert main([*replay, "--report-out", str(report)]) == 0
+    assert main(["tool-workflow-optimize", *_cli_arguments(graph, direct)]) == 0
+    assert report.read_bytes() == direct.read_bytes()

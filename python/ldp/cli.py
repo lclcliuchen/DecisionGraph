@@ -72,6 +72,7 @@ from .tooling import (
     capture_tool_workflow,
     capture_tool_workflow_evaluation,
     compare_tool_workflows,
+    complete_tool_workflow_optimization,
     complete_tool_workflow_selection,
     complete_tool_workflow_suite,
     diagnose_tool_workflow_evaluation,
@@ -710,9 +711,26 @@ def _workflow_selection_parsers(
         "replay-tool-workflow-optimization",
         help="verify workflow utilities and optionally export the frozen winner",
     )
-    for parser in (optimize, replay_objective):
+    optimize_stage = add_parser(
+        "tool-workflow-optimize-stage",
+        help="checkpoint completed trials bound to a workflow objective",
+    )
+    replay_objective_stage = add_parser(
+        "replay-tool-workflow-optimization-stage",
+        help="verify a graph-bound workflow checkpoint",
+    )
+    for parser in (optimize, replay_objective, optimize_stage, replay_objective_stage):
         parser.add_argument("graph", type=Path)
-    for parser in (select, replay, stage, replay_stage, optimize, replay_objective):
+    for parser in (
+        select,
+        replay,
+        stage,
+        replay_stage,
+        optimize,
+        replay_objective,
+        optimize_stage,
+        replay_objective_stage,
+    ):
         for name in ("episode", "baseline", "training", "holdout"):
             parser.add_argument(name, type=Path)
         parser.add_argument("--candidate", action="append", type=Path, required=True)
@@ -726,16 +744,18 @@ def _workflow_selection_parsers(
     for parser in (optimize, replay_objective):
         parser.add_argument("report", type=Path)
         parser.set_defaults(handler=_tool_workflow_optimization)
-    for parser in (stage, replay_stage):
+    for parser in (stage, replay_stage, optimize_stage, replay_objective_stage):
         parser.add_argument("checkpoint", type=Path)
         parser.set_defaults(handler=_tool_workflow_selection_stage)
-    stage.add_argument(
-        "--resume", action="store_true", help="extend the verified trial prefix"
-    )
-    stage.add_argument("--max-new-trials", type=int, default=1)
-    replay_stage.add_argument(
-        "--report-out", type=Path, help="export the completed selection report"
-    )
+    for parser in (stage, optimize_stage):
+        parser.add_argument(
+            "--resume", action="store_true", help="extend the verified trial prefix"
+        )
+        parser.add_argument("--max-new-trials", type=int, default=1)
+    for parser in (replay_stage, replay_objective_stage):
+        parser.add_argument(
+            "--report-out", type=Path, help="export the completed selection report"
+        )
     for parser in (replay, replay_objective):
         parser.add_argument(
             "--selected-out", type=Path, help="write the verified selected workflow"
@@ -2080,7 +2100,14 @@ def _tool_workflow_selection_stage(command: argparse.Namespace) -> dict[str, obj
     )
     arguments = (episode, baseline, candidates, training, holdout)
     sources = _workflow_selection_sources(command)
-    if command.command == "tool-workflow-select-stage":
+    objective = None
+    if (graph_path := getattr(command, "graph", None)) is not None:
+        objective = DecisionGraph.from_dict(_read_tool_json(graph_path))
+        sources = (graph_path, *sources)
+    if command.command in {
+        "tool-workflow-select-stage",
+        "tool-workflow-optimize-stage",
+    }:
         _protect_inputs(command.checkpoint, *sources)
         previous = (
             ToolWorkflowSelectionCheckpoint.from_dict(
@@ -2094,6 +2121,7 @@ def _tool_workflow_selection_stage(command: argparse.Namespace) -> dict[str, obj
             limits=limits,
             resume=previous,
             max_new_trials=command.max_new_trials,
+            objective=objective,
         ):
             _write_tool_document(
                 command.checkpoint, progress.to_dict(), "workflow selection checkpoint"
@@ -2106,13 +2134,24 @@ def _tool_workflow_selection_stage(command: argparse.Namespace) -> dict[str, obj
     if command.report_out is None:
         next(
             iter_tool_workflow_selection(
-                *arguments, limits=limits, resume=progress, max_new_trials=0
+                *arguments,
+                limits=limits,
+                resume=progress,
+                max_new_trials=0,
+                objective=objective,
             )
         )
     else:
         _protect_inputs(command.report_out, *sources, command.checkpoint)
-        report = complete_tool_workflow_selection(*arguments, progress, limits=limits)
-        _write_tool_document(command.report_out, report.to_dict(), "workflow selection")
+        if objective is None:
+            document = complete_tool_workflow_selection(
+                *arguments, progress, limits=limits
+            ).to_dict()
+        else:
+            document = complete_tool_workflow_optimization(
+                objective, *arguments, progress, limits=limits
+            ).to_dict()
+        _write_tool_document(command.report_out, document, "workflow selection")
     return progress.summary()
 
 
