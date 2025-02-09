@@ -66,6 +66,27 @@ configuration fixed. [PyTorch reproducibility notes](https://docs.pytorch.org/do
 scalar policies. The trace's `graph_sha256` identifies the actor architecture
 and weights. Resume state and optimizer settings are kept in the checkpoint.
 
+### Inspect recorded neural policy traces
+
+Use `--neural` with the saved checkpoint and the environment passed to
+`neural-sample`. Corpus commands restore the actor and freeze its CPU
+float64 action probabilities using the same path as neural replay.
+
+```sh
+python -m ldp.policy_trace_corpus inspect actor.json examples/service.neural.uncertain.json \
+  neural.trace.jsonl --neural
+python -m ldp.policy_trace_corpus select actor.json examples/service.neural.uncertain.json \
+  neural.trace.jsonl neural.selected.jsonl --neural --min-seed 21 --max-seed 23
+ldp replay-neural actor.json examples/service.neural.uncertain.json neural.selected.jsonl
+python -m ldp.policy_trace_corpus explain actor.json examples/service.neural.uncertain.json \
+  neural.trace.jsonl --neural --episode episode-1 --step 1
+```
+
+Inspection reports starting seeds, returns, terminations, and the selected
+trace hash. Explanation shows how the sampled action compares with the
+available first actions when the actor follows its fixed policy through the
+remaining horizon. See [standalone trace options](stochastic-policies.md#inspect-standalone-policy-traces).
+
 ### Train from the actor's own rollouts
 
 `neural-policy-train` samples from a frozen actor for each training minibatch.

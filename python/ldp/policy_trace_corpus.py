@@ -1,4 +1,4 @@
-"""Replay and filter standalone policy-sample JSONL traces offline."""
+"""Replay and filter standalone scalar or neural policy JSONL traces offline."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ _MAX_TRACE_EPISODES = 4096
 
 
 def _read_episodes(
-    payload: bytes, policy: CategoricalPolicy
+    payload: bytes, policy: PolicyDistribution
 ) -> tuple[PolicyEpisode, ...]:
     episodes = []
     identities: set[str] = set()
@@ -82,18 +82,25 @@ class PolicyTraceCorpus:
     def from_payload(
         cls, graph: DecisionGraph, environment: PolicyEnvironment, payload: bytes
     ) -> PolicyTraceCorpus:
+        return cls._from_distribution(
+            CategoricalPolicy(graph, environment)._distribution, payload
+        )
+
+    @classmethod
+    def _from_distribution(
+        cls, policy: PolicyDistribution, payload: bytes
+    ) -> PolicyTraceCorpus:
         if len(payload) > _MAX_TRACE_BYTES:
             raise FormatError(f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes")
-        policy = CategoricalPolicy(graph, environment)
         episodes = _read_episodes(payload, policy)
         return cls(
-            graph.fingerprint,
-            environment.fingerprint,
+            policy.fingerprint,
+            policy.environment.fingerprint,
             sha256(payload).hexdigest(),
-            frozenset(environment.states),
-            frozenset(environment.actions),
+            frozenset(policy.environment.states),
+            frozenset(policy.environment.actions),
             episodes,
-            policy._distribution,
+            policy,
         )
 
     def _select(
@@ -197,9 +204,19 @@ def _commands() -> argparse.ArgumentParser:
         "explain", help="explain expected action values for a verified episode"
     )
     for command in (inspect, select, explain):
-        command.add_argument("graph", type=Path)
+        command.add_argument(
+            "policy_path",
+            metavar="policy",
+            type=Path,
+            help="policy graph or neural checkpoint",
+        )
         command.add_argument("environment_path", metavar="environment", type=Path)
         command.add_argument("trace", type=Path)
+        command.add_argument(
+            "--neural",
+            action="store_true",
+            help="read the policy as a neural checkpoint",
+        )
     for command in (inspect, select):
         command.add_argument(
             "--unique-seeds",
@@ -213,25 +230,43 @@ def _commands() -> argparse.ArgumentParser:
     return parser
 
 
+def _neural_distribution(
+    checkpoint: Path, environment: PolicyEnvironment
+) -> PolicyDistribution:
+    try:
+        from .neural import NeuralCheckpoint
+    except ModuleNotFoundError as error:
+        if error.name != "torch":
+            raise
+        raise FormatError(
+            "neural policies require PyTorch. Install ldp[neural]."
+        ) from error
+    return NeuralCheckpoint.load(checkpoint).actor().bind(environment)
+
+
 def _run(options: argparse.Namespace) -> dict[str, object]:
     from .cli import _protect_inputs, _read_bounded_json
 
-    graph = DecisionGraph.from_dict(
-        _read_bounded_json(options.graph, label="policy graph")
-    )
     environment = PolicyEnvironment.from_dict(
         _read_bounded_json(options.environment_path, label="policy environment")
     )
     with options.trace.open("rb") as source:
         payload = source.read(_MAX_TRACE_BYTES + 1)
-    corpus = PolicyTraceCorpus.from_payload(graph, environment, payload)
+    if options.neural:
+        policy = _neural_distribution(options.policy_path, environment)
+        corpus = PolicyTraceCorpus._from_distribution(policy, payload)
+    else:
+        graph = DecisionGraph.from_dict(
+            _read_bounded_json(options.policy_path, label="policy graph")
+        )
+        corpus = PolicyTraceCorpus.from_payload(graph, environment, payload)
     if options.command == "explain":
         return corpus.explain(options.episode, step=options.step)
     selection = _filter_arguments(options)
     if options.command == "inspect":
         return corpus.audit(selection, unique_seeds=options.unique_seeds)
     _protect_inputs(
-        options.output, options.graph, options.environment_path, options.trace
+        options.output, options.policy_path, options.environment_path, options.trace
     )
     return corpus.export(selection, options.output, unique_seeds=options.unique_seeds)
 
