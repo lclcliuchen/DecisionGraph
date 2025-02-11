@@ -390,6 +390,31 @@ ldp replay-tool-workflow-optimization "$graph" "$episode" "$baseline" "$training
   --tool-call-budget 32 --selected-out delivery.optimized.workflow.json
 ```
 
+The scored selection can also resume between completed trials. Each checkpoint
+binds the objective graph, ordered programs, suites, budgets, and a digest of
+each trial's evaluation and utility traces. The winner is saved before
+holdout starts. Resume reruns recorded trials to verify their evidence and
+restarts an interrupted trial at its beginning.
+
+```sh
+graph=examples/delivery.workflow-utility.graph.json
+episode=examples/delivery.workflow-episode.json
+baseline=examples/delivery.sequential.tool-workflow.json
+batch=examples/delivery.batch.tool-workflow.json
+training=examples/delivery.selection-training.tool-workflow-suite.json
+holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
+ldp tool-workflow-optimize-stage "$graph" "$episode" "$baseline" "$training" "$holdout" \
+  delivery.optimization.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
+  --tool-call-budget 32 --max-new-trials 2
+ldp tool-workflow-optimize-stage "$graph" "$episode" "$baseline" "$training" "$holdout" \
+  delivery.optimization.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
+  --tool-call-budget 32 --resume --max-new-trials 2
+ldp replay-tool-workflow-optimization-stage "$graph" "$episode" "$baseline" "$training" "$holdout" \
+  delivery.optimization.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
+  --tool-call-budget 32 --report-out delivery.restored.optimization.json
+cmp delivery.optimization.json delivery.restored.optimization.json
+```
+
 ### Bind a decision graph as a tool
 
 A `graph` tool declares an `ldp.graph.v2` document, a selected `output`, and a
