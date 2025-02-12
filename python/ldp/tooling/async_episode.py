@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
-from typing import Protocol
+from collections.abc import Mapping, Sequence
+from typing import Protocol, TypeVar
 
 from ldp.experiment import ReplayMismatch
 from ldp.formats import encode
@@ -30,6 +30,8 @@ from .protocol import (
     ToolCall,
 )
 from .tools import ToolResult, ToolSpec
+
+_Result = TypeVar("_Result")
 
 
 class AsyncToolExecutor(Protocol):
@@ -127,6 +129,10 @@ async def _dispatch_batch(
         asyncio.create_task(_dispatch(call, registry, executor, timeout))
         for call in calls
     ]
+    return await _gather_or_cancel(tasks)
+
+
+async def _gather_or_cancel(tasks: Sequence[asyncio.Task[_Result]]) -> list[_Result]:
     try:
         return await asyncio.gather(*tasks)
     except BaseException:

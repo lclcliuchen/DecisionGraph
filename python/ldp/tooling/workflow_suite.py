@@ -362,13 +362,18 @@ def evaluate_tool_workflow(
     size = 0
     for case, bound in zip(suite.cases, prepared, strict=True):
         observed = _case_result(case, run_tool_workflow(bound))
-        size += len(encode(observed.to_dict()))
-        if size > _MAX_REPORT_BYTES:
-            raise FormatError("tool workflow evaluation exceeds its report size limit")
+        size = _evaluation_size(size, observed)
         results.append(observed)
     report = ToolWorkflowEvaluation(suite, episode, workflow, tuple(results))
     _check_report_size(report.to_dict())
     return report
+
+
+def _evaluation_size(size: int, observed: WorkflowCaseResult) -> int:
+    accumulated = size + len(encode(observed.to_dict()))
+    if accumulated > _MAX_REPORT_BYTES:
+        raise FormatError("tool workflow evaluation exceeds its report size limit")
+    return accumulated
 
 
 def verify_tool_workflow_evaluation(

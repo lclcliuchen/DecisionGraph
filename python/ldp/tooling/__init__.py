@@ -94,6 +94,7 @@ from .workflow_suite import (
     evaluate_tool_workflow,
     verify_tool_workflow_evaluation,
 )
+from .workflow_suite_async import evaluate_tool_workflow_async
 from .workflow_suite_progress import (
     ToolWorkflowSuiteProgress,
     complete_tool_workflow_suite,
@@ -156,6 +157,7 @@ __all__ = [
     "complete_tool_workflow_suite",
     "diagnose_tool_workflow_evaluation",
     "evaluate_tool_workflow",
+    "evaluate_tool_workflow_async",
     "iter_tool_fixture",
     "iter_tool_fixture_async",
     "iter_tool_workflow",
