@@ -164,6 +164,26 @@ skips the required inventory checks. The suite checkpoint saves both completed
 cases and the current case's attempts. A verified complete checkpoint produces
 the same report as a single run.
 
+#### Evaluate local cases concurrently
+
+The Python API `evaluate_tool_workflow_async` accepts an `AsyncToolExecutor`.
+`case_workers` caps concurrent cases and `tool_concurrency` caps calls to the
+shared executor across all active cases. The defaults are one case and one
+tool call. The optional `tool_timeout` covers admission to the executor and
+execution. A failed or cancelled evaluation cancels the remaining case
+coroutines and awaits their cleanup.
+
+The report preserves the suite's case order and the original call order
+inside each tool group. Executor results are checked against the declared
+local tools. The ordinary verifier can read the asynchronous report.
+
+```sh
+python examples/evaluate_workflows_async.py
+```
+
+The example evaluates two delivery orders through a single-threaded executor
+and verifies both outcomes and all eight calls.
+
 #### Inspect failed task requirements
 
 `tool-workflow-diagnose` replays a saved evaluation and writes the exact
