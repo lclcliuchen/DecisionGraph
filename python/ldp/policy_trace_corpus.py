@@ -22,7 +22,7 @@ from .policy_corpus import (
     _trace_filter_arguments,
 )
 from .policy_records import PolicyEpisode
-from .policy_trace_diagnostics import explain_policy_episode
+from .policy_trace_diagnostics import _explain_policy_episode
 from .records import record_id, write_traces
 from .values import FormatError
 
@@ -68,7 +68,7 @@ def _export_digest(episodes: Sequence[PolicyEpisode]) -> str:
 
 @dataclass(frozen=True, slots=True)
 class PolicyTraceCorpus:
-    """Policy traces verified against one graph and one finite environment."""
+    """Policy traces verified against one policy and one finite environment."""
 
     graph_sha256: str
     environment_sha256: str
@@ -77,6 +77,8 @@ class PolicyTraceCorpus:
     actions: frozenset[str]
     episodes: tuple[PolicyEpisode, ...]
     _policy: PolicyDistribution = field(repr=False, compare=False)
+    _masks: tuple[tuple[str, tuple[str, ...]], ...] = field(default=(), repr=False)
+    _domain_sha256: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_payload(
@@ -88,7 +90,12 @@ class PolicyTraceCorpus:
 
     @classmethod
     def _from_distribution(
-        cls, policy: PolicyDistribution, payload: bytes
+        cls,
+        policy: PolicyDistribution,
+        payload: bytes,
+        *,
+        masks: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        domain_sha256: str | None = None,
     ) -> PolicyTraceCorpus:
         if len(payload) > _MAX_TRACE_BYTES:
             raise FormatError(f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes")
@@ -101,7 +108,15 @@ class PolicyTraceCorpus:
             frozenset(policy.environment.actions),
             episodes,
             policy,
+            masks,
+            domain_sha256,
         )
+
+    def _source_binding(self) -> dict[str, str]:
+        binding = {"source_trace_sha256": self.source_trace_sha256}
+        if self._domain_sha256 is not None:
+            binding["domain_sha256"] = self._domain_sha256
+        return binding
 
     def _select(
         self, selection: PolicyCorpusFilter, unique_seeds: bool
@@ -140,7 +155,7 @@ class PolicyTraceCorpus:
             "schema": "ldp.policy-trace-corpus-audit.v2",
             "graph_sha256": self.graph_sha256,
             "environment_sha256": self.environment_sha256,
-            "source_trace_sha256": self.source_trace_sha256,
+            **self._source_binding(),
             "verified_episodes": len(self.episodes),
             "distinct_seeds": len(seeds),
             "repeated_seeds": [
@@ -184,8 +199,10 @@ class PolicyTraceCorpus:
         if episode is None:
             raise FormatError(f"policy trace corpus has no episode {name!r}")
         return {
-            **explain_policy_episode(self._policy, episode, step=step),
-            "source_trace_sha256": self.source_trace_sha256,
+            **_explain_policy_episode(
+                self._policy, episode, step=step, masks=dict(self._masks)
+            ),
+            **self._source_binding(),
         }
 
 
@@ -212,10 +229,16 @@ def _commands() -> argparse.ArgumentParser:
         )
         command.add_argument("environment_path", metavar="environment", type=Path)
         command.add_argument("trace", type=Path)
-        command.add_argument(
+        policy = command.add_mutually_exclusive_group()
+        policy.add_argument(
             "--neural",
             action="store_true",
             help="read the policy as a neural checkpoint",
+        )
+        policy.add_argument(
+            "--neural-domain",
+            action="store_true",
+            help="read a neural checkpoint and an on-policy rollout domain with masks",
         )
     for command in (inspect, select):
         command.add_argument(
@@ -230,36 +253,48 @@ def _commands() -> argparse.ArgumentParser:
     return parser
 
 
-def _neural_distribution(
-    checkpoint: Path, environment: PolicyEnvironment
-) -> PolicyDistribution:
+def _neural_corpus(
+    checkpoint: Path, environment: object, payload: bytes, *, use_domain: bool
+) -> PolicyTraceCorpus:
     try:
-        from .neural import NeuralCheckpoint
+        from .neural import NeuralCheckpoint, NeuralRolloutDomain
     except ModuleNotFoundError as error:
         if error.name != "torch":
             raise
         raise FormatError(
             "neural policies require PyTorch. Install ldp[neural]."
         ) from error
-    return NeuralCheckpoint.load(checkpoint).actor().bind(environment)
+    actor = NeuralCheckpoint.load(checkpoint).actor()
+    if use_domain:
+        domain = NeuralRolloutDomain.from_dict(environment)
+        return PolicyTraceCorpus._from_distribution(
+            domain.bind(actor),
+            payload,
+            masks=domain.masks,
+            domain_sha256=domain.fingerprint,
+        )
+    policy = actor.bind(PolicyEnvironment.from_dict(environment))
+    return PolicyTraceCorpus._from_distribution(policy, payload)
 
 
 def _run(options: argparse.Namespace) -> dict[str, object]:
     from .cli import _protect_inputs, _read_bounded_json
 
-    environment = PolicyEnvironment.from_dict(
-        _read_bounded_json(options.environment_path, label="policy environment")
-    )
+    label = "neural rollout domain" if options.neural_domain else "policy environment"
+    environment = _read_bounded_json(options.environment_path, label=label)
     with options.trace.open("rb") as source:
         payload = source.read(_MAX_TRACE_BYTES + 1)
-    if options.neural:
-        policy = _neural_distribution(options.policy_path, environment)
-        corpus = PolicyTraceCorpus._from_distribution(policy, payload)
+    if options.neural or options.neural_domain:
+        corpus = _neural_corpus(
+            options.policy_path, environment, payload, use_domain=options.neural_domain
+        )
     else:
         graph = DecisionGraph.from_dict(
             _read_bounded_json(options.policy_path, label="policy graph")
         )
-        corpus = PolicyTraceCorpus.from_payload(graph, environment, payload)
+        corpus = PolicyTraceCorpus.from_payload(
+            graph, PolicyEnvironment.from_dict(environment), payload
+        )
     if options.command == "explain":
         return corpus.explain(options.episode, step=options.step)
     selection = _filter_arguments(options)

@@ -35,15 +35,18 @@ def _explain_step(
     recorded: PolicyStep,
     ordinal: int,
     values: list[dict[str, float]],
+    masks: Mapping[str, tuple[str, ...]],
 ) -> dict[str, object]:
     remaining = policy.environment.horizon - ordinal + 1
     state = recorded.state
     futures = values[remaining - 1]
     state_value = values[remaining][state]
     by_action = policy.environment.states[state].actions
+    available = masks.get(state)
+    actions = by_action if available is None else available
     estimates = {
-        action: _expected_action(policy, outcomes, futures)
-        for action, outcomes in by_action.items()
+        action: _expected_action(policy, by_action[action], futures)
+        for action in actions
     }
     finite = {action: value for action, value in estimates.items() if value is not None}
     best = max(finite.values()) if len(finite) == len(estimates) else None
@@ -61,7 +64,7 @@ def _explain_step(
                 "policy_probability": policy.probabilities[state][action],
                 "expected_return": estimates[action],
             }
-            for action in sorted(by_action)
+            for action in sorted(estimates)
         ],
         "best_actions": None
         if best is None
@@ -78,6 +81,16 @@ def explain_policy_episode(
     policy: PolicyDistribution, episode: PolicyEpisode, *, step: int | None = None
 ) -> dict[str, object]:
     """Replay an episode and explain one-action alternatives under its fixed policy tail."""
+    return _explain_policy_episode(policy, episode, step=step, masks={})
+
+
+def _explain_policy_episode(
+    policy: PolicyDistribution,
+    episode: PolicyEpisode,
+    *,
+    step: int | None,
+    masks: Mapping[str, tuple[str, ...]],
+) -> dict[str, object]:
     policy.verify(episode)
     if step is None:
         positions = range(1, len(episode.steps) + 1)
@@ -97,7 +110,7 @@ def explain_policy_episode(
         "horizon": policy.environment.horizon,
         "termination": "terminal" if episode.terminated else "horizon",
         "steps": [
-            _explain_step(policy, episode.steps[index - 1], index, values)
+            _explain_step(policy, episode.steps[index - 1], index, values, masks)
             for index in positions
         ],
     }

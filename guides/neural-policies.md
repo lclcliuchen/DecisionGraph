@@ -132,6 +132,45 @@ The centered update uses the difference between the observed trajectory and
 the behavior policy's expected return. With seed 21, the frozen actor's
 held-out expected return rises from about 0.685 to 1.307 in eight updates.
 
+### Inspect masked holdout traces
+
+For a trained holdout cohort, extract the exact domain from its manifest and
+its traces from the report. The saved actor from the completed run binds this
+cohort. Baseline and training traces can have different frozen actor identities.
+
+```sh
+episode_id=$(python - <<'PY'
+import json
+from pathlib import Path
+
+manifest = json.loads(Path("examples/service.neural-on-policy.json").read_bytes())
+report = json.loads(Path("run.json").read_bytes())
+holdout = manifest["holdout"][0]
+Path("holdout.domain.json").write_text(json.dumps(holdout["domain"]), encoding="utf-8")
+traces = [
+    row["trace"] for row in report["observations"]
+    if (row["split"], row["policy"], row["environment"])
+    == ("holdout", "trained", holdout["id"])
+]
+Path("holdout.trace.jsonl").write_text(
+    "".join(json.dumps(trace) + "\n" for trace in traces), encoding="utf-8"
+)
+print(traces[0]["id"])
+PY
+)
+python -m ldp.policy_trace_corpus inspect actor.json holdout.domain.json \
+  holdout.trace.jsonl --neural-domain
+python -m ldp.policy_trace_corpus select actor.json holdout.domain.json \
+  holdout.trace.jsonl holdout.selected.jsonl --neural-domain --unique-seeds
+python -m ldp.policy_trace_corpus explain actor.json holdout.domain.json \
+  holdout.trace.jsonl --neural-domain --episode "$episode_id"
+```
+
+Receipts include the canonical `domain_sha256`. Each restricted trace binds
+its actor, environment, and action availability. Explanation compares legal
+first actions, including those with an action probability rounded to zero,
+under the original masked policy for the rest of the horizon.
+
 ### Reuse a frozen rollout batch
 
 `rollout_reuse` sets the number of optimizer updates per sampled batch, from

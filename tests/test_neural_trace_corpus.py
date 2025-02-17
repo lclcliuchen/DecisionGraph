@@ -1,4 +1,5 @@
 import hashlib
+import math
 import os
 import subprocess
 import sys
@@ -13,13 +14,14 @@ from ldp.formats import decode
 from ldp.policy import CategoricalPolicy, PolicyEnvironment
 from ldp.policy_records import PolicyEpisode
 from ldp.policy_trace_corpus import main
-from ldp.records import read_records, write_traces
+from ldp.records import read_records, write_document, write_traces
 
 _ROOT = Path(__file__).resolve().parents[1]
 _EXAMPLES = _ROOT / "examples"
 _SETTINGS = _EXAMPLES / "service.neural.trainer.json"
 _ENVIRONMENT = _EXAMPLES / "service.neural.uncertain.json"
 _GRAPH = _EXAMPLES / "service.policy.graph.json"
+_ON_POLICY = _EXAMPLES / "service.neural-on-policy.json"
 
 
 @pytest.fixture
@@ -135,6 +137,182 @@ def test_wrong_frozen_checkpoint_rejected_before_export(
     assert output.read_bytes() == b"previous output\n"
 
 
+def test_on_policy_trained_holdout_neural_domain_audit(tmp_path, capsys):
+    pytest.importorskip("torch")
+    from ldp.neural import NeuralCheckpoint, NeuralRolloutDomain
+
+    settings = decode(_ON_POLICY.read_bytes())
+    settings.update(epochs=1, repetitions=2)
+    manifest, report = tmp_path / "manifest.json", tmp_path / "report.json"
+    checkpoint = tmp_path / "actor.json"
+    write_document(manifest, settings)
+    assert (
+        ldp_main((
+            "neural-policy-train",
+            str(manifest),
+            str(tmp_path / "progress.sqlite3"),
+            str(report),
+            "--actor",
+            str(checkpoint),
+        ))
+        == 0
+    )
+    assert ldp_main(("replay-neural-policy-train", str(manifest), str(report))) == 0
+    capsys.readouterr()
+    source = settings["holdout"][0]
+    capture = decode(report.read_bytes())["observations"]
+    episodes = tuple(
+        PolicyEpisode.from_dict(row["trace"])
+        for row in capture
+        if (row["split"], row["policy"], row["environment"])
+        == ("holdout", "trained", source["id"])
+    )
+    assert len(episodes) == 2
+    domain_path, trace = tmp_path / "domain.json", tmp_path / "holdout.jsonl"
+    write_document(domain_path, source["domain"])
+    write_traces(trace, episodes)
+    inputs = (str(checkpoint), str(domain_path), str(trace), "--neural-domain")
+    assert main(("inspect", *inputs)) == 0
+    audit = decode(capsys.readouterr().out.encode())
+    domain = NeuralRolloutDomain.from_dict(source["domain"])
+    policy = domain.bind(NeuralCheckpoint.load(checkpoint).actor())
+    assert audit["verified_episodes"] == len(episodes)
+    assert audit["graph_sha256"] == policy.fingerprint
+    assert audit["environment_sha256"] == domain.environment.fingerprint
+    assert audit["domain_sha256"] == domain.fingerprint
+
+    selected = tmp_path / "selected.jsonl"
+    assert main(("select", *inputs, str(selected))) == 0
+    selection = decode(capsys.readouterr().out.encode())
+    assert selection == {**audit, "written": len(episodes)}
+    assert selected.read_bytes() == trace.read_bytes()
+    for _, episode in read_records(selected, PolicyEpisode.from_dict):
+        policy.verify(episode)
+
+
+@pytest.fixture
+def masked_zero_action(tmp_path):
+    torch = pytest.importorskip("torch")
+    from ldp.neural import NeuralOnPolicyManifest, PolicyTrainer
+
+    raw = decode(_ON_POLICY.read_bytes())
+    domain_document = raw["holdout"][0]["domain"]
+    domain_document["environment"]["states"]["intake"]["actions"]["hold"]["reward"] = (
+        100
+    )
+    manifest = NeuralOnPolicyManifest.from_dict(raw)
+    domain = manifest.holdout["shifted-service"]
+    trainer = PolicyTrainer(manifest.spec, (domain.environment,))
+    with torch.no_grad():
+        for param in trainer.actor.parameters():
+            param.zero_()
+        trainer.actor.biases[-1][trainer.actor.spec.actions.index("defer")] = -1000
+    policy = domain.bind(trainer.actor)
+    episode = policy.sample("masked-case", seed=5)
+    checkpoint = tmp_path / "biased.actor.json"
+    domain_path, trace = tmp_path / "domain.json", tmp_path / "masked.jsonl"
+    trainer.checkpoint().save(checkpoint)
+    write_document(domain_path, domain_document)
+    write_traces(trace, (episode,))
+    return domain, policy, episode, (checkpoint, domain_path, trace)
+
+
+def _path_rewards(policy, state, remaining, forced_action=None):
+    if state is None or remaining == 0:
+        yield 1.0, 0.0
+        return
+    environment = policy.environment
+    actions = (
+        policy.probabilities[state].items()
+        if forced_action is None
+        else ((forced_action, 1.0),)
+    )
+    for action, probability in actions:
+        for outcome in environment.states[state].actions[action]:
+            for tail, reward in _path_rewards(
+                policy, outcome.next_state, remaining - 1
+            ):
+                yield (
+                    probability * outcome.probability * tail,
+                    outcome.reward + environment.discount * reward,
+                )
+
+
+def _expectation(policy, state, remaining, forced_action=None):
+    return math.fsum(
+        mass * reward
+        for mass, reward in _path_rewards(policy, state, remaining, forced_action)
+    )
+
+
+def test_masked_explanation_includes_legal_zero_probability_alternatives(
+    masked_zero_action, capsys
+):
+    domain, policy, episode, paths = masked_zero_action
+    inputs = (*map(str, paths), "--neural-domain", "--episode", episode.id)
+    assert main(("explain", *inputs)) == 0
+    report = decode(capsys.readouterr().out.encode())
+    assert report["domain_sha256"] == domain.fingerprint
+    assert report["graph_sha256"] == policy.fingerprint
+    intro = report["steps"][0]
+    assert intro["best_actions"] == ["defer"]
+    assert intro["actions"][1]["policy_probability"] == 0.0
+    assert _expectation(policy, "intake", 2, "hold") > 100
+    masks = dict(domain.masks)
+    for step, row in zip(episode.steps, report["steps"], strict=True):
+        assert row["observed"] == step.to_dict()
+        remaining = row["remaining_steps"]
+        assert row["expected_policy_return"] == pytest.approx(
+            _expectation(policy, step.state, remaining)
+        )
+        assert tuple(item["action"] for item in row["actions"]) == masks[step.state]
+        for item in row["actions"]:
+            assert item["expected_return"] == pytest.approx(
+                _expectation(policy, step.state, remaining, item["action"])
+            )
+    gap = _expectation(policy, "intake", 2, "defer") - _expectation(
+        policy, "intake", 2, episode.steps[0].action
+    )
+    assert intro["chosen_action_gap"] == pytest.approx(gap)
+    assert main(("explain", *inputs, "--step", "2")) == 0
+    late = decode(capsys.readouterr().out.encode())
+    assert late["steps"] == report["steps"][1:]
+
+
+def test_changed_availability_rejected_even_when_probabilities_match(
+    masked_zero_action, tmp_path, capsys
+):
+    from ldp.neural import NeuralCheckpoint, NeuralRolloutDomain
+
+    domain, policy, _, paths = masked_zero_action
+    checkpoint, domain_path, trace = paths
+    changed = decode(domain_path.read_bytes())
+    changed["available_actions"]["congested"].append("defer")
+    substituted = NeuralRolloutDomain.from_dict(changed)
+    assert substituted.environment.fingerprint == domain.environment.fingerprint
+    assert substituted.fingerprint != domain.fingerprint
+    same_probabilities = substituted.bind(NeuralCheckpoint.load(checkpoint).actor())
+    assert same_probabilities.probabilities == policy.probabilities
+    assert same_probabilities.fingerprint != policy.fingerprint
+    write_document(domain_path, changed)
+    existing = tmp_path / "verified.jsonl"
+    existing.write_bytes(b"previous verified output\n")
+    assert main(("select", *map(str, paths), str(existing), "--neural-domain")) == 1
+    assert "different graph fingerprint" in capsys.readouterr().err
+    assert existing.read_bytes() == b"previous verified output\n"
+    ordinary_environment = tmp_path / "environment.json"
+    write_document(ordinary_environment, changed["environment"])
+    assert (
+        main((
+            "inspect",
+            *map(str, (checkpoint, ordinary_environment, trace)),
+            "--neural",
+        ))
+        == 1
+    )
+    assert "different graph fingerprint" in capsys.readouterr().err
+
+
 def test_graph_trace_audit_and_help_work_without_torch(tmp_path):
     policy = CategoricalPolicy(
         DecisionGraph.from_dict(decode(_GRAPH.read_bytes())),
@@ -176,3 +354,14 @@ def test_graph_trace_audit_and_help_work_without_torch(tmp_path):
     )
     assert missing.returncode == 1
     assert b"neural policies require PyTorch" in missing.stderr
+
+    missing_domain = subprocess.run(  # noqa: S603
+        [*command, "--neural-domain"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert missing_domain.returncode == 1
+    assert b"neural policies require PyTorch" in missing_domain.stderr
