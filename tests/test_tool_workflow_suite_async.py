@@ -6,9 +6,11 @@ from pathlib import Path
 import pytest
 
 from ldp.experiment import ReplayMismatchError
-from ldp.formats import encode
+from ldp.formats import decode, encode
+from ldp.records import write_document
 from ldp.tooling import (
     AsyncToolTimeoutError,
+    AsyncWorkflowSuiteCheckpoint,
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
@@ -213,3 +215,140 @@ def test_async_suite_validates_all_cases_before_starting_an_executor(inputs):
                 episode, workflow, suite, executor=Unexpected()
             )
         )
+
+
+def test_async_suite_recovers_nonprefix_cases_without_reusing_their_executor(
+    inputs, tmp_path
+):
+    path = tmp_path / "async.checkpoint.json"
+    committed_indices = []
+    cleaned = []
+
+    async def interrupt():
+        never = asyncio.Event()
+
+        class SlowFirst:
+            async def execute(self, tool, call):
+                if (
+                    tool.name == "unit_price"
+                    and json.loads(call.arguments)["key"] == "starter"
+                ):
+                    try:
+                        await never.wait()
+                    finally:
+                        cleaned.append(call.id)
+                await asyncio.sleep(0)
+                return tool.execute(call)
+
+        def save(checkpoint):
+            write_document(path, checkpoint.to_dict())
+            indices = [index for index, _ in checkpoint.cases]
+            committed_indices.append(indices)
+            if len(indices) == 2:
+                raise OSError("stop after saving the later cases")
+
+        return await asyncio.wait_for(
+            evaluate_tool_workflow_async(
+                *inputs,
+                executor=SlowFirst(),
+                case_workers=2,
+                tool_concurrency=3,
+                on_checkpoint=save,
+            ),
+            timeout=2,
+        )
+
+    with pytest.raises(OSError, match="stop after saving"):
+        asyncio.run(interrupt())
+    assert committed_indices == [[1], [1, 2]]
+    assert cleaned == ["workflow-read_price"]
+    saved = AsyncWorkflowSuiteCheckpoint.from_dict(decode(path.read_bytes()))
+    assert not saved.complete
+    invoked = []
+
+    class Recover:
+        async def execute(self, tool, call):
+            invoked.append((tool.name, json.loads(call.arguments)))
+            return tool.execute(call)
+
+    resumed = asyncio.run(
+        evaluate_tool_workflow_async(
+            *inputs,
+            executor=Recover(),
+            resume=saved,
+            on_checkpoint=lambda checkpoint: write_document(path, checkpoint.to_dict()),
+        )
+    )
+    assert invoked == [
+        ("unit_price", {"key": "starter"}),
+        ("delivery_fee", {"key": "remote"}),
+        ("multiply", {"left": 12, "right": 6}),
+        ("add", {"left": 72, "right": 7}),
+    ]
+    final = AsyncWorkflowSuiteCheckpoint.from_dict(decode(path.read_bytes()))
+    assert final.complete
+    assert encode(resumed.to_dict()) == encode(
+        evaluate_tool_workflow(*inputs).to_dict()
+    )
+    invoked.clear()
+    again = asyncio.run(
+        evaluate_tool_workflow_async(*inputs, executor=Recover(), resume=final)
+    )
+    assert again == resumed
+    assert invoked == []
+
+
+def test_async_checkpoint_validates_case_binding_before_any_new_execution(inputs):
+    episode, workflow, suite = inputs
+    evaluation = evaluate_tool_workflow(*inputs)
+    checkpoint = AsyncWorkflowSuiteCheckpoint(
+        episode.fingerprint,
+        workflow.fingerprint,
+        suite.fingerprint,
+        len(suite.cases),
+        ((2, evaluation.results[1].trace),),
+    )
+
+    class Unexpected:
+        async def execute(self, _tool, _call):
+            pytest.fail("an invalid checkpoint ran a new tool")
+
+    with pytest.raises(ReplayMismatchError, match="trace binding differs"):
+        asyncio.run(
+            evaluate_tool_workflow_async(
+                *inputs, executor=Unexpected(), resume=checkpoint
+            )
+        )
+    wrong_suite = replace(checkpoint, suite_fingerprint="a" * 64)
+    with pytest.raises(ReplayMismatchError, match="checkpoint inputs differ"):
+        asyncio.run(
+            evaluate_tool_workflow_async(
+                *inputs, executor=Unexpected(), resume=wrong_suite
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("indices", "message"),
+    [
+        ((1, 1), "unique and ordered"),
+        ((2, 1), "unique and ordered"),
+        ((1, 3), "checkpoint case index"),
+    ],
+)
+def test_async_checkpoint_rejects_noncanonical_case_indices(inputs, indices, message):
+    episode, workflow, suite = inputs
+    evaluation = evaluate_tool_workflow(*inputs)
+    document = AsyncWorkflowSuiteCheckpoint(
+        episode.fingerprint,
+        workflow.fingerprint,
+        suite.fingerprint,
+        len(suite.cases),
+        (),
+    ).to_dict()
+    document["cases"] = [
+        {"index": index, "trace": row.trace.to_dict()}
+        for index, row in zip(indices, evaluation.results[:2], strict=True)
+    ]
+    with pytest.raises(FormatError, match=message):
+        AsyncWorkflowSuiteCheckpoint.from_dict(document)

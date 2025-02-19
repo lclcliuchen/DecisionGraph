@@ -95,6 +95,7 @@ from .workflow_suite import (
     verify_tool_workflow_evaluation,
 )
 from .workflow_suite_async import evaluate_tool_workflow_async
+from .workflow_suite_checkpoint import AsyncWorkflowSuiteCheckpoint
 from .workflow_suite_progress import (
     ToolWorkflowSuiteProgress,
     complete_tool_workflow_suite,
@@ -107,6 +108,7 @@ __all__ = [
     "AsyncModelTransport",
     "AsyncToolExecutor",
     "AsyncToolTimeoutError",
+    "AsyncWorkflowSuiteCheckpoint",
     "BoundToolWorkflow",
     "ChatCompletionsTransport",
     "EpisodeLimits",
