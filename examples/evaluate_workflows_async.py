@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ldp.formats import decode, encode
+from ldp.records import write_document
 from ldp.tooling import (
+    AsyncWorkflowSuiteCheckpoint,
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
@@ -16,8 +19,10 @@ from ldp.tooling import (
 )
 from ldp.tooling.protocol import ToolCall
 from ldp.tooling.tools import ToolResult, ToolSpec
+from ldp.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parent
+_MAX_DOCUMENT_BYTES = 32 * 1024 * 1024
 
 
 class CatalogExecutor:
@@ -30,16 +35,34 @@ class CatalogExecutor:
         )
 
 
-def _read(name: str) -> object:
-    return decode((_EXAMPLES / name).read_bytes())
+def _read(path: Path) -> object:
+    with path.open("rb") as source:
+        content = source.read(_MAX_DOCUMENT_BYTES + 1)
+    if len(content) > _MAX_DOCUMENT_BYTES:
+        raise FormatError(f"{path} exceeds the workflow document size limit")
+    return decode(content)
 
 
-async def main() -> None:
-    episode = ToolEpisode.from_dict(_read("delivery.workflow-episode.json"))
-    workflow = ToolWorkflow.from_dict(_read("delivery.batch.tool-workflow.json"))
-    suite = ToolWorkflowSuite.from_dict(
-        _read("delivery.selection-training.tool-workflow-suite.json")
+async def main(checkpoint: Path | None, *, resume: bool) -> None:
+    episode_path = _EXAMPLES / "delivery.workflow-episode.json"
+    workflow_path = _EXAMPLES / "delivery.batch.tool-workflow.json"
+    suite_path = _EXAMPLES / "delivery.selection-training.tool-workflow-suite.json"
+    sources = {path.resolve() for path in (episode_path, workflow_path, suite_path)}
+    if checkpoint is not None and checkpoint.resolve() in sources:
+        raise FormatError("checkpoint output would overwrite a workflow input")
+    episode = ToolEpisode.from_dict(_read(episode_path))
+    workflow = ToolWorkflow.from_dict(_read(workflow_path))
+    suite = ToolWorkflowSuite.from_dict(_read(suite_path))
+    saved = (
+        AsyncWorkflowSuiteCheckpoint.from_dict(_read(checkpoint))
+        if resume and checkpoint is not None
+        else None
     )
+
+    def save(progress: AsyncWorkflowSuiteCheckpoint) -> None:
+        assert checkpoint is not None
+        write_document(checkpoint, progress.to_dict())
+
     with ThreadPoolExecutor(max_workers=1) as pool:
         report = await evaluate_tool_workflow_async(
             episode,
@@ -48,6 +71,8 @@ async def main() -> None:
             case_workers=2,
             executor=CatalogExecutor(pool),
             tool_concurrency=2,
+            resume=saved,
+            on_checkpoint=save if checkpoint is not None else None,
         )
     verified = verify_tool_workflow_evaluation(
         episode, workflow, suite, report.to_dict()
@@ -56,4 +81,10 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--resume", action="store_true")
+    command = parser.parse_args()
+    if command.resume and command.checkpoint is None:
+        parser.error("--resume requires --checkpoint")
+    asyncio.run(main(command.checkpoint, resume=command.resume))
