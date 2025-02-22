@@ -184,6 +184,18 @@ python examples/evaluate_workflows_async.py
 The example evaluates two delivery orders through a single-threaded executor
 and verifies both outcomes and all eight calls.
 
+Pass `on_checkpoint` to save a snapshot after each completed asynchronous
+case. The snapshot can contain later cases while an earlier one is still
+running. `resume` verifies all saved cases using the declared local tools
+before starting the remaining cases. An interrupted case starts from its
+beginning. The example writes checkpoints atomically and prints the same
+verified report summary after resuming.
+
+```sh
+python examples/evaluate_workflows_async.py --checkpoint delivery.async.checkpoint.json
+python examples/evaluate_workflows_async.py --checkpoint delivery.async.checkpoint.json --resume
+```
+
 #### Inspect failed task requirements
 
 `tool-workflow-diagnose` replays a saved evaluation and writes the exact
