@@ -134,6 +134,36 @@ explain every visited step. At the horizon the action value includes only
 the immediate reward. A candidate value outside binary64 range is null,
 and the best action and gap are left undefined for that decision.
 
+### Compare recorded visits with model coverage
+
+```sh
+python -m ldp.policy_trace_corpus coverage examples/service.policy.graph.json \
+  examples/service.policy.environment.json sampled-service.trace.jsonl
+python -m ldp.policy_trace_corpus coverage examples/service.policy.graph.json \
+  examples/service.policy.environment.json sampled-service.trace.jsonl --state request
+```
+
+Coverage follows the frozen policy's action and transition probabilities
+from the initial state. It stops on a terminal outcome or at the declared
+horizon. Each decision visit contributes one count, including revisits to
+the same state, regardless of reward or discount. The final outcome also counts.
+The horizon cutoff records a final outcome that still has a successor.
+
+Each row reports the expected count per episode, total recorded count, and
+recorded count per included episode. Terminal and cutoff counts each have a
+maximum of one per episode. A legal action with a positive policy probability
+at a reachable state is `unobserved` when the corpus recorded no visits to it.
+The report separately identifies unavailable mask arms, zero-probability
+legal actions, and states without a supported path within the horizon.
+Expected counts use binary64. A reachable path's mass can round to zero.
+
+The command replays the entire source and counts only the first record for
+each starting seed by default. Use `--include-repeated-seeds` to count repeated
+records as written. `--state` limits displayed rows and uses the same full
+corpus and policy for the totals. A report supports up to 16,384 action and
+outcome rows. These counts describe the supplied seeds and declared model.
+Use `--neural` or `--neural-domain` for the corresponding [neural inputs](neural-policies.md).
+
 ### Collect and resume policy batches
 
 Use `policy-batch` to compare fixed graph policies on seeded training

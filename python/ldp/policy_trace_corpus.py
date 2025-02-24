@@ -22,6 +22,7 @@ from .policy_corpus import (
     _trace_filter_arguments,
 )
 from .policy_records import PolicyEpisode
+from .policy_trace_coverage import _coverage
 from .policy_trace_diagnostics import _explain_policy_episode
 from .records import record_id, write_traces
 from .values import FormatError
@@ -205,6 +206,25 @@ class PolicyTraceCorpus:
             **self._source_binding(),
         }
 
+    def coverage(
+        self, *, state: str | None = None, include_repeated_seeds: bool = False
+    ) -> dict[str, object]:
+        """Compare observed visits with expected counts under the frozen policy."""
+        if not isinstance(include_repeated_seeds, bool):
+            raise FormatError("include_repeated_seeds must be a boolean")
+        return {
+            **_coverage(
+                self._policy,
+                self.episodes,
+                masks=dict(self._masks),
+                state=state,
+                include_repeated_seeds=include_repeated_seeds,
+            ),
+            "graph_sha256": self.graph_sha256,
+            "environment_sha256": self.environment_sha256,
+            **self._source_binding(),
+        }
+
 
 def _commands() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -220,7 +240,10 @@ def _commands() -> argparse.ArgumentParser:
     explain = commands.add_parser(
         "explain", help="explain expected action values for a verified episode"
     )
-    for command in (inspect, select, explain):
+    coverage = commands.add_parser(
+        "coverage", help="compare observed visits with finite-horizon expectations"
+    )
+    for command in (inspect, select, explain, coverage):
         command.add_argument(
             "policy_path",
             metavar="policy",
@@ -250,6 +273,12 @@ def _commands() -> argparse.ArgumentParser:
     select.add_argument("output", type=Path)
     explain.add_argument("--episode", required=True)
     explain.add_argument("--step", type=int)
+    coverage.add_argument("--state", help="show one state's action and outcome rows")
+    coverage.add_argument(
+        "--include-repeated-seeds",
+        action="store_true",
+        help="count every verified trace",
+    )
     return parser
 
 
@@ -297,6 +326,10 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
         )
     if options.command == "explain":
         return corpus.explain(options.episode, step=options.step)
+    if options.command == "coverage":
+        return corpus.coverage(
+            state=options.state, include_repeated_seeds=options.include_repeated_seeds
+        )
     selection = _filter_arguments(options)
     if options.command == "inspect":
         return corpus.audit(selection, unique_seeds=options.unique_seeds)
