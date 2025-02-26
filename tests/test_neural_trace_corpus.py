@@ -1,6 +1,7 @@
 import hashlib
 import math
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ from textwrap import dedent
 
 import pytest
 
+import ldp
 from ldp.cli import main as ldp_main
 from ldp.decision import DecisionGraph
 from ldp.formats import decode
@@ -320,6 +322,12 @@ def test_graph_trace_audit_and_help_work_without_torch(tmp_path):
     )
     trace = tmp_path / "scalar.jsonl"
     write_traces(trace, (policy.sample("scalar-only", seed=3),))
+    isolated = tmp_path / "package-only"
+    shutil.copytree(
+        Path(ldp.__file__).resolve().parent,
+        isolated / "ldp",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
     launcher = dedent("""
         from importlib.util import find_spec
         import sys
@@ -331,21 +339,34 @@ def test_graph_trace_audit_and_help_work_without_torch(tmp_path):
     command = [
         sys.executable,
         "-S",
+        "-P",
         "-c",
         launcher,
         "inspect",
-        str(_GRAPH),
-        str(_ENVIRONMENT),
-        str(trace),
     ]
-    env = {**os.environ, "PYTHONPATH": str(_ROOT / "python")}
+    inputs = (str(_GRAPH), str(_ENVIRONMENT), str(trace))
+    env = {**os.environ, "PYTHONPATH": str(isolated)}
     # The argument vector contains only the interpreter and local test inputs.
+    help_text = subprocess.run(  # noqa: S603
+        [*command, "--help"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    assert b"--neural-domain" in help_text.stdout
     scalar = subprocess.run(  # noqa: S603
-        command, cwd=tmp_path, env=env, capture_output=True, timeout=10, check=True
+        [*command, *inputs],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        timeout=10,
+        check=True,
     )
     assert decode(scalar.stdout)["verified_episodes"] == 1
     missing = subprocess.run(  # noqa: S603
-        [*command, "--neural"],
+        [*command, *inputs, "--neural"],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -356,7 +377,7 @@ def test_graph_trace_audit_and_help_work_without_torch(tmp_path):
     assert b"neural policies require PyTorch" in missing.stderr
 
     missing_domain = subprocess.run(  # noqa: S603
-        [*command, "--neural-domain"],
+        [*command, *inputs, "--neural-domain"],
         cwd=tmp_path,
         env=env,
         capture_output=True,
