@@ -1,0 +1,152 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from ldp.tooling import (
+    ToolEpisode,
+    ToolWorkflow,
+    ToolWorkflowSuite,
+    compare_tool_workflows,
+    propose_tool_workflow_batches,
+)
+
+_EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+def _read(name):
+    return json.loads((_EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+def test_proposes_independent_price_and_fee_without_changing_call_ids_or_contracts():
+    baseline = ToolWorkflow.from_dict(_read("delivery.sequential.tool-workflow.json"))
+    [proposal] = propose_tool_workflow_batches(baseline)
+    assert proposal.call_ids == ("read_price", "read_fee")
+    assert proposal.workflow.start == proposal.group_id
+    assert proposal.workflow.fingerprint != baseline.fingerprint
+    assert proposal.to_dict()["workflow"]["steps"][0]["calls"] == [
+        {
+            "id": "read_price",
+            "tool": "unit_price",
+            "arguments": {"key": {"input": "product"}},
+        },
+        {
+            "id": "read_fee",
+            "tool": "delivery_fee",
+            "arguments": {"key": {"input": "zone"}},
+        },
+    ]
+    episode = ToolEpisode.from_dict(_read("delivery.workflow-episode.json"))
+    suite = ToolWorkflowSuite.from_dict(
+        _read("delivery.selection-training.tool-workflow-suite.json")
+    )
+    measured = compare_tool_workflows(episode, baseline, proposal.workflow, suite)
+    assert (
+        measured.baseline.metrics().matches == measured.candidate.metrics().matches == 2
+    )
+    assert measured.summary()["resource_delta"] == {
+        "model_turns": -2,
+        "model_errors": 0,
+        "tool_calls": 0,
+        "tool_errors": 0,
+    }
+
+
+@pytest.mark.parametrize("change", ["dependency", "different-error-path", "branch"])
+def test_refuses_pairs_that_depend_on_the_first_result_or_route_differently(change):
+    document = _read("delivery.sequential.tool-workflow.json")
+    first, second, *_ = document["steps"]
+    if change == "dependency":
+        second["arguments"]["key"] = {"result": first["id"]}
+    elif change == "different-error-path":
+        second["on_error"] = "calculation_unavailable"
+    else:
+        first["branches"] = [{"equals": 12, "next": "catalog_unavailable"}]
+    source = ToolWorkflow.from_dict(document)
+    expected = [("read_fee", "subtotal")] if change == "different-error-path" else []
+    assert [item.call_ids for item in propose_tool_workflow_batches(source)] == expected
+
+
+def test_multiple_incoming_paths_for_second_call_prevent_grouping():
+    raw = _read("delivery.sequential.tool-workflow.json")
+    raw["start"] = "choose"
+    raw["steps"][2]["arguments"]["left"] = {"input": "quantity"}
+    raw["steps"].insert(
+        0,
+        {
+            "id": "choose",
+            "tool": "unit_price",
+            "arguments": {"key": {"input": "product"}},
+            "next": "read_price",
+            "on_error": "catalog_unavailable",
+            "branches": [{"equals": 12, "next": "read_fee"}],
+        },
+    )
+    assert propose_tool_workflow_batches(ToolWorkflow.from_dict(raw)) == ()
+
+
+def test_redirects_branches_and_error_edges_without_reusing_step_ids():
+    raw = _read("delivery.sequential.tool-workflow.json")
+    for step in raw["steps"]:
+        if step["id"] == "catalog_unavailable":
+            step["id"] = "batch_1"
+        if step.get("on_error") == "catalog_unavailable":
+            step["on_error"] = "batch_1"
+    raw["start"] = "choose"
+    raw["steps"].insert(
+        0,
+        {
+            "id": "choose",
+            "tool": "unit_price",
+            "arguments": {"key": {"input": "product"}},
+            "next": "read_price",
+            "on_error": "read_price",
+            "branches": [{"equals": 12, "next": "read_price"}],
+        },
+    )
+    [proposal] = propose_tool_workflow_batches(ToolWorkflow.from_dict(raw))
+    assert proposal.group_id == "batch_2"
+    assert proposal.workflow.start == "choose"
+    first, group, *_ = proposal.workflow.to_dict()["steps"]
+    assert (
+        first["next"] == first["on_error"] == first["branches"][0]["next"] == "batch_2"
+    )
+    assert group["on_error"] == "batch_1"
+
+
+def test_proposal_order_conforms_to_explicit_bound_and_preserves_input_message():
+    document = {
+        "schema": "ldp.tool-workflow.v2",
+        "start": "first",
+        "inputs": {"product": "label"},
+        "input_message": ["Order for ", {"input": "product"}],
+        "steps": [
+            {
+                "id": name,
+                "tool": "unit_price",
+                "arguments": {"key": {"input": "product"}},
+                "next": successor,
+                "on_error": "failed",
+            }
+            for name, successor in (
+                ("first", "second"),
+                ("second", "third"),
+                ("third", "done"),
+            )
+        ]
+        + [
+            {"id": "done", "answer": ["Completed."]},
+            {"id": "failed", "answer": ["Unavailable."]},
+        ],
+    }
+    workflow = ToolWorkflow.from_dict(document)
+    proposals = propose_tool_workflow_batches(workflow)
+    assert [proposal.call_ids for proposal in proposals] == [
+        ("first", "second"),
+        ("second", "third"),
+    ]
+    assert propose_tool_workflow_batches(workflow, max_candidates=1) == proposals[:1]
+    assert all(
+        proposal.workflow.input_message == workflow.input_message
+        for proposal in proposals
+    )

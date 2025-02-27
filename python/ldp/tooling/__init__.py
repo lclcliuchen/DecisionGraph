@@ -47,6 +47,7 @@ from .workflow import (
     run_tool_workflow_async,
     verify_tool_workflow,
 )
+from .workflow_batching import WorkflowBatchProposal, propose_tool_workflow_batches
 from .workflow_comparison import (
     ToolWorkflowComparison,
     compare_tool_workflows,
@@ -142,6 +143,7 @@ __all__ = [
     "ToolWorkflowSuite",
     "ToolWorkflowSuiteProgress",
     "ToolWorkflowTrace",
+    "WorkflowBatchProposal",
     "WorkflowCallIssue",
     "WorkflowCallMismatch",
     "WorkflowCaseDiagnosis",
@@ -168,6 +170,7 @@ __all__ = [
     "iter_tool_workflow_suite",
     "memory_input_fingerprint",
     "optimize_tool_workflows",
+    "propose_tool_workflow_batches",
     "run_tool_episode",
     "run_tool_episode_async",
     "run_tool_workflow",
