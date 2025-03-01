@@ -3,13 +3,20 @@ from pathlib import Path
 
 import pytest
 
+from ldp.experiment import ReplayMismatchError
+from ldp.formats import encode
 from ldp.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
+    WorkflowSelectionLimits,
     compare_tool_workflows,
+    optimize_tool_workflow_batches,
     propose_tool_workflow_batches,
+    verify_tool_workflow_batch_optimization,
 )
+from ldp.tooling import workflow_batch_optimization as optimizer
+from ldp.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -150,3 +157,114 @@ def test_proposal_order_conforms_to_explicit_bound_and_preserves_input_message()
         proposal.workflow.input_message == workflow.input_message
         for proposal in proposals
     )
+
+
+@pytest.fixture
+def delivery():
+    return (
+        ToolEpisode.from_dict(_read("delivery.workflow-episode.json")),
+        ToolWorkflow.from_dict(_read("delivery.sequential.tool-workflow.json")),
+        ToolWorkflowSuite.from_dict(
+            _read("delivery.selection-training.tool-workflow-suite.json")
+        ),
+        ToolWorkflowSuite.from_dict(
+            _read("delivery.selection-holdout.tool-workflow-suite.json")
+        ),
+    )
+
+
+def _with_unknown_order(split):
+    raw = split.to_dict()
+    first = raw["cases"][0]
+    first["inputs"]["product"] = "unknown-product"
+    first["expected_final"] = "A quote needs a known product and delivery zone."
+    first["expected_calls"] = [{"tool": "unit_price", "error": "unknown_key"}]
+    return ToolWorkflowSuite.from_dict(raw)
+
+
+def test_selects_and_replays_a_faster_batch_with_identical_dispatch_and_results(
+    delivery,
+):
+    limits = WorkflowSelectionLimits(model_turns=40, tool_calls=32)
+    report = optimize_tool_workflow_batches(*delivery, limits=limits)
+    assert report.selected_index == 0
+    assert report.workflow == report.proposals[0].workflow
+    assert report.training[0].saved_turns == report.holdout.saved_turns == 2
+    assert report.training[0].differences == report.holdout.differences == ()
+    assert report.summary()["model_turns"] == 36
+    assert report.summary()["tool_calls"] == 32
+    raw = json.loads(encode(report.to_dict()))
+    assert (
+        verify_tool_workflow_batch_optimization(*delivery, raw, limits=limits) == report
+    )
+    raw["training"][0]["saved_model_turns"] = 5
+    with pytest.raises(ReplayMismatchError, match="differs from deterministic replay"):
+        verify_tool_workflow_batch_optimization(*delivery, raw, limits=limits)
+
+
+def test_heldout_failure_conservatively_retires_faster_training_batch(delivery):
+    episode, baseline, training, holdout = delivery
+    holdout = _with_unknown_order(holdout)
+    report = optimize_tool_workflow_batches(episode, baseline, training, holdout)
+    assert report.selected_index == 0
+    assert report.training[0].improved
+    assert report.holdout.saved_turns == 1
+    [changed] = report.holdout.differences
+    assert changed.case_id == holdout.cases[0].id
+    assert changed.observations == ("dispatch",)
+    assert report.holdout_baseline.metrics.matches == 2
+    assert report.holdout.trial.metrics.matches == 1
+    assert report.workflow == baseline
+    assert report.summary()["accepted"] is False
+
+
+def test_training_dispatch_change_keeps_baseline_and_does_not_run_candidate_holdout(
+    delivery, monkeypatch
+):
+    episode, baseline, training, holdout = delivery
+    training = _with_unknown_order(training)
+    run = optimizer.evaluate_tool_workflow
+    called = []
+
+    def observe(episode, workflow, suite):
+        called.append((workflow.fingerprint, suite.fingerprint))
+        return run(episode, workflow, suite)
+
+    monkeypatch.setattr(optimizer, "evaluate_tool_workflow", observe)
+    report = optimize_tool_workflow_batches(episode, baseline, training, holdout)
+    assert report.selected_index is None
+    assert report.training[0].differences[0].observations == ("dispatch",)
+    assert called == [
+        (baseline.fingerprint, training.fingerprint),
+        (report.proposals[0].workflow.fingerprint, training.fingerprint),
+        (baseline.fingerprint, holdout.fingerprint),
+    ]
+    assert report.workflow == baseline
+
+
+def test_batch_optimizer_leaves_existing_group_when_it_cannot_propose_another(delivery):
+    episode, _, training, holdout = delivery
+    workflow = ToolWorkflow.from_dict(_read("delivery.batch.tool-workflow.json"))
+    result = optimize_tool_workflow_batches(episode, workflow, training, holdout)
+    assert result.selected_index is None
+    assert result.proposals == result.training == ()
+    assert result.workflow == workflow
+    assert result.summary()["model_turns"] == 16
+    assert result.summary()["accepted"] is False
+
+
+def test_batch_optimizer_reserves_budget_before_trial_and_checks_report_inputs(
+    delivery, monkeypatch
+):
+    raw = optimize_tool_workflow_batches(*delivery).to_dict()
+
+    def unexpected(*_args):
+        pytest.fail("trials began without verified inputs and sufficient budget")
+
+    monkeypatch.setattr(optimizer, "evaluate_tool_workflow", unexpected)
+    with pytest.raises(FormatError, match="reserves 40 turns and 32 tool calls"):
+        optimize_tool_workflow_batches(
+            *delivery, limits=WorkflowSelectionLimits(39, 32)
+        )
+    with pytest.raises(ReplayMismatchError, match="inputs differ"):
+        verify_tool_workflow_batch_optimization(*delivery, raw, max_candidates=1)

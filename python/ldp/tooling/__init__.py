@@ -47,6 +47,13 @@ from .workflow import (
     run_tool_workflow_async,
     verify_tool_workflow,
 )
+from .workflow_batch_optimization import (
+    ToolWorkflowBatchOptimization,
+    WorkflowBatchDifference,
+    WorkflowBatchMeasurement,
+    optimize_tool_workflow_batches,
+    verify_tool_workflow_batch_optimization,
+)
 from .workflow_batching import WorkflowBatchProposal, propose_tool_workflow_batches
 from .workflow_comparison import (
     ToolWorkflowComparison,
@@ -133,6 +140,7 @@ __all__ = [
     "ToolSearchSettings",
     "ToolTranscript",
     "ToolWorkflow",
+    "ToolWorkflowBatchOptimization",
     "ToolWorkflowComparison",
     "ToolWorkflowDiagnostics",
     "ToolWorkflowEvaluation",
@@ -143,6 +151,8 @@ __all__ = [
     "ToolWorkflowSuite",
     "ToolWorkflowSuiteProgress",
     "ToolWorkflowTrace",
+    "WorkflowBatchDifference",
+    "WorkflowBatchMeasurement",
     "WorkflowBatchProposal",
     "WorkflowCallIssue",
     "WorkflowCallMismatch",
@@ -169,6 +179,7 @@ __all__ = [
     "iter_tool_workflow_selection",
     "iter_tool_workflow_suite",
     "memory_input_fingerprint",
+    "optimize_tool_workflow_batches",
     "optimize_tool_workflows",
     "propose_tool_workflow_batches",
     "run_tool_episode",
@@ -181,6 +192,7 @@ __all__ = [
     "verify_tool_fixture_progress",
     "verify_tool_search",
     "verify_tool_workflow",
+    "verify_tool_workflow_batch_optimization",
     "verify_tool_workflow_comparison",
     "verify_tool_workflow_diagnostics",
     "verify_tool_workflow_evaluation",
