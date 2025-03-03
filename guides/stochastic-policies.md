@@ -164,6 +164,33 @@ corpus and policy for the totals. A report supports up to 16,384 action and
 outcome rows. These counts describe the supplied seeds and declared model.
 Use `--neural` or `--neural-domain` for the corresponding [neural inputs](neural-policies.md).
 
+### Compare two standalone trace files
+
+Sample the original graph over the seeds used above for `service.trace.jsonl`.
+Supply each policy with its own trace file and use the same environment.
+
+```sh
+ldp policy-sample examples/service.policy.graph.json examples/service.policy.environment.json \
+  baseline.service.trace.jsonl --seed 42 --count 10
+python -m ldp.policy_trace_corpus compare examples/service.policy.graph.json \
+  examples/service.policy.environment.json baseline.service.trace.jsonl \
+  service.trained.json service.trace.jsonl
+```
+
+The command replays both complete files before matching their distinct
+starting seeds. It retains the first record for each seed on each side and
+lists duplicate IDs and unmatched seeds. Each pair records both returns,
+their difference, and the first changed state, action, outcome, or path
+length. The mean uses the matched pairs. With at least two pairs, the
+standard error is the sample standard deviation of the differences divided
+by the square root of the pair count. Empty overlap leaves both statistics
+null. Overflowing differences preserve both recorded returns and leave the
+difference and aggregate statistics null.
+
+Use `--neural` for two frozen checkpoints or `--neural-domain` to bind both
+checkpoints to an on-policy rollout domain with action masks. Each trace then
+has to match its own actor and the shared domain.
+
 ### Collect and resume policy batches
 
 Use `policy-batch` to compare fixed graph policies on seeded training

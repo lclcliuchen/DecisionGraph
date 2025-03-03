@@ -22,6 +22,7 @@ from .policy_corpus import (
     _trace_filter_arguments,
 )
 from .policy_records import PolicyEpisode
+from .policy_trace_compare import compare_policy_traces
 from .policy_trace_coverage import _coverage
 from .policy_trace_diagnostics import _explain_policy_episode
 from .records import record_id, write_traces
@@ -243,15 +244,22 @@ def _commands() -> argparse.ArgumentParser:
     coverage = commands.add_parser(
         "coverage", help="compare observed visits with finite-horizon expectations"
     )
-    for command in (inspect, select, explain, coverage):
+    compare = commands.add_parser(
+        "compare", help="compare independently verified traces on shared seeds"
+    )
+    for command in (inspect, select, explain, coverage, compare):
         command.add_argument(
             "policy_path",
-            metavar="policy",
+            metavar="baseline-policy" if command is compare else "policy",
             type=Path,
             help="policy graph or neural checkpoint",
         )
         command.add_argument("environment_path", metavar="environment", type=Path)
-        command.add_argument("trace", type=Path)
+        command.add_argument(
+            "trace",
+            metavar="baseline-trace" if command is compare else "trace",
+            type=Path,
+        )
         policy = command.add_mutually_exclusive_group()
         policy.add_argument(
             "--neural",
@@ -279,6 +287,8 @@ def _commands() -> argparse.ArgumentParser:
         action="store_true",
         help="count every verified trace",
     )
+    compare.add_argument("candidate_policy", metavar="candidate-policy", type=Path)
+    compare.add_argument("candidate_trace", metavar="candidate-trace", type=Path)
     return parser
 
 
@@ -306,24 +316,49 @@ def _neural_corpus(
     return PolicyTraceCorpus._from_distribution(policy, payload)
 
 
+def _load_corpus(
+    policy_path: Path,
+    environment: object,
+    trace: Path,
+    *,
+    neural: bool,
+    use_domain: bool,
+) -> PolicyTraceCorpus:
+    from .cli import _read_bounded_json
+
+    with trace.open("rb") as source:
+        payload = source.read(_MAX_TRACE_BYTES + 1)
+    if neural or use_domain:
+        return _neural_corpus(policy_path, environment, payload, use_domain=use_domain)
+    graph = DecisionGraph.from_dict(
+        _read_bounded_json(policy_path, label="policy graph")
+    )
+    return PolicyTraceCorpus.from_payload(
+        graph, PolicyEnvironment.from_dict(environment), payload
+    )
+
+
 def _run(options: argparse.Namespace) -> dict[str, object]:
     from .cli import _protect_inputs, _read_bounded_json
 
     label = "neural rollout domain" if options.neural_domain else "policy environment"
     environment = _read_bounded_json(options.environment_path, label=label)
-    with options.trace.open("rb") as source:
-        payload = source.read(_MAX_TRACE_BYTES + 1)
-    if options.neural or options.neural_domain:
-        corpus = _neural_corpus(
-            options.policy_path, environment, payload, use_domain=options.neural_domain
+    corpus = _load_corpus(
+        options.policy_path,
+        environment,
+        options.trace,
+        neural=options.neural,
+        use_domain=options.neural_domain,
+    )
+    if options.command == "compare":
+        candidate = _load_corpus(
+            options.candidate_policy,
+            environment,
+            options.candidate_trace,
+            neural=options.neural,
+            use_domain=options.neural_domain,
         )
-    else:
-        graph = DecisionGraph.from_dict(
-            _read_bounded_json(options.policy_path, label="policy graph")
-        )
-        corpus = PolicyTraceCorpus.from_payload(
-            graph, PolicyEnvironment.from_dict(environment), payload
-        )
+        return compare_policy_traces(corpus, candidate)
     if options.command == "explain":
         return corpus.explain(options.episode, step=options.step)
     if options.command == "coverage":
