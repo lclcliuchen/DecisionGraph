@@ -1,0 +1,18 @@
+{
+  "schema": "ldp.tool-workflow-suite.v2",
+  "id": "delivery-batching-risk",
+  "cases": [
+    {
+      "id": "unknown-one-local",
+      "inputs": {"product": "unknown-product", "quantity": 1, "zone": "local"},
+      "expected_final": "A quote needs a known product and delivery zone.",
+      "expected_calls": [{"tool": "unit_price", "error": "unknown_key"}]
+    },
+    {
+      "id": "sensor-three-remote",
+      "inputs": {"product": "sensor", "quantity": 3, "zone": "remote"},
+      "expected_final": "Delivered total: 35.5.",
+      "expected_calls": [{"tool": "unit_price"}, {"tool": "delivery_fee"}, {"tool": "multiply"}, {"tool": "add"}]
+    }
+  ]
+}

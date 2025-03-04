@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import encode
 from ldp.tooling import (
@@ -268,3 +269,48 @@ def test_batch_optimizer_reserves_budget_before_trial_and_checks_report_inputs(
         )
     with pytest.raises(ReplayMismatchError, match="inputs differ"):
         verify_tool_workflow_batch_optimization(*delivery, raw, max_candidates=1)
+
+
+@pytest.mark.parametrize(
+    ("holdout", "accepted"),
+    [
+        ("delivery.selection-holdout.tool-workflow-suite.json", True),
+        ("delivery.batching-risk.tool-workflow-suite.json", False),
+    ],
+)
+def test_cli_replays_batch_trial_and_exports_only_the_accepted_workflow(
+    tmp_path, capsys, holdout, accepted
+):
+    baseline = _EXAMPLES / "delivery.sequential.tool-workflow.json"
+    source = baseline.read_bytes()
+    output = tmp_path / "batch-optimization.json"
+    selected = tmp_path / "selected.tool-workflow.json"
+    args = [
+        str(_EXAMPLES / "delivery.workflow-episode.json"),
+        str(baseline),
+        str(_EXAMPLES / "delivery.selection-training.tool-workflow-suite.json"),
+        str(_EXAMPLES / holdout),
+        str(output),
+        "--model-turn-budget",
+        "40",
+        "--tool-call-budget",
+        "32",
+    ]
+    assert main(["tool-workflow-batch-optimize", *args]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["accepted"] is accepted
+    assert summary["selected_index"] == 0
+    replay = ["replay-tool-workflow-batch-optimization", *args, "--selected-out"]
+    assert main([*replay, str(baseline)]) == 1
+    assert baseline.read_bytes() == source
+    assert main([*replay, str(selected)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 2, **summary}
+    chosen = ToolWorkflow.from_dict(json.loads(selected.read_bytes()))
+    assert chosen.fingerprint == summary["workflow_sha256"]
+    assert (chosen == ToolWorkflow.from_dict(json.loads(source))) is not accepted
+    document = json.loads(output.read_bytes())
+    document["summary"]["accepted"] = not accepted
+    output.write_text(encode(document), encoding="utf-8")
+    saved = selected.read_bytes()
+    assert main([*replay, str(selected)]) == 1
+    assert selected.read_bytes() == saved

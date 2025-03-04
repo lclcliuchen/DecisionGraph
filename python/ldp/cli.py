@@ -81,6 +81,7 @@ from .tooling import (
     iter_tool_workflow,
     iter_tool_workflow_selection,
     iter_tool_workflow_suite,
+    optimize_tool_workflow_batches,
     optimize_tool_workflows,
     run_tool_episode,
     run_tool_workflow,
@@ -88,6 +89,7 @@ from .tooling import (
     verify_tool_episode,
     verify_tool_fixture_progress,
     verify_tool_workflow,
+    verify_tool_workflow_batch_optimization,
     verify_tool_workflow_comparison,
     verify_tool_workflow_diagnostics,
     verify_tool_workflow_evaluation,
@@ -152,6 +154,7 @@ def _parser() -> argparse.ArgumentParser:
     _tool_workflow_suite_parsers(commands.add_parser)
     _workflow_comparison_parsers(commands.add_parser)
     _workflow_selection_parsers(commands.add_parser)
+    _workflow_batch_optimization_parsers(commands.add_parser)
     _evaluation_parsers(commands.add_parser)
     return parser
 
@@ -760,6 +763,29 @@ def _workflow_selection_parsers(
         parser.add_argument(
             "--selected-out", type=Path, help="write the verified selected workflow"
         )
+
+
+def _workflow_batch_optimization_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    optimize = add_parser(
+        "tool-workflow-batch-optimize",
+        help="propose and verify workflow call batches on disjoint task suites",
+    )
+    replay = add_parser(
+        "replay-tool-workflow-batch-optimization",
+        help="verify batch observations and optionally export the accepted workflow",
+    )
+    for parser in (optimize, replay):
+        for name in ("episode", "baseline", "training", "holdout", "report"):
+            parser.add_argument(name, type=Path)
+        parser.add_argument("--max-candidates", type=int, default=MAX_CANDIDATES)
+        parser.add_argument(
+            "--model-turn-budget", type=int, default=MAX_SELECTION_TURNS
+        )
+        parser.add_argument("--tool-call-budget", type=int, default=MAX_SELECTION_CALLS)
+        parser.set_defaults(handler=_tool_workflow_batch_optimization)
+    replay.add_argument("--selected-out", type=Path, help="write the verified workflow")
 
 
 def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -2153,6 +2179,41 @@ def _tool_workflow_selection_stage(command: argparse.Namespace) -> dict[str, obj
             ).to_dict()
         _write_tool_document(command.report_out, document, "workflow selection")
     return progress.summary()
+
+
+def _tool_workflow_batch_optimization(command: argparse.Namespace) -> dict[str, object]:
+    sources = (command.episode, command.baseline, command.training, command.holdout)
+    arguments = (
+        ToolEpisode.from_dict(_read_tool_json(command.episode)),
+        ToolWorkflow.from_dict(_read_tool_json(command.baseline)),
+        ToolWorkflowSuite.from_dict(_read_tool_json(command.training)),
+        ToolWorkflowSuite.from_dict(_read_tool_json(command.holdout)),
+    )
+    limits = WorkflowSelectionLimits(
+        command.model_turn_budget, command.tool_call_budget
+    )
+    if command.command == "tool-workflow-batch-optimize":
+        _protect_inputs(command.report, *sources)
+        result = optimize_tool_workflow_batches(
+            *arguments, max_candidates=command.max_candidates, limits=limits
+        )
+        _write_tool_document(
+            command.report, result.to_dict(), "workflow batch optimization"
+        )
+        return result.summary()
+    if command.selected_out is not None:
+        _protect_inputs(command.selected_out, *sources, command.report)
+    result = verify_tool_workflow_batch_optimization(
+        *arguments,
+        _read_tool_json(command.report),
+        max_candidates=command.max_candidates,
+        limits=limits,
+    )
+    if command.selected_out is not None:
+        _write_tool_document(
+            command.selected_out, result.workflow.to_dict(), "selected workflow"
+        )
+    return {"verified": 1 + len(result.training), **result.summary()}
 
 
 def _bind_graph_tool(command: argparse.Namespace) -> dict[str, object]:
