@@ -447,6 +447,41 @@ ldp replay-tool-workflow-optimization-stage "$graph" "$episode" "$baseline" "$tr
 cmp delivery.optimization.json delivery.restored.optimization.json
 ```
 
+#### Propose and validate call batches
+
+`tool-workflow-batch-optimize` proposes adjacent calls that can share a
+request. The second call has one incoming edge and reads no result from the
+first. Both calls share the same error continuation and have no result
+branches. Each proposal keeps the original call IDs and arguments and puts
+the earlier call first in the group.
+
+Training selects the greatest turn saving among proposals that preserve the
+observed stop, final text, typed outputs, model errors, and dispatched
+arguments and results. The frozen candidate must also preserve those
+observations and save turns on holdout. Replay exports the baseline when the
+candidate fails this holdout check.
+
+```sh
+episode=examples/delivery.workflow-episode.json
+baseline=examples/delivery.sequential.tool-workflow.json
+training=examples/delivery.selection-training.tool-workflow-suite.json
+holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
+risk=examples/delivery.batching-risk.tool-workflow-suite.json
+ldp tool-workflow-batch-optimize "$episode" "$baseline" "$training" "$holdout" \
+  delivery.batch-optimization.json --model-turn-budget 40 --tool-call-budget 32
+ldp replay-tool-workflow-batch-optimization "$episode" "$baseline" "$training" "$holdout" \
+  delivery.batch-optimization.json --model-turn-budget 40 --tool-call-budget 32 \
+  --selected-out delivery.grouped.workflow.json
+ldp tool-workflow-batch-optimize "$episode" "$baseline" "$training" "$risk" \
+  delivery.batch-risk.json --model-turn-budget 40 --tool-call-budget 32
+```
+
+The grouped workflow saves one turn per case on the ordinary training and
+holdout orders, with the same four tool calls. In the second holdout suite,
+an unknown product ends the sequential quote after the price call. The
+grouped workflow also dispatches the fee call, so the report rejects that
+proposal even though its final answer is unchanged.
+
 ### Bind a decision graph as a tool
 
 A `graph` tool declares an `ldp.graph.v2` document, a selected `output`, and a
