@@ -158,6 +158,22 @@ def test_proposal_order_conforms_to_explicit_bound_and_preserves_input_message()
         proposal.workflow.input_message == workflow.input_message
         for proposal in proposals
     )
+    longer = propose_tool_workflow_batches(workflow, max_group_size=3)
+    assert [proposal.call_ids for proposal in longer] == [
+        ("first", "second", "third"),
+        ("first", "second"),
+        ("second", "third"),
+    ]
+    assert len(longer[0].workflow.to_dict()["steps"][0]["calls"]) == 3
+    dependent = workflow.to_dict()
+    dependent["steps"][2]["arguments"]["key"] = {"result": "first"}
+    still_independent = propose_tool_workflow_batches(
+        ToolWorkflow.from_dict(dependent), max_group_size=3
+    )
+    assert [proposal.call_ids for proposal in still_independent] == [
+        ("first", "second"),
+        ("second", "third"),
+    ]
 
 
 @pytest.fixture

@@ -10,6 +10,7 @@ from itertools import islice
 from ldp.values import integer
 
 from .evaluation_data import MAX_CANDIDATES
+from .protocol import MAX_CALLS_PER_REPLY
 from .workflow_data import (
     ToolWorkflow,
     _Answer,
@@ -20,10 +21,12 @@ from .workflow_data import (
     _Step,
 )
 
+_DEFAULT_GROUP_SIZE = 2
+
 
 @dataclass(frozen=True, slots=True)
 class WorkflowBatchProposal:
-    call_ids: tuple[str, str]
+    call_ids: tuple[str, ...]
     group_id: str
     workflow: ToolWorkflow
 
@@ -50,17 +53,16 @@ def _redirect(step: _Step, earlier: str, grouped: str) -> _Step:
 
 
 def _proposal(
-    workflow: ToolWorkflow, first: _Invoke, second: _Invoke, group_id: str
+    workflow: ToolWorkflow, calls: tuple[_Invoke, ...], group_id: str
 ) -> WorkflowBatchProposal:
+    first = calls[0]
     group = _CallGroup(
         group_id,
-        (
-            _Call(first.id, first.tool, first.arguments),
-            _Call(second.id, second.tool, second.arguments),
-        ),
-        second.next,
+        tuple(_Call(call.id, call.tool, call.arguments) for call in calls),
+        calls[-1].next,
         first.on_error,
     )
+    removed = {call.id for call in calls[1:]}
     program = workflow.to_dict()
     if workflow.start == first.id:
         program["start"] = group_id
@@ -69,16 +71,40 @@ def _proposal(
             group if step.id == first.id else _redirect(step, first.id, group_id)
         ).to_dict()
         for step in workflow.steps.values()
-        if step.id != second.id
+        if step.id not in removed
     ]
     return WorkflowBatchProposal(
-        (first.id, second.id), group_id, ToolWorkflow.from_dict(program)
+        tuple(call.id for call in calls), group_id, ToolWorkflow.from_dict(program)
     )
 
 
-def _candidate_pairs(
+def _next_independent_call(
+    tail: _Invoke,
+    prior_calls: set[str],
     steps: Mapping[str, _Step],
-) -> Iterator[tuple[_Invoke, _Invoke]]:
+    incoming: Mapping[str, list[tuple[str, bool]]],
+) -> _Invoke | None:
+    successor = steps[tail.next]
+    if (
+        not isinstance(successor, _Invoke)
+        or successor.branches
+        or incoming[successor.id] != [(tail.id, True)]
+        or tail.on_error != successor.on_error
+    ):
+        return None
+    if any(
+        isinstance(binding, _Reference)
+        and binding.source == "result"
+        and binding.name in prior_calls
+        for binding in successor.arguments.values()
+    ):
+        return None
+    return successor
+
+
+def _candidate_groups(
+    steps: Mapping[str, _Step], group_size: int
+) -> Iterator[tuple[_Invoke, ...]]:
     incoming: dict[str, list[tuple[str, bool]]] = defaultdict(list)
     for step in steps.values():
         for target, success in step.successors():
@@ -86,29 +112,32 @@ def _candidate_pairs(
     for first in steps.values():
         if not isinstance(first, _Invoke) or first.branches:
             continue
-        second = steps[first.next]
-        if (
-            not isinstance(second, _Invoke)
-            or second.branches
-            or incoming[second.id] != [(first.id, True)]
-            or first.on_error != second.on_error
-        ):
-            continue
-        reads_first = any(
-            isinstance(binding, _Reference)
-            and binding.source == "result"
-            and binding.name == first.id
-            for binding in second.arguments.values()
-        )
-        if not reads_first:
-            yield first, second
+        group = [first]
+        prior_calls = {first.id}
+        while len(group) < group_size:
+            successor = _next_independent_call(group[-1], prior_calls, steps, incoming)
+            if successor is None:
+                break
+            group.append(successor)
+            prior_calls.add(successor.id)
+        for length in range(len(group), _DEFAULT_GROUP_SIZE - 1, -1):
+            yield tuple(group[:length])
 
 
 def propose_tool_workflow_batches(
-    workflow: ToolWorkflow, *, max_candidates: int = MAX_CANDIDATES
+    workflow: ToolWorkflow,
+    *,
+    max_candidates: int = MAX_CANDIDATES,
+    max_group_size: int = _DEFAULT_GROUP_SIZE,
 ) -> tuple[WorkflowBatchProposal, ...]:
     """Find independent neighbors for measurement without executing a workflow."""
     count = integer(max_candidates, "workflow batch candidates", 1, MAX_CANDIDATES)
+    group_size = integer(
+        max_group_size,
+        "workflow batch group size",
+        _DEFAULT_GROUP_SIZE,
+        MAX_CALLS_PER_REPLY,
+    )
     identities = set(workflow.steps)
     identities.update(
         call.id
@@ -122,6 +151,6 @@ def propose_tool_workflow_batches(
         if (name := f"batch_{index + 1}") not in identities
     )
     return tuple(
-        _proposal(workflow, first, second, group_id)
-        for first, second in islice(_candidate_pairs(workflow.steps), count)
+        _proposal(workflow, calls, group_id)
+        for calls in islice(_candidate_groups(workflow.steps, group_size), count)
     )
