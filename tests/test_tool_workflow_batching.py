@@ -211,6 +211,7 @@ def test_selects_and_replays_a_faster_batch_with_identical_dispatch_and_results(
     assert report.summary()["model_turns"] == 36
     assert report.summary()["tool_calls"] == 32
     raw = json.loads(encode(report.to_dict()))
+    assert "max_group_size" not in raw
     assert (
         verify_tool_workflow_batch_optimization(*delivery, raw, limits=limits) == report
     )
@@ -285,6 +286,44 @@ def test_batch_optimizer_reserves_budget_before_trial_and_checks_report_inputs(
         )
     with pytest.raises(ReplayMismatchError, match="inputs differ"):
         verify_tool_workflow_batch_optimization(*delivery, raw, max_candidates=1)
+
+
+def test_four_independent_catalog_calls_preserve_outputs_and_reduce_turns():
+    inputs = (
+        ToolEpisode.from_dict(_read("inventory.workflow-episode.json")),
+        ToolWorkflow.from_dict(
+            _read("inventory.product-comparison.tool-workflow.json")
+        ),
+        ToolWorkflowSuite.from_dict(
+            _read("inventory.product-comparison-training.tool-workflow-suite.json")
+        ),
+        ToolWorkflowSuite.from_dict(
+            _read("inventory.product-comparison-holdout.tool-workflow-suite.json")
+        ),
+    )
+    limits = WorkflowSelectionLimits(60, 48)
+    result = optimize_tool_workflow_batches(
+        *inputs, max_candidates=3, max_group_size=4, limits=limits
+    )
+    assert [trial.saved_turns for trial in result.training] == [6, 4, 2]
+    assert [len(proposal.call_ids) for proposal in result.proposals] == [4, 3, 2]
+    assert result.selected_index == 0
+    assert result.holdout.trial.metrics.matches == 2
+    assert result.holdout.trial.metrics.model_turns == 4
+    assert result.holdout.trial.metrics.tool_calls == 8
+    assert result.holdout.differences == ()
+    assert result.summary()["model_turns"] == 42
+    assert result.summary()["tool_calls"] == 48
+    report = result.to_dict()
+    assert report["max_group_size"] == 4
+    replay = verify_tool_workflow_batch_optimization(
+        *inputs, report, max_candidates=3, max_group_size=4, limits=limits
+    )
+    assert replay == result
+    with pytest.raises(ReplayMismatchError, match="inputs differ"):
+        verify_tool_workflow_batch_optimization(
+            *inputs, report, max_candidates=3, max_group_size=3, limits=limits
+        )
 
 
 @pytest.mark.parametrize(

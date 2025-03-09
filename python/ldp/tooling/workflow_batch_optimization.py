@@ -13,7 +13,11 @@ from .evaluation import _check_report_size
 from .evaluation_data import MAX_CANDIDATES
 from .tool_expectations import _tool_dispatches
 from .workflow import ToolWorkflowTrace
-from .workflow_batching import WorkflowBatchProposal, propose_tool_workflow_batches
+from .workflow_batching import (
+    _DEFAULT_GROUP_SIZE,
+    WorkflowBatchProposal,
+    propose_tool_workflow_batches,
+)
 from .workflow_data import ToolWorkflow
 from .workflow_selection import (
     _DEFAULT_SELECTION_LIMITS,
@@ -141,6 +145,7 @@ class ToolWorkflowBatchOptimization:
     limits: WorkflowSelectionLimits
     reserved_turns: int
     reserved_calls: int
+    max_group_size: int = _DEFAULT_GROUP_SIZE
 
     @property
     def workflow(self) -> ToolWorkflow:
@@ -173,7 +178,7 @@ class ToolWorkflowBatchOptimization:
         }
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "schema": _SCHEMA,
             "episode_sha256": self.episode_fingerprint,
             "baseline_sha256": self.baseline.fingerprint,
@@ -195,6 +200,9 @@ class ToolWorkflowBatchOptimization:
             "holdout_baseline": self.holdout_baseline.to_dict(),
             "holdout": self.holdout.to_dict(),
         }
+        if self.max_group_size != _DEFAULT_GROUP_SIZE:
+            document["max_group_size"] = self.max_group_size
+        return document
 
 
 def optimize_tool_workflow_batches(
@@ -204,10 +212,13 @@ def optimize_tool_workflow_batches(
     holdout: ToolWorkflowSuite,
     *,
     max_candidates: int = MAX_CANDIDATES,
+    max_group_size: int = _DEFAULT_GROUP_SIZE,
     limits: WorkflowSelectionLimits = _DEFAULT_SELECTION_LIMITS,
 ) -> ToolWorkflowBatchOptimization:
-    """Choose a structurally independent pair on training and validate it on holdout."""
-    proposals = propose_tool_workflow_batches(baseline, max_candidates=max_candidates)
+    """Choose an independent call group on training and validate it on holdout."""
+    proposals = propose_tool_workflow_batches(
+        baseline, max_candidates=max_candidates, max_group_size=max_group_size
+    )
     turns, calls = _reserve(episode, training, holdout, len(proposals) + 1, limits)
     train_baseline = evaluate_tool_workflow(episode, baseline, training)
     measured = tuple(
@@ -242,6 +253,7 @@ def optimize_tool_workflow_batches(
         limits,
         turns,
         calls,
+        max_group_size,
     )
     _check_report_size(result.to_dict())
     return result
@@ -255,10 +267,16 @@ def verify_tool_workflow_batch_optimization(
     raw: object,
     *,
     max_candidates: int = MAX_CANDIDATES,
+    max_group_size: int = _DEFAULT_GROUP_SIZE,
     limits: WorkflowSelectionLimits = _DEFAULT_SELECTION_LIMITS,
 ) -> ToolWorkflowBatchOptimization:
     """Regenerate the proposals and verify measurements, selection and promotion."""
-    report = fields(raw, "workflow batch optimization", required=_FIELDS)
+    report = fields(
+        raw,
+        "workflow batch optimization",
+        required=_FIELDS,
+        optional={"max_group_size"},
+    )
     if report["schema"] != _SCHEMA:
         raise FormatError(f"workflow batch optimization schema must be {_SCHEMA!r}")
     supplied = (
@@ -268,6 +286,7 @@ def verify_tool_workflow_batch_optimization(
         holdout.fingerprint,
         max_candidates,
         limits.to_dict(),
+        max_group_size,
     )
     recorded = tuple(
         report[name]
@@ -280,6 +299,7 @@ def verify_tool_workflow_batch_optimization(
             "limits",
         )
     )
+    recorded += (report.get("max_group_size", _DEFAULT_GROUP_SIZE),)
     if supplied != recorded:
         raise ReplayMismatchError("workflow batch optimization inputs differ")
     try:
@@ -294,6 +314,7 @@ def verify_tool_workflow_batch_optimization(
         training,
         holdout,
         max_candidates=max_candidates,
+        max_group_size=max_group_size,
         limits=limits,
     )
     if document != encode(result.to_dict()):

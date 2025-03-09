@@ -1,0 +1,46 @@
+{
+  "schema": "ldp.tool-workflow.v2",
+  "start": "primary_stock",
+  "inputs": {"primary": "label", "alternate": "label"},
+  "steps": [
+    {
+      "id": "primary_stock",
+      "tool": "stock",
+      "arguments": {"key": {"input": "primary"}},
+      "next": "primary_price",
+      "on_error": "unavailable"
+    },
+    {
+      "id": "primary_price",
+      "tool": "price",
+      "arguments": {"key": {"input": "primary"}},
+      "next": "alternate_stock",
+      "on_error": "unavailable"
+    },
+    {
+      "id": "alternate_stock",
+      "tool": "stock",
+      "arguments": {"key": {"input": "alternate"}},
+      "next": "alternate_price",
+      "on_error": "unavailable"
+    },
+    {
+      "id": "alternate_price",
+      "tool": "price",
+      "arguments": {"key": {"input": "alternate"}},
+      "next": "comparison",
+      "on_error": "unavailable"
+    },
+    {
+      "id": "comparison",
+      "answer": ["Product comparison ready."],
+      "outputs": {
+        "primary_stock": {"result": "primary_stock"},
+        "primary_price": {"result": "primary_price"},
+        "alternate_stock": {"result": "alternate_stock"},
+        "alternate_price": {"result": "alternate_price"}
+      }
+    },
+    {"id": "unavailable", "answer": ["Unable to compare the requested products."]}
+  ]
+}

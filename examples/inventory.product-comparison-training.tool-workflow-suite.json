@@ -1,0 +1,20 @@
+{
+  "schema": "ldp.tool-workflow-suite.v2",
+  "id": "product-comparison-training",
+  "cases": [
+    {
+      "id": "starter-versus-sensor",
+      "inputs": {"primary": "starter", "alternate": "sensor"},
+      "expected_final": "Product comparison ready.",
+      "expected_outputs": {"primary_stock": 12, "primary_price": 12, "alternate_stock": 6, "alternate_price": 9.5},
+      "expected_calls": [{"tool": "stock"}, {"tool": "price"}, {"tool": "stock"}, {"tool": "price"}]
+    },
+    {
+      "id": "sensor-repeated",
+      "inputs": {"primary": "sensor", "alternate": "sensor"},
+      "expected_final": "Product comparison ready.",
+      "expected_outputs": {"primary_stock": 6, "primary_price": 9.5, "alternate_stock": 6, "alternate_price": 9.5},
+      "expected_calls": [{"tool": "stock"}, {"tool": "price"}, {"tool": "stock"}, {"tool": "price"}]
+    }
+  ]
+}
