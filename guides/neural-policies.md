@@ -266,6 +266,38 @@ derived from the saved update count, so a split run reproduces the sequence
 of minibatches. `neural-replay-evaluate` calculates exact rewards for the
 specified finite environments.
 
+### Estimate a frozen target from behavior traces
+
+Use the behavior checkpoint and JSONL from the preceding example. Train a
+second checkpoint as the target, then estimate its returns from the recorded
+behavior episodes and save a report that can be replayed.
+
+```sh
+ldp neural-train examples/service.neural.trainer.json target.json \
+  examples/service.replay.environment.json --steps 1 --resume behavior.json
+python -m ldp.neural_off_policy estimate behavior.json target.json \
+  examples/service.replay.environment.json behavior.trace.jsonl \
+  examples/service.off-policy.json neural.off-policy.json
+python -m ldp.neural_off_policy verify behavior.json target.json \
+  examples/service.replay.environment.json behavior.trace.jsonl \
+  examples/service.off-policy.json neural.off-policy.json
+```
+
+Both commands restore the frozen actors in CPU float64 and replay every
+behavior trajectory. The report includes ordinary and per-decision importance
+estimates, their normalized counterparts, effective sample size, and a scan
+of the target's reachable actions. Settings bound the data and support scan.
+When `model_reference` is enabled, the report also computes the target's exact
+expected return in the declared finite environment. Each starting seed occurs
+once in an accepted source.
+
+For masked traces, pass the extracted rollout domain as the environment
+argument with `--behavior-domain`. Both checkpoints use that domain by
+default. Supply a separate `--target-domain` JSON file to evaluate a revised
+action mask in the same environment. The CLI prints both domain fingerprints.
+If a reachable target action has zero behavior probability, the estimates
+receive `missing_policy_support` and the report records the state and action.
+
 ### Refresh replay priorities from the current actor
 
 Use an existing verified experience buffer and a trainer configuration.

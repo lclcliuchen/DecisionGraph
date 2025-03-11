@@ -23,7 +23,7 @@ from ._importance import (
 )
 from .experiment import ReplayMismatchError
 from .formats import encode, fields
-from .policy import CategoricalPolicy
+from .policy import CategoricalPolicy, PolicyDistribution
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode
 from .records import record_id
 from .values import FormatError, integer
@@ -37,6 +37,7 @@ _MAX_GAP_EXAMPLES = 64
 _MAX_TRACE_BYTES = 64 * 1024 * 1024
 _MAX_REPORT_BYTES = 16 * 1024 * 1024
 _SEAL_BYTES = len(encode({"sha256": "0" * 64})) - 1
+_FrozenPolicy = CategoricalPolicy | PolicyDistribution
 
 
 def _digest(document: object, *, report: bool = False) -> str:
@@ -129,9 +130,7 @@ class SupportDiagnostics:
 
 
 class _SupportScan:
-    def __init__(
-        self, behavior: CategoricalPolicy, target: CategoricalPolicy, limit: int
-    ):
+    def __init__(self, behavior: _FrozenPolicy, target: _FrozenPolicy, limit: int):
         self.behavior = behavior
         self.target = target
         self.limit = limit
@@ -217,7 +216,7 @@ class _VerifiedEpisode:
 
 
 def _verified_episodes(
-    behavior: CategoricalPolicy,
+    behavior: _FrozenPolicy,
     episodes: Iterable[PolicyEpisode],
     settings: OffPolicySettings,
 ) -> tuple[_VerifiedEpisode, ...]:
@@ -318,7 +317,7 @@ class _StepTotals:
 
 
 class _WeightedData:
-    def __init__(self, target: CategoricalPolicy):
+    def __init__(self, target: _FrozenPolicy):
         self.target = target
         horizon = target.environment.horizon
         discount = Decimal(target.environment.discount)
@@ -469,16 +468,24 @@ class OffPolicyReport:
         return {**self._document(), "sha256": self.fingerprint}
 
 
+def _policy_identity(policy: _FrozenPolicy) -> str:
+    return (
+        policy.fingerprint
+        if isinstance(policy, PolicyDistribution)
+        else policy.graph.fingerprint
+    )
+
+
 def _bindings(
-    behavior: CategoricalPolicy, target: CategoricalPolicy, settings: OffPolicySettings
+    behavior: _FrozenPolicy, target: _FrozenPolicy, settings: OffPolicySettings
 ) -> dict[str, str]:
     if behavior.environment.fingerprint != target.environment.fingerprint:
         raise FormatError(
             "off-policy behavior and target must use the same environment"
         )
     return {
-        "behavior_graph_sha256": behavior.graph.fingerprint,
-        "target_graph_sha256": target.graph.fingerprint,
+        "behavior_graph_sha256": _policy_identity(behavior),
+        "target_graph_sha256": _policy_identity(target),
         "environment_sha256": behavior.environment.fingerprint,
         "settings_sha256": _digest(settings.to_dict()),
     }
@@ -491,6 +498,15 @@ def evaluate_off_policy(
     settings: OffPolicySettings,
 ) -> OffPolicyReport:
     """Verify behavior data, check target support, and measure four importance estimators."""
+    return _evaluate_distributions(behavior, target, episodes, settings)
+
+
+def _evaluate_distributions(
+    behavior: _FrozenPolicy,
+    target: _FrozenPolicy,
+    episodes: Iterable[PolicyEpisode],
+    settings: OffPolicySettings,
+) -> OffPolicyReport:
     bindings = _bindings(behavior, target, settings)
     verified = _verified_episodes(behavior, episodes, settings)
     with localcontext(WEIGHT_CONTEXT):
@@ -508,9 +524,13 @@ def evaluate_off_policy(
         if logs
         else ()
     )
-    model_value = (
-        target.objective().expected_return if settings.model_reference else None
-    )
+    model_value = None
+    if settings.model_reference:
+        model_value = (
+            target._value_table()[-1][target.environment.initial]
+            if isinstance(target, PolicyDistribution)
+            else target.objective().expected_return
+        )
     return OffPolicyReport(
         bindings["behavior_graph_sha256"],
         bindings["target_graph_sha256"],
@@ -535,6 +555,16 @@ def verify_off_policy(
     raw_report: object,
 ) -> OffPolicyReport:
     """Check the evidence seal and recompute the audit from the supplied behavior data."""
+    return _verify_distributions(behavior, target, episodes, settings, raw_report)
+
+
+def _verify_distributions(
+    behavior: _FrozenPolicy,
+    target: _FrozenPolicy,
+    episodes: Iterable[PolicyEpisode],
+    settings: OffPolicySettings,
+    raw_report: object,
+) -> OffPolicyReport:
     value = fields(
         raw_report,
         "off-policy report",
@@ -565,7 +595,7 @@ def verify_off_policy(
     sealed = {key: item for key, item in value.items() if key != "sha256"}
     if value["sha256"] != _digest(sealed, report=True):
         raise ReplayMismatchError("off-policy report seal differs")
-    replayed = evaluate_off_policy(behavior, target, episodes, settings)
+    replayed = _evaluate_distributions(behavior, target, episodes, settings)
     if replayed.fingerprint != value["sha256"]:
         raise ReplayMismatchError("off-policy estimates or replay evidence differ")
     return replayed
