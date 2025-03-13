@@ -369,3 +369,51 @@ def test_cli_replays_batch_trial_and_exports_only_the_accepted_workflow(
     saved = selected.read_bytes()
     assert main([*replay, str(selected)]) == 1
     assert selected.read_bytes() == saved
+
+
+def test_cli_binds_the_four_call_search_limit_and_exports_the_completed_group(
+    tmp_path, capsys
+):
+    report = tmp_path / "catalog-batch.json"
+    selected = tmp_path / "catalog-group.workflow.json"
+    inputs = [
+        str(_EXAMPLES / filename)
+        for filename in (
+            "inventory.workflow-episode.json",
+            "inventory.product-comparison.tool-workflow.json",
+            "inventory.product-comparison-training.tool-workflow-suite.json",
+            "inventory.product-comparison-holdout.tool-workflow-suite.json",
+        )
+    ]
+    args = [
+        *inputs,
+        str(report),
+        "--max-candidates",
+        "3",
+        "--model-turn-budget",
+        "60",
+        "--tool-call-budget",
+        "48",
+    ]
+    limit = ["--max-group-size", "4"]
+    assert main(["tool-workflow-batch-optimize", *args, *limit]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["holdout_saved_model_turns"] == 6
+    replay = [
+        "replay-tool-workflow-batch-optimization",
+        *args,
+        "--selected-out",
+        str(selected),
+    ]
+    assert main(replay) == 1
+    assert "inputs differ" in capsys.readouterr().err
+    assert not selected.exists()
+    assert main([*replay, *limit]) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 4, **summary}
+    workflow = json.loads(selected.read_bytes())
+    assert [call["tool"] for call in workflow["steps"][0]["calls"]] == [
+        "stock",
+        "price",
+        "stock",
+        "price",
+    ]

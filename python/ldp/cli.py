@@ -125,6 +125,7 @@ from .tooling.prompt_repair import (
 )
 from .tooling.search import search_tool_episode, verify_tool_search
 from .tooling.search_data import ToolSearchFixtures, ToolSearchSettings
+from .tooling.workflow_batching import _DEFAULT_GROUP_SIZE
 from .tooling.workflow_selection import MAX_SELECTION_CALLS, MAX_SELECTION_TURNS
 from .trust_region import optimize_trust_region, verify_trust_region
 from .tuning import tune_literals
@@ -780,6 +781,12 @@ def _workflow_batch_optimization_parsers(
         for name in ("episode", "baseline", "training", "holdout", "report"):
             parser.add_argument(name, type=Path)
         parser.add_argument("--max-candidates", type=int, default=MAX_CANDIDATES)
+        parser.add_argument(
+            "--max-group-size",
+            type=int,
+            default=_DEFAULT_GROUP_SIZE,
+            help="maximum adjacent calls per proposed group",
+        )
         parser.add_argument(
             "--model-turn-budget", type=int, default=MAX_SELECTION_TURNS
         )
@@ -2195,7 +2202,10 @@ def _tool_workflow_batch_optimization(command: argparse.Namespace) -> dict[str, 
     if command.command == "tool-workflow-batch-optimize":
         _protect_inputs(command.report, *sources)
         result = optimize_tool_workflow_batches(
-            *arguments, max_candidates=command.max_candidates, limits=limits
+            *arguments,
+            max_candidates=command.max_candidates,
+            max_group_size=command.max_group_size,
+            limits=limits,
         )
         _write_tool_document(
             command.report, result.to_dict(), "workflow batch optimization"
@@ -2207,6 +2217,7 @@ def _tool_workflow_batch_optimization(command: argparse.Namespace) -> dict[str, 
         *arguments,
         _read_tool_json(command.report),
         max_candidates=command.max_candidates,
+        max_group_size=command.max_group_size,
         limits=limits,
     )
     if command.selected_out is not None:
