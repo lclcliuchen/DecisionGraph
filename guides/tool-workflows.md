@@ -482,6 +482,29 @@ an unknown product ends the sequential quote after the price call. The
 grouped workflow also dispatches the fee call, so the report rejects that
 proposal even though its final answer is unchanged.
 
+Use `--max-group-size` to consider longer independent chains. The search
+tries the longest group at each starting call first. A later call can read
+inputs and results from earlier steps outside the proposed group. It can
+join the group only when it reads no result from any call already in it.
+Replay uses the same maximum size and candidate limit.
+
+```sh
+episode=examples/inventory.workflow-episode.json
+baseline=examples/inventory.product-comparison.tool-workflow.json
+training=examples/inventory.product-comparison-training.tool-workflow-suite.json
+holdout=examples/inventory.product-comparison-holdout.tool-workflow-suite.json
+ldp tool-workflow-batch-optimize "$episode" "$baseline" "$training" "$holdout" \
+  inventory.batch-optimization.json --max-group-size 4 --max-candidates 3 \
+  --model-turn-budget 60 --tool-call-budget 48
+ldp replay-tool-workflow-batch-optimization "$episode" "$baseline" "$training" "$holdout" \
+  inventory.batch-optimization.json --max-group-size 4 --max-candidates 3 \
+  --model-turn-budget 60 --tool-call-budget 48 --selected-out inventory.grouped.workflow.json
+```
+
+The inventory example groups four stock and price lookups into one request.
+Each case keeps all four typed outputs and takes two model turns, compared
+with five for the sequential program.
+
 ### Bind a decision graph as a tool
 
 A `graph` tool declares an `ldp.graph.v2` document, a selected `output`, and a
