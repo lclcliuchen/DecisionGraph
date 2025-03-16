@@ -298,6 +298,36 @@ action mask in the same environment. The CLI prints both domain fingerprints.
 If a reachable target action has zero behavior probability, the estimates
 receive `missing_policy_support` and the report records the state and action.
 
+### Correct a neural estimate with a working model
+
+Add `--working-model` and supply doubly robust settings to use a separate
+finite model. It shares the logged environment's initial state, state inputs,
+actions, horizon, and discount. Rewards and transitions can differ. This
+example shifts the model reward for allocating at the initial state.
+
+```sh
+python - <<'PY'
+import json
+from pathlib import Path
+
+model = json.loads(Path("examples/service.replay.environment.json").read_bytes())
+model["states"][model["initial"]]["actions"]["allocate"]["reward"] += 0.5
+Path("neural.working-model.json").write_text(json.dumps(model), encoding="utf-8")
+PY
+python -m ldp.neural_off_policy estimate behavior.json target.json \
+  examples/service.replay.environment.json behavior.trace.jsonl \
+  examples/service.doubly-robust.json neural.dr.json --working-model neural.working-model.json
+python -m ldp.neural_off_policy verify behavior.json target.json \
+  examples/service.replay.environment.json behavior.trace.jsonl \
+  examples/service.doubly-robust.json neural.dr.json --working-model neural.working-model.json
+```
+
+The report records the working model's expected return and adds a correction
+from the logged rewards and transitions weighted by each policy ratio
+prefix. `model_reference` separately evaluates the target's exact return
+under the declared logging environment. Verification binds the working model,
+both checkpoint identities, and the replayed behavior traces.
+
 ### Refresh replay priorities from the current actor
 
 Use an existing verified experience buffer and a trainer configuration.

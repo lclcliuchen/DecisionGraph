@@ -6,7 +6,13 @@ import argparse
 import sys
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from .doubly_robust import (
+    DoublyRobustSettings,
+    _evaluate_robust_distributions,
+    _verify_robust_distributions,
+)
 from .formats import decode, encode
 from .off_policy import (
     _MAX_TRACE_BYTES,
@@ -14,9 +20,15 @@ from .off_policy import (
     _evaluate_distributions,
     _verify_distributions,
 )
+from .policy import PolicyEnvironment
 from .policy_records import PolicyEpisode
 from .records import write_document
 from .values import FormatError
+
+if TYPE_CHECKING:
+    from .doubly_robust import DoublyRobustReport
+    from .off_policy import OffPolicyReport
+    from .policy import PolicyDistribution
 
 
 def _commands() -> argparse.ArgumentParser:
@@ -46,6 +58,11 @@ def _commands() -> argparse.ArgumentParser:
             type=Path,
             help="bind the target checkpoint to a separate domain in the same environment",
         )
+        command.add_argument(
+            "--working-model",
+            type=Path,
+            help="use a finite working model and doubly robust settings",
+        )
     return parser
 
 
@@ -66,8 +83,63 @@ def _episodes(path: Path) -> Iterator[PolicyEpisode]:
                 raise FormatError(f"{path}:{line_number}: {error}") from error
 
 
-def _run(options: argparse.Namespace) -> dict[str, object]:
+def _audit(
+    options: argparse.Namespace,
+    behavior: PolicyDistribution,
+    target: PolicyDistribution,
+) -> OffPolicyReport | DoublyRobustReport:
     from .cli import _protect_inputs, _read_bounded_json
+
+    estimate = options.command == "estimate"
+    if estimate:
+        extras = tuple(
+            path
+            for path in (options.target_domain, options.working_model)
+            if path is not None
+        )
+        _protect_inputs(
+            options.report,
+            options.behavior,
+            options.target,
+            options.environment,
+            options.trace,
+            options.settings,
+            *extras,
+        )
+    settings = _read_bounded_json(options.settings, label="off-policy settings")
+    episodes = _episodes(options.trace)
+    saved = (
+        None
+        if estimate
+        else _read_bounded_json(options.report, label="off-policy report")
+    )
+    report: OffPolicyReport | DoublyRobustReport
+    if options.working_model is None:
+        ordinary = OffPolicySettings.from_dict(settings)
+        report = (
+            _evaluate_distributions(behavior, target, episodes, ordinary)
+            if estimate
+            else _verify_distributions(behavior, target, episodes, ordinary, saved)
+        )
+    else:
+        robust = DoublyRobustSettings.from_dict(settings)
+        model = PolicyEnvironment.from_dict(
+            _read_bounded_json(options.working_model, label="working model")
+        )
+        report = (
+            _evaluate_robust_distributions(behavior, target, model, episodes, robust)
+            if estimate
+            else _verify_robust_distributions(
+                behavior, target, model, episodes, robust, saved
+            )
+        )
+    if estimate:
+        write_document(options.report, report.to_dict())
+    return report
+
+
+def _run(options: argparse.Namespace) -> dict[str, object]:
+    from .cli import _read_bounded_json
 
     try:
         from .neural import NeuralCheckpoint, NeuralRolloutDomain
@@ -91,27 +163,9 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
         raise FormatError(
             "off-policy behavior and target must use the same environment"
         )
-    settings = OffPolicySettings.from_dict(
-        _read_bounded_json(options.settings, label="off-policy settings")
-    )
     behavior = behavior_domain.bind(NeuralCheckpoint.load(options.behavior).actor())
     target = target_domain.bind(NeuralCheckpoint.load(options.target).actor())
-    episodes = _episodes(options.trace)
-    if options.command == "estimate":
-        _protect_inputs(
-            options.report,
-            options.behavior,
-            options.target,
-            options.environment,
-            options.trace,
-            options.settings,
-            *((options.target_domain,) if options.target_domain is not None else ()),
-        )
-        report = _evaluate_distributions(behavior, target, episodes, settings)
-        write_document(options.report, report.to_dict())
-    else:
-        saved = _read_bounded_json(options.report, label="off-policy report")
-        report = _verify_distributions(behavior, target, episodes, settings, saved)
+    report = _audit(options, behavior, target)
     return {
         **report.summary(),
         "behavior_domain_sha256": behavior_domain.fingerprint,

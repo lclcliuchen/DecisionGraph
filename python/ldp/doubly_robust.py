@@ -24,15 +24,17 @@ from .off_policy import (
     OffPolicySettings,
     PrefixWeights,
     SupportDiagnostics,
+    _policy_identity,
     _SupportScan,
     _verified_episodes,
     _VerifiedEpisode,
     _WeightedData,
 )
-from .policy import CategoricalPolicy, PolicyEnvironment, Transition
+from .policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment, Transition
 from .values import FormatError, integer
 
 if TYPE_CHECKING:
+    from .off_policy import _FrozenPolicy
     from .policy_records import PolicyEpisode
 
 _SETTINGS_SCHEMA = "ldp.doubly-robust-settings.v2"
@@ -112,8 +114,8 @@ class DoublyRobustSettings:
 
 
 def _bindings(
-    behavior: CategoricalPolicy,
-    target: CategoricalPolicy,
+    behavior: _FrozenPolicy,
+    target: _FrozenPolicy,
     model: PolicyEnvironment,
     settings: DoublyRobustSettings,
 ) -> dict[str, str]:
@@ -139,8 +141,8 @@ def _bindings(
             "working model must preserve the environment's state observations"
         )
     return {
-        "behavior_graph_sha256": behavior.graph.fingerprint,
-        "target_graph_sha256": target.graph.fingerprint,
+        "behavior_graph_sha256": _policy_identity(behavior),
+        "target_graph_sha256": _policy_identity(target),
         "environment_sha256": actual.fingerprint,
         "working_model_sha256": model.fingerprint,
         "settings_sha256": _fingerprint(settings.to_dict()),
@@ -197,9 +199,7 @@ def _action_value(
     return expectation.value
 
 
-def _working_values(
-    target: CategoricalPolicy, model: PolicyEnvironment
-) -> _ModelValues:
+def _working_values(target: _FrozenPolicy, model: PolicyEnvironment) -> _ModelValues:
     discount = Decimal(model.discount)
     future: dict[str, _ModelRow] = {}
     layers = []
@@ -258,7 +258,7 @@ class StepResidual:
 
 
 class _ResidualData:
-    def __init__(self, target: CategoricalPolicy, values: _ModelValues):
+    def __init__(self, target: _FrozenPolicy, values: _ModelValues):
         self.weights = _WeightedData(target)
         self.values = values
         self.discount = Decimal(target.environment.discount)
@@ -381,6 +381,18 @@ def evaluate_doubly_robust(
     settings: DoublyRobustSettings,
 ) -> DoublyRobustReport:
     """Estimate the target return using verified rewards and fixed model residuals."""
+    return _evaluate_robust_distributions(
+        behavior, target, working_model, episodes, settings
+    )
+
+
+def _evaluate_robust_distributions(
+    behavior: _FrozenPolicy,
+    target: _FrozenPolicy,
+    working_model: PolicyEnvironment,
+    episodes: Iterable[PolicyEpisode],
+    settings: DoublyRobustSettings,
+) -> DoublyRobustReport:
     bindings = _bindings(behavior, target, working_model, settings)
     terms = _model_terms(working_model, settings.max_model_terms)
     verified = _verified_episodes(behavior, episodes, settings.trace_limits())
@@ -410,9 +422,13 @@ def evaluate_doubly_robust(
     dataset = _fingerprint([
         [item.weight.id, item.weight.seed, item.weight.fingerprint] for item in evidence
     ])
-    model_reference = (
-        target.objective().expected_return if settings.model_reference else None
-    )
+    model_reference = None
+    if settings.model_reference:
+        model_reference = (
+            target._value_table()[-1][target.environment.initial]
+            if isinstance(target, PolicyDistribution)
+            else target.objective().expected_return
+        )
     return DoublyRobustReport(
         bindings["behavior_graph_sha256"],
         bindings["target_graph_sha256"],
@@ -443,6 +459,19 @@ def verify_doubly_robust(
     raw_report: object,
 ) -> DoublyRobustReport:
     """Verify the seal and recompute the supplied model and residual evidence."""
+    return _verify_robust_distributions(
+        behavior, target, working_model, episodes, settings, raw_report
+    )
+
+
+def _verify_robust_distributions(
+    behavior: _FrozenPolicy,
+    target: _FrozenPolicy,
+    working_model: PolicyEnvironment,
+    episodes: Iterable[PolicyEpisode],
+    settings: DoublyRobustSettings,
+    raw_report: object,
+) -> DoublyRobustReport:
     value = fields(
         raw_report,
         "doubly robust report",
@@ -473,7 +502,7 @@ def verify_doubly_robust(
     sealed = {key: item for key, item in value.items() if key != "sha256"}
     if value["sha256"] != _fingerprint(sealed, report=True):
         raise ReplayMismatchError("doubly robust report seal differs")
-    replayed = evaluate_doubly_robust(
+    replayed = _evaluate_robust_distributions(
         behavior, target, working_model, episodes, settings
     )
     if replayed.fingerprint != value["sha256"]:
