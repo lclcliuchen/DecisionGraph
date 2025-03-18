@@ -18,12 +18,12 @@ from .tool_objective import _ObjectiveScorer
 from .workflow_comparison import ToolWorkflowComparison
 from .workflow_data import ToolWorkflow
 from .workflow_objective import (
-    _EXTRA_INPUTS,
     ToolWorkflowOptimization,
     WorkflowUtility,
     _choose_utility,
     _measure_workflow,
     _optimization_report,
+    _workflow_scorer,
 )
 from .workflow_selection import (
     _DEFAULT_SELECTION_LIMITS,
@@ -266,11 +266,7 @@ def _plan(
 ) -> _SelectionPlan:
     programs = _selection_programs(baseline, candidates)
     reservation = _reserve(episode, training, holdout, len(programs), limits)
-    scorer = (
-        None
-        if objective is None
-        else _ObjectiveScorer(objective, "workflow", extra_inputs=_EXTRA_INPUTS)
-    )
+    scorer = None if objective is None else _workflow_scorer(objective, episode)
     return _SelectionPlan(
         episode, programs, training, holdout, limits, reservation, scorer
     )

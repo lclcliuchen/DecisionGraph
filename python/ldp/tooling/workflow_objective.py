@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -10,11 +11,12 @@ from ldp.decision import DecisionGraph
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import encode, fields
 from ldp.records import Trace
-from ldp.values import FormatError, Kind, integer
+from ldp.values import FormatError, Kind, Value, integer
 
 from .episode import ToolEpisode
 from .evaluation import _check_report_size
 from .evaluation_data import MAX_CANDIDATES
+from .tool_expectations import _tool_dispatches
 from .tool_objective import _ObjectiveScorer, _trial_utility
 from .workflow_comparison import compare_tool_workflows
 from .workflow_data import ToolWorkflow
@@ -32,12 +34,45 @@ from .workflow_selection import (
 from .workflow_suite import (
     ToolWorkflowEvaluation,
     ToolWorkflowSuite,
+    WorkflowCaseResult,
     evaluate_tool_workflow,
 )
 
 _SCHEMA = "ldp.tool-workflow-optimization.v2"
 _FIELDS = _SELECTION_FIELDS | {"graph_sha256", "training_utility", "holdout_utility"}
 _EXTRA_INPUTS = {"outcome_matched": Kind.BOOLEAN, "calls_matched": Kind.BOOLEAN}
+
+
+def _tool_columns(episode: ToolEpisode) -> dict[str, tuple[str, str]]:
+    return {
+        f"tool_{tool.name}_{metric}": (tool.name, metric)
+        for tool in episode.tools
+        for metric in ("calls", "errors")
+    }
+
+
+def _workflow_scorer(graph: DecisionGraph, episode: ToolEpisode) -> _ObjectiveScorer:
+    inputs = {**_EXTRA_INPUTS, **dict.fromkeys(_tool_columns(episode), Kind.NUMBER)}
+    return _ObjectiveScorer(graph, "workflow", extra_inputs=inputs)
+
+
+def _case_observations(
+    row: WorkflowCaseResult, columns: Mapping[str, tuple[str, str]]
+) -> dict[str, Value]:
+    observations: dict[str, Value] = {
+        "outcome_matched": row.outcome_matched,
+        "calls_matched": row.calls_matched,
+    }
+    if columns:
+        counts: Counter[tuple[str, str]] = Counter()
+        for _, call, result in _tool_dispatches(row.trace.transcript):
+            counts[call.name, "calls"] += 1
+            if result.error is not None:
+                counts[call.name, "errors"] += 1
+        observations.update(
+            (name, float(counts[metric])) for name, metric in columns.items()
+        )
+    return observations
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,14 +121,13 @@ class ToolWorkflowOptimization:
 def _measure_workflow(
     scorer: _ObjectiveScorer, evaluation: ToolWorkflowEvaluation
 ) -> WorkflowUtility:
+    columns = {
+        name: metric
+        for name, metric in _tool_columns(evaluation.episode).items()
+        if name in scorer.graph.input_kinds
+    }
     traces = tuple(
-        scorer.case(
-            row._as_evaluated_case(),
-            {
-                "outcome_matched": row.outcome_matched,
-                "calls_matched": row.calls_matched,
-            },
-        )
+        scorer.case(row._as_evaluated_case(), _case_observations(row, columns))
         for row in evaluation.results
     )
     utility, eligible = _trial_utility(traces)
@@ -133,7 +167,7 @@ def optimize_tool_workflows(
     limits: WorkflowSelectionLimits = _DEFAULT_SELECTION_LIMITS,
 ) -> ToolWorkflowOptimization:
     """Maximize eligible mean training utility and measure the frozen holdout pair."""
-    scorer = _ObjectiveScorer(graph, "workflow", extra_inputs=_EXTRA_INPUTS)
+    scorer = _workflow_scorer(graph, episode)
     programs = _selection_programs(baseline, candidates)
     reservation = _reserve(episode, training, holdout, len(programs), limits)
     measured = []

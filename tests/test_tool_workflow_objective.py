@@ -415,3 +415,181 @@ def test_cli_recovers_graph_optimization_and_protects_the_objective_file(
     assert main([*replay, "--report-out", str(report)]) == 0
     assert main(["tool-workflow-optimize", *_cli_arguments(graph, direct)]) == 0
     assert report.read_bytes() == direct.read_bytes()
+
+
+def test_per_tool_cost_selects_a_cheaper_workflow_with_the_same_typed_outcomes():
+    raw_episode = _read("inventory.workflow-episode.json")
+    source = next(tool for tool in raw_episode["tools"] if tool["name"] == "stock")
+    raw_episode["tools"].append({**source, "name": "cached_stock"})
+    episode = ToolEpisode.from_dict(raw_episode)
+
+    def workflow(tool):
+        return ToolWorkflow.from_dict({
+            "schema": "ldp.tool-workflow.v2",
+            "start": "lookup",
+            "inputs": {"product": "label"},
+            "steps": [
+                {
+                    "id": "lookup",
+                    "tool": tool,
+                    "arguments": {"key": {"input": "product"}},
+                    "next": "ready",
+                    "on_error": "missing",
+                },
+                {
+                    "id": "ready",
+                    "answer": ["Stock ready."],
+                    "outputs": {"stock": {"result": "lookup"}},
+                },
+                {"id": "missing", "answer": ["No stock record."]},
+            ],
+        })
+
+    def suite(id_, product, stock):
+        return ToolWorkflowSuite.from_dict({
+            "schema": "ldp.tool-workflow-suite.v2",
+            "id": id_,
+            "cases": [
+                {
+                    "id": product,
+                    "inputs": {"product": product},
+                    "expected_outputs": {"stock": stock},
+                    "expected_calls": [{"tool": "stock"}],
+                }
+            ],
+        })
+
+    graph = DecisionGraph.from_dict({
+        "schema": "ldp.graph.v2",
+        "nodes": [
+            {
+                "id": "outcome",
+                "op": "input",
+                "type": "boolean",
+                "name": "outcome_matched",
+            },
+            {
+                "id": "direct",
+                "op": "input",
+                "type": "number",
+                "name": "tool_stock_calls",
+            },
+            {
+                "id": "cache",
+                "op": "input",
+                "type": "number",
+                "name": "tool_cached_stock_calls",
+            },
+            {"id": "direct_charge", "op": "literal", "value": -2},
+            {"id": "cache_charge", "op": "literal", "value": -0.25},
+            {
+                "id": "direct_cost",
+                "op": "multiply",
+                "args": ["direct", "direct_charge"],
+            },
+            {"id": "cache_cost", "op": "multiply", "args": ["cache", "cache_charge"]},
+            {"id": "utility", "op": "add", "args": ["direct_cost", "cache_cost"]},
+        ],
+        "outputs": {"utility": "utility", "eligible": "outcome"},
+    })
+    args = (
+        episode,
+        workflow("stock"),
+        (workflow("cached_stock"),),
+        suite("training", "starter", 12),
+        suite("holdout", "sensor", 6),
+    )
+    result = optimize_tool_workflows(graph, *args)
+    assert result.selection.selected_index == 1
+    assert [trial.utility for trial in result.training] == [-2, Fraction(-1, 4)]
+    assert [trial.utility for trial in result.holdout] == [-2, Fraction(-1, 4)]
+    assert [item.metrics.tool_calls for item in result.selection.training] == [1, 1]
+    assert [item.metrics.matches for item in result.selection.training] == [1, 0]
+    assert [trial.eligible for trial in result.training] == [True, True]
+    [base] = result.training[0].traces
+    [cached] = result.training[1].traces
+    assert base.case.inputs == {
+        "outcome_matched": True,
+        "tool_stock_calls": 1,
+        "tool_cached_stock_calls": 0,
+    }
+    assert cached.case.inputs == {
+        "outcome_matched": True,
+        "tool_stock_calls": 0,
+        "tool_cached_stock_calls": 1,
+    }
+    checkpoint = list(
+        iter_tool_workflow_selection(*args, max_new_trials=4, objective=graph)
+    )[-1]
+    assert complete_tool_workflow_optimization(graph, *args, checkpoint) == result
+
+
+def test_named_tool_counts_include_errors_and_ignore_undispatched_group_members(inputs):
+    episode, baseline, candidates, training, holdout = inputs
+    episode = replace(episode, limits=replace(episode.limits, tool_errors=1))
+    physical = training.to_dict()
+    first = physical["cases"][0]
+    first["inputs"]["product"] = "missing-product"
+    first["expected_stop"] = "tool_error_budget"
+    del first["expected_final"]
+    del first["expected_outputs"]
+    first["expected_calls"] = [{"tool": "unit_price", "error": "unknown_key"}]
+    training = ToolWorkflowSuite.from_dict(physical)
+    graph = DecisionGraph.from_dict({
+        "schema": "ldp.graph.v2",
+        "nodes": [
+            {
+                "id": "calls",
+                "op": "input",
+                "type": "number",
+                "name": "tool_unit_price_calls",
+            },
+            {
+                "id": "errors",
+                "op": "input",
+                "type": "number",
+                "name": "tool_unit_price_errors",
+            },
+            {
+                "id": "delivery",
+                "op": "input",
+                "type": "number",
+                "name": "tool_delivery_fee_calls",
+            },
+            {"id": "amount", "op": "add", "args": ["calls", "delivery"]},
+            {"id": "utility", "op": "subtract", "args": ["amount", "errors"]},
+        ],
+        "outputs": {"utility": "utility"},
+    })
+    result = optimize_tool_workflows(
+        graph, episode, baseline, candidates, training, holdout
+    )
+    for score in result.training:
+        failed, success = score.traces
+        assert failed.case.inputs == {
+            "tool_unit_price_calls": 1,
+            "tool_unit_price_errors": 1,
+            "tool_delivery_fee_calls": 0,
+        }
+        assert success.case.inputs == {
+            "tool_unit_price_calls": 1,
+            "tool_unit_price_errors": 0,
+            "tool_delivery_fee_calls": 1,
+        }
+        assert score.utility == 1
+
+
+def test_named_tool_metrics_require_the_tool_to_be_declared(inputs, monkeypatch):
+    document = _read("delivery.workflow-utility.graph.json")
+    metric = next(node for node in document["nodes"] if node["id"] == "calls")
+    metric["name"] = "tool_unregistered_cost_calls"
+    graph = DecisionGraph.from_dict(document)
+
+    def unexpected_training(*_args):
+        pytest.fail("an objective for an undeclared tool reached a workflow trial")
+
+    monkeypatch.setattr(objective_runner, "evaluate_tool_workflow", unexpected_training)
+    with pytest.raises(FormatError, match="tool_unregistered_cost_calls"):
+        optimize_tool_workflows(graph, *inputs)
+    with pytest.raises(FormatError, match="tool_unregistered_cost_calls"):
+        next(iter_tool_workflow_selection(*inputs, objective=graph))
