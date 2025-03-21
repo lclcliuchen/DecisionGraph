@@ -401,6 +401,18 @@ The graph can read boolean `matched`, `completed`, `outcome_matched`, and
 output requirements. Call matching uses the ordered dispatched tools and
 expected error classes. The graph inputs are observations from the case run.
 
+The graph can also read `tool_<name>_calls` and `tool_<name>_errors` for a
+declared tool. These numeric inputs count dispatched calls and results with an
+error, including zero when the tool was unused. The cost example checks the
+typed stock value and chooses the cached lookup at a cost of 0.25 per call
+against 2 for the primary lookup. Both workflows make one call. The example
+uses outcome matching as its eligibility gate, and the report records the
+change to the expected tool sequence.
+
+```sh
+python examples/compare_workflow_tool_costs.py
+```
+
 The delivery objective awards 2 for a correct outcome, charges 0.125 per model
 turn and 0.0625 per dispatched call, and requires both outcome and call matches.
 The baseline scores 1.125 and batching scores 1.25 on both sets of delivery
