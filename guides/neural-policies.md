@@ -298,6 +298,19 @@ action mask in the same environment. The CLI prints both domain fingerprints.
 If a reachable target action has zero behavior probability, the estimates
 receive `missing_policy_support` and the report records the state and action.
 
+Add `--support-witness` to `estimate` or `verify` to trace a route to a
+structural support gap. The command finds the earliest unsupported decision
+and selects the most probable target path through that action at that depth.
+The preceding actions have positive probability under both policies,
+and each transition identifies its outcome and probability. Step numbers
+start at zero. The witness reports the log probability of the prefix and
+of the prefix including the final action.
+
+This route comes from the declared policy and environment model. Its
+transitions may be absent from the recorded trajectories. The command's JSON
+summary includes `support_witness` when requested. It is null if the behavior
+policy supports every reachable target action.
+
 ### Correct a neural estimate with a working model
 
 Add `--working-model` and supply doubly robust settings to use a separate

@@ -22,6 +22,7 @@ from .off_policy import (
 )
 from .policy import PolicyEnvironment
 from .policy_records import PolicyEpisode
+from .policy_support_witness import find_support_witness
 from .records import write_document
 from .values import FormatError
 
@@ -62,6 +63,11 @@ def _commands() -> argparse.ArgumentParser:
             "--working-model",
             type=Path,
             help="use a finite working model and doubly robust settings",
+        )
+        command.add_argument(
+            "--support-witness",
+            action="store_true",
+            help="include a modeled path to the first unsupported target action",
         )
     return parser
 
@@ -133,9 +139,22 @@ def _audit(
                 behavior, target, model, episodes, robust, saved
             )
         )
-    if estimate:
-        write_document(options.report, report.to_dict())
     return report
+
+
+def _witness(
+    behavior: PolicyDistribution,
+    target: PolicyDistribution,
+    report: OffPolicyReport | DoublyRobustReport,
+) -> dict[str, object] | None:
+    if not report.support.missing_actions:
+        return None
+    witness = find_support_witness(
+        behavior, target, max_terms=report.support.transition_terms
+    )
+    if witness is None:
+        raise FormatError("support audit found no admissible path to its reported gaps")
+    return witness
 
 
 def _run(options: argparse.Namespace) -> dict[str, object]:
@@ -166,11 +185,16 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
     behavior = behavior_domain.bind(NeuralCheckpoint.load(options.behavior).actor())
     target = target_domain.bind(NeuralCheckpoint.load(options.target).actor())
     report = _audit(options, behavior, target)
-    return {
+    summary = {
         **report.summary(),
         "behavior_domain_sha256": behavior_domain.fingerprint,
         "target_domain_sha256": target_domain.fingerprint,
     }
+    if options.support_witness:
+        summary["support_witness"] = _witness(behavior, target, report)
+    if options.command == "estimate":
+        write_document(options.report, report.to_dict())
+    return summary
 
 
 def main(argv: Sequence[str] | None = None) -> int:
