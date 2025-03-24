@@ -16,7 +16,7 @@ from ldp.values import FormatError, Kind, Value, integer
 from .episode import ToolEpisode
 from .evaluation import _check_report_size
 from .evaluation_data import MAX_CANDIDATES
-from .tool_expectations import _tool_dispatches
+from .tool_expectations import observed_tool_calls
 from .tool_objective import _ObjectiveScorer, _trial_utility
 from .workflow_comparison import compare_tool_workflows
 from .workflow_data import ToolWorkflow
@@ -65,10 +65,10 @@ def _case_observations(
     }
     if columns:
         counts: Counter[tuple[str, str]] = Counter()
-        for _, call, result in _tool_dispatches(row.trace.transcript):
-            counts[call.name, "calls"] += 1
-            if result.error is not None:
-                counts[call.name, "errors"] += 1
+        for call in observed_tool_calls(row.trace.transcript):
+            counts[call.tool, "calls"] += 1
+            if call.error is not None:
+                counts[call.tool, "errors"] += 1
         observations.update(
             (name, float(counts[metric])) for name, metric in columns.items()
         )

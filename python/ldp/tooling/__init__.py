@@ -32,6 +32,7 @@ from .protocol import (
 )
 from .search import ToolSearchReport, search_tool_episode, verify_tool_search
 from .search_data import ToolSearchFixtures, ToolSearchSettings
+from .tool_expectations import ExpectedToolResult
 from .transport import (
     AsyncFixtureTransport,
     ChatCompletionsTransport,
@@ -120,6 +121,7 @@ __all__ = [
     "BoundToolWorkflow",
     "ChatCompletionsTransport",
     "EpisodeLimits",
+    "ExpectedToolResult",
     "FixtureTransport",
     "MemoryEmbeddingTable",
     "MemoryFeedback",

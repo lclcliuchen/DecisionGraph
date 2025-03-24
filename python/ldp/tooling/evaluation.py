@@ -24,7 +24,7 @@ from .evaluation_data import (
 )
 from .memory import document_hash
 from .protocol import digest
-from .tool_expectations import ExpectedToolResult, observed_tool_calls
+from .tool_expectations import ExpectedToolResult, _first_tool_mismatch
 
 __all__ = [
     "PromptSearchSettings",
@@ -175,7 +175,7 @@ def _matched(case: ToolCase, trace: ToolTranscript) -> bool:
     expected = case.expected_calls
     if expected is None and case.expected_tools is not None:
         expected = tuple(ExpectedToolResult(tool) for tool in case.expected_tools)
-    return expected is None or observed_tool_calls(trace) == expected
+    return expected is None or _first_tool_mismatch(expected, trace) is None
 
 
 class _EvaluationRun:

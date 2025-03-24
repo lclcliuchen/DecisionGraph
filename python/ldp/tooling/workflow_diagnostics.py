@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
-from itertools import starmap, zip_longest
+from itertools import starmap
 
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import document_hash, encode, fields
 from ldp.values import FormatError
 
-from .episode import StopReason, ToolEpisode, ToolTranscript
+from .episode import StopReason, ToolEpisode
 from .evaluation import _check_report_size
-from .tool_expectations import ExpectedToolResult, _tool_dispatches
+from .tool_expectations import (
+    WorkflowCallIssue,
+    WorkflowCallMismatch,
+    _first_tool_mismatch,
+)
 from .workflow_data import ToolWorkflow
 from .workflow_suite import (
     ToolWorkflowSuite,
@@ -23,34 +26,16 @@ from .workflow_suite import (
     verify_tool_workflow_evaluation,
 )
 
+__all__ = [
+    "ToolWorkflowDiagnostics",
+    "WorkflowCallIssue",
+    "WorkflowCallMismatch",
+    "WorkflowCaseDiagnosis",
+    "diagnose_tool_workflow_evaluation",
+    "verify_tool_workflow_diagnostics",
+]
+
 _SCHEMA = "ldp.tool-workflow-diagnostics.v2"
-
-
-class WorkflowCallIssue(StrEnum):
-    MISSING_CALL = "missing_call"
-    UNEXPECTED_CALL = "unexpected_call"
-    TOOL_NAME = "tool_name"
-    TOOL_ERROR = "tool_error"
-
-
-@dataclass(frozen=True, slots=True)
-class WorkflowCallMismatch:
-    issue: WorkflowCallIssue
-    index: int
-    expected: ExpectedToolResult | None
-    actual: ExpectedToolResult | None
-    model_turn: int | None = None
-    call_id: str | None = None
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "issue": self.issue,
-            "index": self.index,
-            "expected": self.expected.to_dict() if self.expected else None,
-            "actual": self.actual.to_dict() if self.actual else None,
-            "model_turn": self.model_turn,
-            "call_id": self.call_id,
-        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,30 +98,6 @@ class ToolWorkflowDiagnostics:
         }
 
 
-def _call_mismatch(
-    case: WorkflowCase, transcript: ToolTranscript
-) -> WorkflowCallMismatch | None:
-    for index, (expected, dispatch) in enumerate(
-        zip_longest(case.expected_calls, _tool_dispatches(transcript))
-    ):
-        if dispatch is None:
-            return WorkflowCallMismatch(
-                WorkflowCallIssue.MISSING_CALL, index, expected, None
-            )
-        turn, call, result = dispatch
-        actual = ExpectedToolResult(call.name, result.error)
-        if expected is None:
-            issue = WorkflowCallIssue.UNEXPECTED_CALL
-        elif expected.tool != actual.tool:
-            issue = WorkflowCallIssue.TOOL_NAME
-        elif expected.error != actual.error:
-            issue = WorkflowCallIssue.TOOL_ERROR
-        else:
-            continue
-        return WorkflowCallMismatch(issue, index, expected, actual, turn, call.id)
-    return None
-
-
 def _diagnose_case(
     case: WorkflowCase, row: WorkflowCaseResult
 ) -> WorkflowCaseDiagnosis:
@@ -147,7 +108,7 @@ def _diagnose_case(
         document_hash(row.trace.to_dict()),
         transcript.stop_reason,
         tuple(_outcome_mismatches(case, row.trace)),
-        _call_mismatch(case, transcript),
+        _first_tool_mismatch(case.expected_calls, transcript),
     )
 
 

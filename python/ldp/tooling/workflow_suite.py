@@ -25,7 +25,7 @@ from .protocol import (
     bounded_text,
     token,
 )
-from .tool_expectations import ExpectedToolResult, observed_tool_calls
+from .tool_expectations import ExpectedToolResult, _first_tool_mismatch
 from .workflow import (
     BoundToolWorkflow,
     ToolWorkflowTrace,
@@ -337,7 +337,7 @@ def _output_mismatches(
 
 def _case_result(case: WorkflowCase, trace: ToolWorkflowTrace) -> WorkflowCaseResult:
     outcome = next(_outcome_mismatches(case, trace), None) is None
-    calls = observed_tool_calls(trace.transcript) == case.expected_calls
+    calls = _first_tool_mismatch(case.expected_calls, trace.transcript) is None
     return WorkflowCaseResult(case.fingerprint, trace, outcome, calls)
 
 
