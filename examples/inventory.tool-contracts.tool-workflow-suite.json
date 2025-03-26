@@ -1,0 +1,25 @@
+{
+  "schema": "ldp.tool-workflow-suite.v2",
+  "id": "inventory-tool-contracts",
+  "cases": [
+    {
+      "id": "starter-six",
+      "inputs": {"product": "starter", "quantity": 6},
+      "expected_final": "Order total: 72.0.",
+      "expected_calls": [
+        {"tool": "stock", "arguments": {"key": "starter"}, "value": 12},
+        {"tool": "eligible", "arguments": {"stock": 12, "quantity": 6}, "value": true},
+        {"tool": "price", "arguments": {"key": "starter"}, "value": 12},
+        {"tool": "multiply", "arguments": {"left": 12, "right": 6}, "value": 72}
+      ]
+    },
+    {
+      "id": "unknown-two",
+      "inputs": {"product": "unknown", "quantity": 2},
+      "expected_final": "Unknown product.",
+      "expected_calls": [
+        {"tool": "stock", "error": "unknown_key", "arguments": {"key": "unknown"}}
+      ]
+    }
+  ]
+}
