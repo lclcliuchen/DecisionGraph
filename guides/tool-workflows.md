@@ -222,6 +222,33 @@ ldp replay-tool-workflow-diagnostics "$episode" "$workflow" "$suite" \
 All six quote-only cases first diverge by dispatching `price` where the suite
 expects `stock`. Three cases also return different text.
 
+#### Check intermediate tool arguments and results
+
+An expected call can include an exact `arguments` object and a scalar
+`value` for the successful result. Argument matching uses the complete JSON
+object and preserves scalar types. A call that expects an `error` can
+also check the attempted arguments. Boolean `true` and numeric `1` are
+distinct tool values. Diagnostics describe the first differing argument
+object or result alongside its call ID.
+
+```sh
+episode=examples/inventory.workflow-episode.json
+workflow=examples/inventory.tool-workflow.json
+suite=examples/inventory.tool-contracts.tool-workflow-suite.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" strict-inventory.report.json
+ldp tool-workflow-suite-bind "$episode" "$workflow" "$suite" strict-inventory.native-suite.json
+ldp tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
+  strict-inventory.report.json strict-inventory.reply-cache.json
+ldp tool-evaluate strict-inventory.native-suite.json strict-inventory.reply-cache.json \
+  strict-inventory.native-report.json
+ldp replay-tool-evaluation strict-inventory.native-suite.json strict-inventory.native-report.json \
+  --fixtures strict-inventory.reply-cache.json
+```
+
+The two reports verify a successful four-call quote and an expected unknown
+product error. The native suite keeps the intermediate tool contracts from
+the workflow suite.
+
 #### Verify typed outputs
 
 A final step can declare `outputs` alongside its answer text. Output names
