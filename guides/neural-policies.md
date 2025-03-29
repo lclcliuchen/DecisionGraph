@@ -474,6 +474,9 @@ to also flush as soon as four rows are ready, while allowing up to sixteen
 rows in a forward pass. The preferred size defaults to the maximum. Both modes
 serve admitted requests in arrival order.
 `max_pending` bounds queued plus active rows.
+Calls waiting for capacity get their turns in arrival order. An encoded matrix
+at the front waits for its full row count before later calls can enter. A timeout
+or cancellation removes the waiting call and releases its turn.
 The optional timeout includes waiting for capacity and for the result. Cancelling
 an admitted request drops its result. A native forward already running keeps
 its capacity until completion. Failed rows raise `EvaluationError` without

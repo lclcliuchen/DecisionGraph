@@ -533,6 +533,167 @@ class TestAsyncActor:
 
         asyncio.run(exercise())
 
+    def test_waiting_atomic_matrix_is_admitted_before_later_singles(self, monkeypatch):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            infer = worker_module._infer
+            native_order = []
+
+            def recorded(actor, rows):
+                native_order.extend(float(row[0]) for row in rows)
+                return infer(actor, rows)
+
+            monkeypatch.setattr(worker_module, "_infer", recorded)
+            actor = NeuralActor(declaration(), seed=17)
+            rows = [features(actor.spec, index) for index in range(6)]
+            async with AsyncNeuralActor(
+                actor, max_batch_size=1, max_pending=3
+            ) as worker:
+                active = asyncio.create_task(worker.predict_encoded(rows[0]))
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    matrix = asyncio.create_task(
+                        worker.predict_encoded_batch(torch.stack(rows[1:4]))
+                    )
+                    await asyncio.sleep(0)
+                    later = [
+                        asyncio.create_task(worker.predict_encoded(row))
+                        for row in rows[4:]
+                    ]
+                    await asyncio.sleep(0)
+                    blocked = worker.stats()
+                finally:
+                    release.set()
+                result = (
+                    await active,
+                    *(await matrix),
+                    *(await asyncio.gather(*later)),
+                )
+                assert blocked.pending == blocked.accepted == 1
+                assert native_order == [float(row[0]) for row in rows]
+                for logits, row in zip(result, rows, strict=True):
+                    torch.testing.assert_close(logits, serial(actor, row))
+                counters = worker.stats()
+                assert counters.completed == counters.accepted == 6
+                assert counters.peak_pending == 3
+                assert counters.pending == 0
+
+        asyncio.run(exercise())
+
+    @pytest.mark.parametrize("expiry", ["cancel", "deadline"])
+    def test_head_capacity_waiter_releases_turn_on_interruption(
+        self, monkeypatch, expiry
+    ):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            actor = NeuralActor(declaration(), seed=17)
+            matrix = torch.stack([features(actor.spec, index) for index in range(1, 4)])
+            async with AsyncNeuralActor(
+                actor, max_batch_size=1, max_pending=3
+            ) as worker:
+                held = asyncio.create_task(worker.predict(state(0)))
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    head = asyncio.create_task(
+                        worker.predict_encoded_batch(
+                            matrix, timeout=0.08 if expiry == "deadline" else None
+                        )
+                    )
+                    await asyncio.sleep(0)
+                    follower = asyncio.create_task(worker.predict(state(4)))
+                    await wait_pending(worker, 1)
+                    if expiry == "cancel":
+                        head.cancel()
+                        with pytest.raises(asyncio.CancelledError):
+                            await head
+                    else:
+                        with pytest.raises(TimeoutError):
+                            await head
+                    await wait_pending(worker, 2)
+                    assert worker.stats().accepted == 2
+                    assert not held.done()
+                    assert not follower.done()
+                finally:
+                    release.set()
+                logged = await follower
+                torch.testing.assert_close(
+                    logged, serial(actor, features(actor.spec, 4))
+                )
+                await held
+                counters = worker.stats()
+                assert counters.timed_out == (3 if expiry == "deadline" else 0)
+                assert counters.cancelled == (3 if expiry == "cancel" else 0)
+                assert counters.completed == counters.accepted == 2
+                assert counters.pending == 0
+
+        asyncio.run(exercise())
+
+    def test_close_rejects_capacity_waiters_and_joins_the_active_forward(
+        self, monkeypatch
+    ):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            actor = NeuralActor(declaration(), seed=17)
+            matrix = torch.stack([features(actor.spec, index) for index in range(1, 4)])
+            async with AsyncNeuralActor(
+                actor, max_batch_size=1, max_pending=3
+            ) as worker:
+                held = asyncio.create_task(worker.predict(state(0)))
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    head = asyncio.create_task(worker.predict_encoded_batch(matrix))
+                    await asyncio.sleep(0)
+                    follower = asyncio.create_task(worker.predict(state(4)))
+                    await wait_pending(worker, 1)
+                    close = asyncio.create_task(worker.close(drain=False))
+                    for waiter in (head, follower, held):
+                        with pytest.raises(ActorWorkerClosedError):
+                            await asyncio.wait_for(waiter, 1)
+                    assert not close.done()
+                    assert worker.stats().pending == 1
+                finally:
+                    release.set()
+                await asyncio.wait_for(close, 1)
+                assert worker.stats().accepted == worker.stats().failed == 1
+                assert worker.stats().pending == 0
+
+        asyncio.run(exercise())
+
+    def test_cancellation_after_grant_wakes_the_next_waiter(self, monkeypatch):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            actor = NeuralActor(declaration(), seed=17)
+            async with AsyncNeuralActor(
+                actor, max_batch_size=1, max_pending=2
+            ) as worker:
+                active = asyncio.create_task(worker.predict(state(0)))
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    queued = asyncio.create_task(worker.predict(state(1)))
+                    await wait_pending(worker, 2)
+                    granted = asyncio.create_task(worker.predict(state(2)))
+                    follower = asyncio.create_task(worker.predict(state(3)))
+                    await asyncio.sleep(0)
+                    queued.cancel()
+                    # Removing the queued row grants the head a turn before this
+                    # callback cancels that head, but before the head resumes.
+                    asyncio.get_running_loop().call_soon(granted.cancel)
+                    for task in (queued, granted):
+                        with pytest.raises(asyncio.CancelledError):
+                            await task
+                    await wait_pending(worker, 2)
+                    assert worker.stats().accepted == 3
+                finally:
+                    release.set()
+                await active
+                row = await follower
+                torch.testing.assert_close(row, serial(actor, features(actor.spec, 3)))
+                assert worker.stats().completed == 2
+                assert worker.stats().cancelled == 2
+                assert worker.stats().pending == 0
+
+        asyncio.run(exercise())
+
     def test_encoded_matrix_input_error_is_atomic_and_native_error_is_group_local(self):
         class NonfiniteActor(NeuralActor):
             def forward(self, inputs):
@@ -726,14 +887,18 @@ class TestAsyncActor:
                     ])
                     waiting = asyncio.create_task(worker.predict_encoded_batch(matrix))
                     await wait_pending(worker, 1)
+                    follower = asyncio.create_task(worker.predict(state(3)))
+                    await wait_pending(worker, 1)
                     matrix.resize_(1, matrix.shape[1])
                 finally:
                     release.set()
                 await first
                 with pytest.raises(FormatError, match="metadata changed"):
                     await waiting
+                row = await follower
+                torch.testing.assert_close(row, serial(actor, features(actor.spec, 3)))
                 await worker.drain()
-                assert (worker.stats().accepted, worker.stats().model_calls) == (1, 1)
+                assert (worker.stats().accepted, worker.stats().model_calls) == (2, 2)
 
         asyncio.run(exercise())
 

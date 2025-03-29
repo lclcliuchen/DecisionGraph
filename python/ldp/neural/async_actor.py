@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -201,6 +201,7 @@ class AsyncNeuralActor:
         self.actor_fingerprint = self._actor.fingerprint
         self._queue: deque[_Request] = deque()
         self._active: tuple[_Request, ...] = ()
+        self._admissions: OrderedDict[asyncio.Future[None], int] = OrderedDict()
         self._changed = asyncio.Event()
         self._idle = asyncio.Event()
         self._idle.set()
@@ -240,6 +241,7 @@ class AsyncNeuralActor:
         if not self._pending:
             self._idle.set()
         self._changed.set()
+        self._wake_admission()
 
     @staticmethod
     def _fail(request: _Request, error: Exception) -> None:
@@ -264,11 +266,39 @@ class AsyncNeuralActor:
                 item.result.cancel()
             self._notify()
 
-    async def _wait_for_capacity(self, count: int) -> None:
-        while self._pending + count > self._capacity and not self._closing:
-            self._changed.clear()
-            await self._changed.wait()
+    def _wake_admission(self) -> None:
+        if not self._admissions or self._closing:
+            return
+        turn, count = next(iter(self._admissions.items()))
+        if self._pending + count <= self._capacity and not turn.done():
+            turn.set_result(None)
+
+    def _release_admission(self, turn: asyncio.Future[None] | None) -> None:
+        if turn is not None:
+            self._admissions.pop(turn, None)
+            self._wake_admission()
+
+    def _stop_admission(self) -> None:
+        self._closing = True
+        for turn in self._admissions:
+            if not turn.done():
+                turn.set_result(None)
+        self._admissions.clear()
+
+    async def _wait_for_capacity(self, count: int) -> asyncio.Future[None] | None:
         self._check_open()
+        if not self._admissions and self._pending + count <= self._capacity:
+            return None
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._admissions[turn] = count
+        try:
+            await turn
+            self._check_open()
+        except (asyncio.CancelledError, ActorWorkerClosedError):
+            self._release_admission(turn)
+            raise
+        # Retain the granted turn until the caller adds its rows or fails.
+        return turn
 
     def _admitted(self, count: int) -> None:
         self._accepted += count
@@ -282,15 +312,18 @@ class AsyncNeuralActor:
         loop: asyncio.AbstractEventLoop,
         deadline: float | None,
     ) -> _Request:
-        await self._wait_for_capacity(1)
-        _check_deadline(deadline, loop.time())
-        row = prepare()
-        now = loop.time()
-        _check_deadline(deadline, now)
-        request = _Request(row, now, deadline, loop.create_future())
-        self._queue.append(request)
-        self._admitted(1)
-        return request
+        turn = await self._wait_for_capacity(1)
+        try:
+            _check_deadline(deadline, loop.time())
+            row = prepare()
+            now = loop.time()
+            _check_deadline(deadline, now)
+            request = _Request(row, now, deadline, loop.create_future())
+            self._queue.append(request)
+            self._admitted(1)
+            return request
+        finally:
+            self._release_admission(turn)
 
     async def _submit(
         self, prepare: Callable[[], _Row], timeout: float | None
@@ -392,18 +425,21 @@ class AsyncNeuralActor:
         loop: asyncio.AbstractEventLoop,
         deadline: float | None,
     ) -> tuple[_Request, ...]:
-        await self._wait_for_capacity(count)
-        _check_deadline(deadline, loop.time())
-        rows = self._snapshot_matrix(matrix, count)
-        now = loop.time()
-        _check_deadline(deadline, now)
-        requests = tuple(
-            _Request(row, now, deadline, loop.create_future()) for row in rows
-        )
-        _check_deadline(deadline, loop.time())
-        self._queue.extend(requests)
-        self._admitted(count)
-        return requests
+        turn = await self._wait_for_capacity(count)
+        try:
+            _check_deadline(deadline, loop.time())
+            rows = self._snapshot_matrix(matrix, count)
+            now = loop.time()
+            _check_deadline(deadline, now)
+            requests = tuple(
+                _Request(row, now, deadline, loop.create_future()) for row in rows
+            )
+            _check_deadline(deadline, loop.time())
+            self._queue.extend(requests)
+            self._admitted(count)
+            return requests
+        finally:
+            self._release_admission(turn)
 
     async def predict_encoded_batch(
         self,
@@ -534,7 +570,7 @@ class AsyncNeuralActor:
                 self._active = ()
                 self._notify()
         finally:
-            self._closing = True
+            self._stop_admission()
             self._fail_pending()
             self._active = ()
             self._notify()
@@ -576,7 +612,7 @@ class AsyncNeuralActor:
     async def close(self, *, drain: bool = True) -> None:
         """Stop admission and join the worker, optionally rejecting pending requests."""
         self._bind_loop()
-        self._closing = True
+        self._stop_admission()
         if not drain:
             self._fail_pending()
         self._changed.set()
