@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import starmap
 
 from ldp.experiment import ReplayMismatch
 from ldp.formats import document_hash, encode, fields
@@ -27,18 +28,27 @@ from .evaluation_data import (
     ToolReplyCache,
     ToolSuite,
 )
+from .tool_expectations import (
+    WorkflowCallIssue,
+    WorkflowCallMismatch,
+    _first_tool_mismatch,
+)
 
 _SETTINGS_SCHEMA = "ldp.tool-prompt-repair.v2"
 _PROPOSAL_SCHEMA = "ldp.tool-prompt-proposals.v2"
 _REPORT_SCHEMA = "ldp.tool-prompt-repair-report.v2"
+_DEFAULT_CANDIDATES = 4
 
 
 class PromptIssue(StrEnum):
     CONTROL = "control"
     TOOL_RECOVERY = "tool-recovery"
     TOOL_SEQUENCE = "tool-sequence"
+    TOOL_ARGUMENTS = "tool-arguments"
+    TOOL_RESULT = "tool-result"
     ANSWER_GROUNDING = "answer-grounding"
     NONACTIONABLE_STOP = "nonactionable-stop"
+    NONACTIONABLE_TOOL_RESULT = "nonactionable-tool-result"
 
 
 _GUIDANCE = {
@@ -49,6 +59,14 @@ _GUIDANCE = {
     PromptIssue.TOOL_SEQUENCE: (
         "Use the declared tools for requested lookups or calculations and follow any specified "
         "operation order. Use successful tool results as inputs to later calculations."
+    ),
+    PromptIssue.TOOL_ARGUMENTS: (
+        "Populate tool parameters with the requested input values and scalar types. "
+        "Check the parameter names and values before dispatch."
+    ),
+    PromptIssue.TOOL_RESULT: (
+        "Check that the lookup inputs identify the requested object, units, and operation. "
+        "Use the verified tool result for the requested outcome."
     ),
     PromptIssue.ANSWER_GROUNDING: (
         "Return the requested result in the requested format. Use the most recent verified tool "
@@ -80,7 +98,10 @@ class PromptRepairSettings:
             integer(data["model_turn_budget"], "repair model turn budget", 1, 4096),
             integer(data["tool_call_budget"], "repair tool call budget", 0, 16384),
             integer(
-                data.get("max_candidates", limit), "repair max_candidates", 1, limit
+                data.get("max_candidates", _DEFAULT_CANDIDATES),
+                "repair max_candidates",
+                1,
+                limit,
             ),
         )
 
@@ -100,15 +121,19 @@ class RepairEvidence:
     trace_fingerprint: str
     issue: PromptIssue
     stop_reason: StopReason
+    call_mismatch: WorkflowCallMismatch | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "case": self.case_id,
             "case_sha256": self.case_fingerprint,
             "trace_sha256": self.trace_fingerprint,
             "issue": self.issue,
             "stop_reason": self.stop_reason,
         }
+        if self.call_mismatch is not None:
+            result["call_mismatch"] = self.call_mismatch.to_dict()
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +228,45 @@ def _issue(case: ToolCase, observed: EvaluatedCase) -> PromptIssue:
     return PromptIssue.ANSWER_GROUNDING
 
 
+def _typed_tool_issue(
+    case: ToolCase, observed: EvaluatedCase
+) -> tuple[PromptIssue, WorkflowCallMismatch] | None:
+    expected = case.expected_calls
+    if (
+        observed.matched
+        or expected is None
+        or not any(
+            call.arguments is not None or call.value is not None for call in expected
+        )
+    ):
+        return None
+    mismatch = _first_tool_mismatch(expected, observed.transcript)
+    if mismatch is None:
+        return None
+    if mismatch.issue is WorkflowCallIssue.TOOL_ARGUMENTS:
+        return PromptIssue.TOOL_ARGUMENTS, mismatch
+    if mismatch.issue is WorkflowCallIssue.TOOL_VALUE:
+        assert mismatch.expected is not None
+        if mismatch.expected.arguments is not None:
+            return PromptIssue.NONACTIONABLE_TOOL_RESULT, mismatch
+        return PromptIssue.TOOL_RESULT, mismatch
+    return None
+
+
+def _repair_evidence(case: ToolCase, observed: EvaluatedCase) -> RepairEvidence:
+    typed = _typed_tool_issue(case, observed)
+    issue, mismatch = (_issue(case, observed), None) if typed is None else typed
+    trace = observed.transcript
+    return RepairEvidence(
+        case.episode.id,
+        case.fingerprint,
+        document_hash(trace.to_dict()),
+        issue,
+        trace.stop_reason,
+        mismatch,
+    )
+
+
 def _base_instruction(training: ToolSuite) -> str:
     instructions = {
         first.content if first.role != "user" else ""
@@ -259,16 +323,8 @@ def propose_tool_prompts(
     """Derive fixed repair guidance only after verifying the baseline."""
     baseline_report = verify_tool_evaluation(training, baseline, fixtures=source_cache)
     base = _base_instruction(training)
-    evidence = tuple(
-        RepairEvidence(
-            case.episode.id,
-            case.fingerprint,
-            document_hash(observed.transcript.to_dict()),
-            _issue(case, observed),
-            observed.transcript.stop_reason,
-        )
-        for case, observed in zip(training.cases, baseline_report.records, strict=True)
-    )
+    paired = zip(training.cases, baseline_report.records, strict=True)
+    evidence = tuple(starmap(_repair_evidence, paired))
     repairs = _proposals(base, evidence, settings.max_candidates)
     for repair in repairs:
         for case in training.cases:
