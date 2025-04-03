@@ -895,6 +895,21 @@ The source baseline is replayed separately to verify the repair evidence.
 The catalog replies are fixtures captured for this workflow. They demonstrate
 the repair and replay protocol with prerecorded responses.
 
+For a typed call contract, a first argument mismatch produces argument
+guidance and includes the call evidence in the proposal. A wrong successful
+value with exact arguments is recorded as a tool result that needs attention
+in the declared tool or task contract. When the case supplies a value
+requirement alone, repair can propose guidance on lookup inputs.
+
+```sh
+python examples/repair_workflow_tool_arguments.py
+```
+
+The replay corrects a quantity argument from one to six on the training
+quote. The held-out unknown product retains its expected lookup error and
+final answer. Both runs execute the declared local lookup and arithmetic
+tools.
+
 ### Use a Chat Completions server
 
 For a caller-selected server that supports text messages and function tools,
