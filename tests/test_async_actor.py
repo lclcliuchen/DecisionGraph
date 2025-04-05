@@ -694,6 +694,73 @@ class TestAsyncActor:
 
         asyncio.run(exercise())
 
+    def test_mixed_queued_removal_preserves_survivor_order_and_active_slots(
+        self, monkeypatch
+    ):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            infer = worker_module._infer
+            native_order = []
+
+            def recorded(actor, workload):
+                native_order.extend(float(row[0]) for row in workload)
+                return infer(actor, workload)
+
+            monkeypatch.setattr(worker_module, "_infer", recorded)
+            actor = NeuralActor(declaration(), seed=17)
+            rows = [features(actor.spec, index) for index in range(17)]
+            async with AsyncNeuralActor(
+                actor, max_batch_size=3, max_pending=20
+            ) as worker:
+                partially_active = asyncio.create_task(
+                    worker.predict_encoded_batch(torch.stack(rows[:6]))
+                )
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    left = asyncio.create_task(worker.predict_encoded(rows[6]))
+                    removed = asyncio.create_task(worker.predict_encoded(rows[7]))
+                    cancelled_group = asyncio.create_task(
+                        worker.predict_encoded_batch(torch.stack(rows[8:10]))
+                    )
+                    right = [
+                        asyncio.create_task(worker.predict_encoded(row))
+                        for row in rows[10:12]
+                    ]
+                    retained_group = asyncio.create_task(
+                        worker.predict_encoded_batch(torch.stack(rows[12:14]))
+                    )
+                    await wait_pending(worker, 14)
+                    for closing in (cancelled_group, removed, partially_active):
+                        closing.cancel()
+                        with pytest.raises(asyncio.CancelledError):
+                            await closing
+                    await wait_pending(worker, 8)
+                    appended = asyncio.create_task(worker.predict_encoded(rows[14]))
+                    appended_group = asyncio.create_task(
+                        worker.predict_encoded_batch(torch.stack(rows[15:]))
+                    )
+                    await wait_pending(worker, 11)
+                finally:
+                    release.set()
+                result = (
+                    await left,
+                    *(await asyncio.gather(*right)),
+                    *(await retained_group),
+                    await appended,
+                    *(await appended_group),
+                )
+                survivors = (6, 10, 11, 12, 13, 14, 15, 16)
+                assert native_order == [
+                    float(rows[index][0]) for index in (0, 1, 2, *survivors)
+                ]
+                for index, row in zip(survivors, result, strict=True):
+                    torch.testing.assert_close(row, serial(actor, rows[index]))
+                stats = worker.stats()
+                assert (stats.accepted, stats.completed, stats.cancelled) == (17, 8, 9)
+                assert stats.pending == 0
+
+        asyncio.run(exercise())
+
     def test_encoded_matrix_input_error_is_atomic_and_native_error_is_group_local(self):
         class NonfiniteActor(NeuralActor):
             def forward(self, inputs):

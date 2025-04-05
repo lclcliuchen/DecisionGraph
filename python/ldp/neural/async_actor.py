@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections import Counter, OrderedDict, deque
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -199,7 +199,7 @@ class AsyncNeuralActor:
         self.spec = self._actor.spec
         self._input_width = self.spec.input_width
         self.actor_fingerprint = self._actor.fingerprint
-        self._queue: deque[_Request] = deque()
+        self._queue: OrderedDict[_Request, None] = OrderedDict()
         self._active: tuple[_Request, ...] = ()
         self._admissions: OrderedDict[asyncio.Future[None], int] = OrderedDict()
         self._changed = asyncio.Event()
@@ -255,14 +255,13 @@ class AsyncNeuralActor:
         if request is not None:
             request.result.cancel()
             if request in self._queue:
-                self._queue.remove(request)
+                del self._queue[request]
                 self._notify()
 
     def _discard_batch(self, requests: tuple[_Request, ...]) -> None:
         if requests:
-            removed = set(requests)
-            self._queue = deque(item for item in self._queue if item not in removed)
             for item in requests:
+                self._queue.pop(item, None)
                 item.result.cancel()
             self._notify()
 
@@ -319,7 +318,7 @@ class AsyncNeuralActor:
             now = loop.time()
             _check_deadline(deadline, now)
             request = _Request(row, now, deadline, loop.create_future())
-            self._queue.append(request)
+            self._queue[request] = None
             self._admitted(1)
             return request
         finally:
@@ -435,7 +434,8 @@ class AsyncNeuralActor:
                 _Request(row, now, deadline, loop.create_future()) for row in rows
             )
             _check_deadline(deadline, loop.time())
-            self._queue.extend(requests)
+            for request in requests:
+                self._queue[request] = None
             self._admitted(count)
             return requests
         finally:
@@ -491,7 +491,7 @@ class AsyncNeuralActor:
             return "ready"
         if self._wait is None:
             return "immediate"
-        cutoff = self._queue[0].enqueued_at + self._wait
+        cutoff = next(iter(self._queue)).enqueued_at + self._wait
         if now >= cutoff:
             return "window"
         if any(
@@ -522,7 +522,7 @@ class AsyncNeuralActor:
             batch: list[_Request] = []
             now = loop.time()
             while self._queue and len(batch) < self._batch_size:
-                request = self._queue.popleft()
+                request, _ = self._queue.popitem(last=False)
                 if request.deadline is not None and now >= request.deadline:
                     self._fail(request, TimeoutError("actor request deadline expired"))
                 elif not request.result.done():
