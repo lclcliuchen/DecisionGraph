@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from unicodedata import normalize
@@ -11,7 +11,7 @@ from ldp.experiment import ReplayMismatch
 from ldp.formats import decode, encode, fields
 from ldp.values import FormatError, integer
 
-from .episode import ToolEpisode, ToolTranscript, run_tool_episode
+from .episode import ToolEpisode, ToolTranscript, run_tool_episode, verify_tool_episode
 from .memory import document_hash
 from .protocol import (
     MAX_MESSAGE_BYTES,
@@ -288,15 +288,69 @@ class ToolReplyCache:
         return cls(MappingProxyType(captures), document_hash(value))
 
     @classmethod
+    def capture(
+        cls, records: Iterable[tuple[ToolEpisode, ToolTranscript]]
+    ) -> ToolReplyCache:
+        """Capture model replies after revalidating each episode's trace."""
+
+        def verified() -> Iterator[ToolTranscript]:
+            for episode, trace in records:
+                if trace.memory is not None:
+                    raise FormatError(
+                        "reply cache capture requires an episode without memory augmentation"
+                    )
+                verify_tool_episode(episode, trace)
+                yield trace
+
+        return cls._capture(verified())
+
+    @classmethod
     def _capture(cls, traces: Iterable[ToolTranscript]) -> ToolReplyCache:
         # A cache can also represent a request limit reached before the first attempt.
-        tapes = {
-            trace.episode_fingerprint: ToolFixture(
-                _captured_steps(trace.attempts)
-            ).to_dict()
+        return cls._combine(
+            (
+                trace.episode_fingerprint,
+                encode(ToolFixture(_captured_steps(trace.attempts)).to_dict()).encode(
+                    "ascii"
+                ),
+            )
             for trace in traces
-        }
-        return cls.from_dict({"schema": _CACHE_SCHEMA, "episodes": tapes})
+        )
+
+    @classmethod
+    def merge(cls, caches: Iterable[ToolReplyCache]) -> ToolReplyCache:
+        """Combine exact tapes and reject conflicting captures of one episode."""
+        return cls._combine(
+            (identity, tape.document)
+            for cache in caches
+            for identity, tape in cache._episodes.items()
+        )
+
+    @classmethod
+    def _combine(cls, tapes: Iterable[tuple[str, bytes]]) -> ToolReplyCache:
+        combined: dict[str, bytes] = {}
+        size = 0
+        for identity, tape in tapes:
+            if (previous := combined.get(identity)) is not None:
+                if previous != tape:
+                    raise ReplayMismatch(
+                        f"conflicting reply tapes for episode {identity}"
+                    )
+                continue
+            if len(combined) >= _MAX_CACHE_ENTRIES:
+                raise FormatError(
+                    f"tool reply cache must have 1 to {_MAX_CACHE_ENTRIES} episodes"
+                )
+            size += len(tape)
+            if size > _MAX_CACHE_BYTES:
+                raise FormatError(
+                    f"tool reply cache exceeds {_MAX_CACHE_BYTES:,} bytes"
+                )
+            combined[identity] = tape
+        return cls.from_dict({
+            "schema": _CACHE_SCHEMA,
+            "episodes": {identity: decode(tape) for identity, tape in combined.items()},
+        })
 
     def to_dict(self) -> dict[str, object]:
         return {
