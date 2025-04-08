@@ -939,6 +939,43 @@ class TestAsyncActor:
 
         asyncio.run(exercise())
 
+    @pytest.mark.parametrize("metadata", ["shape", "dtype"])
+    def test_encoded_row_metadata_is_revalidated_after_capacity_wait(
+        self, monkeypatch, metadata
+    ):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            actor = NeuralActor(declaration(), seed=17)
+            async with AsyncNeuralActor(
+                actor, max_batch_size=1, max_pending=1
+            ) as worker:
+                active = asyncio.create_task(worker.predict(state(0)))
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    invalid = features(actor.spec, 1)
+                    waiting = asyncio.create_task(worker.predict_encoded(invalid))
+                    await wait_pending(worker, 1)
+                    if metadata == "shape":
+                        invalid.resize_(1)
+                    else:
+                        invalid.data = invalid.to(torch.float32)
+                    follower = asyncio.create_task(worker.predict(state(2)))
+                    await wait_pending(worker, 1)
+                finally:
+                    release.set()
+                await active
+                invalid_result, row = await asyncio.gather(
+                    waiting, follower, return_exceptions=True
+                )
+                assert isinstance(invalid_result, FormatError)
+                assert "row metadata changed before admission" in str(invalid_result)
+                torch.testing.assert_close(row, serial(actor, features(actor.spec, 2)))
+                stats = worker.stats()
+                assert (stats.accepted, stats.completed, stats.failed) == (2, 2, 0)
+                assert (stats.model_calls, stats.pending) == (2, 0)
+
+        asyncio.run(exercise())
+
     def test_matrix_metadata_is_revalidated_after_capacity_wait(self, monkeypatch):
         async def exercise():
             entered, release = block_first_forward(monkeypatch)

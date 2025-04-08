@@ -307,14 +307,14 @@ class AsyncNeuralActor:
 
     async def _admit(
         self,
-        prepare: Callable[[], _Row],
+        prepare: Callable[[bool], _Row],
         loop: asyncio.AbstractEventLoop,
         deadline: float | None,
     ) -> _Request:
         turn = await self._wait_for_capacity(1)
         try:
             _check_deadline(deadline, loop.time())
-            row = prepare()
+            row = prepare(turn is not None)
             now = loop.time()
             _check_deadline(deadline, now)
             request = _Request(row, now, deadline, loop.create_future())
@@ -325,7 +325,7 @@ class AsyncNeuralActor:
             self._release_admission(turn)
 
     async def _submit(
-        self, prepare: Callable[[], _Row], timeout: float | None
+        self, prepare: Callable[[bool], _Row], timeout: float | None
     ) -> torch.Tensor:
         loop = self._bind_loop()
         deadline = _request_deadline(loop, timeout)
@@ -356,7 +356,7 @@ class AsyncNeuralActor:
     ) -> torch.Tensor:
         """Encode typed inputs and return an independent logit vector in action order."""
 
-        def prepare() -> _Row:
+        def prepare(_waited: bool) -> _Row:
             row = self.spec.encode(inputs)
             if not all(map(math.isfinite, row)):
                 raise FormatError("encoded actor features must be finite")
@@ -366,22 +366,27 @@ class AsyncNeuralActor:
 
         return await self._submit(prepare, timeout)
 
+    def _matches_encoded_row(self, row: object) -> bool:
+        return (
+            isinstance(row, torch.Tensor)
+            and row.shape == (self._input_width,)
+            and row.device.type == "cpu"
+            and row.dtype == torch.float64
+            and row.layout == torch.strided
+        )
+
     async def predict_encoded(
         self, row: torch.Tensor, *, timeout: float | None = None
     ) -> torch.Tensor:
         """Copy and enqueue a finite one-dimensional CPU float64 feature row."""
-        if (
-            not isinstance(row, torch.Tensor)
-            or row.shape != (self._input_width,)
-            or row.device.type != "cpu"
-            or row.dtype != torch.float64
-            or row.layout != torch.strided
-        ):
+        if not self._matches_encoded_row(row):
             raise FormatError(
                 "encoded actor input must be one dense CPU float64 feature row"
             )
 
-        def prepare() -> _Row:
+        def prepare(waited: bool) -> _Row:
+            if waited and not self._matches_encoded_row(row):
+                raise FormatError("encoded actor row metadata changed before admission")
             if self._input_width <= _SCALAR_SNAPSHOT_WIDTH:
                 snapshot = tuple(row.tolist())
                 if not all(map(math.isfinite, snapshot)):
