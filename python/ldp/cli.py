@@ -157,6 +157,7 @@ def _parser() -> argparse.ArgumentParser:
     _workflow_selection_parsers(commands.add_parser)
     _workflow_batch_optimization_parsers(commands.add_parser)
     _evaluation_parsers(commands.add_parser)
+    _reply_cache_parsers(commands.add_parser)
     return parser
 
 
@@ -793,6 +794,29 @@ def _workflow_batch_optimization_parsers(
         parser.add_argument("--tool-call-budget", type=int, default=MAX_SELECTION_CALLS)
         parser.set_defaults(handler=_tool_workflow_batch_optimization)
     replay.add_argument("--selected-out", type=Path, help="write the verified workflow")
+
+
+def _reply_cache_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    capture = add_parser(
+        "tool-reply-cache-capture",
+        help="verify native transcripts and capture their model replies",
+    )
+    capture.add_argument("output", type=Path)
+    capture.add_argument(
+        "--record",
+        action="append",
+        nargs=2,
+        metavar=("EPISODE", "TRANSCRIPT"),
+        type=Path,
+        required=True,
+    )
+    capture.set_defaults(handler=_capture_tool_reply_cache)
+    merge = add_parser(
+        "tool-reply-cache-merge", help="combine compatible request-bound reply tapes"
+    )
+    merge.add_argument("output", type=Path)
+    merge.add_argument("caches", nargs="+", type=Path)
+    merge.set_defaults(handler=_merge_tool_reply_cache)
 
 
 def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -1498,6 +1522,28 @@ def _read_bounded_json(path: Path, *, label: str) -> object:
 
 def _read_tool_json(path: Path) -> object:
     return _read_bounded_json(path, label="tool document")
+
+
+def _capture_tool_reply_cache(command: argparse.Namespace) -> dict[str, object]:
+    _protect_inputs(command.output, *(path for pair in command.record for path in pair))
+    cache = ToolReplyCache.capture(
+        (
+            ToolEpisode.from_dict(_read_tool_json(episode)),
+            ToolTranscript.from_dict(_read_tool_json(trace)),
+        )
+        for episode, trace in command.record
+    )
+    _write_tool_document(command.output, cache.to_dict(), "tool reply cache")
+    return {"cache_sha256": cache.fingerprint, "episodes": cache.episode_count}
+
+
+def _merge_tool_reply_cache(command: argparse.Namespace) -> dict[str, object]:
+    _protect_inputs(command.output, *command.caches)
+    cache = ToolReplyCache.merge(
+        ToolReplyCache.from_dict(_read_tool_json(path)) for path in command.caches
+    )
+    _write_tool_document(command.output, cache.to_dict(), "tool reply cache")
+    return {"cache_sha256": cache.fingerprint, "episodes": cache.episode_count}
 
 
 def _tool_beam(command: argparse.Namespace) -> dict[str, object]:

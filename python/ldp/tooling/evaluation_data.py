@@ -360,6 +360,10 @@ class ToolReplyCache:
             },
         }
 
+    @property
+    def episode_count(self) -> int:
+        return len(self._episodes)
+
     def play(self, episode: ToolEpisode) -> ToolTranscript:
         identity = episode.fingerprint
         tape = self._episodes.get(identity)

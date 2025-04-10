@@ -4,8 +4,10 @@ from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import encode
+from ldp.records import write_document
 from ldp.tooling import ToolEpisode, run_tool_episode
 from ldp.tooling import evaluation_data as cache_data
 from ldp.tooling.evaluation_data import ToolReplyCache
@@ -120,3 +122,57 @@ def test_merge_checks_combined_caps_without_counting_shared_inputs_twice(
     assert ToolReplyCache.merge((left, left)) == left
     with pytest.raises(FormatError, match=message):
         ToolReplyCache.merge((left, right))
+
+
+def test_cli_captures_and_merges_exact_tapes_and_preserves_existing_files(
+    episode, tmp_path, capsys
+):
+    first = _trace(episode, "starter")
+    second_episode = replace(episode, id="availability-sensor")
+    second = _trace(second_episode, "sensor")
+    conflict = _trace(episode, "sensor")
+
+    def _capture(name, source, trace):
+        case_path = tmp_path / f"{name}.episode.json"
+        trace_path = tmp_path / f"{name}.trace.json"
+        cache_path = tmp_path / f"{name}.cache.json"
+        write_document(case_path, source.to_dict())
+        write_document(trace_path, trace.to_dict())
+        assert (
+            main([
+                "tool-reply-cache-capture",
+                str(cache_path),
+                "--record",
+                str(case_path),
+                str(trace_path),
+            ])
+            == 0
+        )
+        assert json.loads(capsys.readouterr().out)["episodes"] == 1
+        return cache_path
+
+    left = _capture("left", episode, first)
+    right = _capture("right", second_episode, second)
+    incompatible = _capture("incompatible", episode, conflict)
+    merged = tmp_path / "merged.cache.json"
+    assert (
+        main(["tool-reply-cache-merge", str(merged), str(left), str(right), str(left)])
+        == 0
+    )
+    document = ToolReplyCache.from_dict(json.loads(merged.read_bytes()))
+    assert json.loads(capsys.readouterr().out) == {
+        "episodes": 2,
+        "cache_sha256": document.fingerprint,
+    }
+    assert document.play(episode) == first
+    assert document.play(second_episode) == second
+
+    left_payload = left.read_bytes()
+    assert main(["tool-reply-cache-merge", str(left), str(left), str(right)]) == 1
+    assert left.read_bytes() == left_payload
+    merged_payload = merged.read_bytes()
+    assert (
+        main(["tool-reply-cache-merge", str(merged), str(left), str(incompatible)]) == 1
+    )
+    assert "conflicting reply tapes" in capsys.readouterr().err
+    assert merged.read_bytes() == merged_payload
