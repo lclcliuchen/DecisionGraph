@@ -8,6 +8,7 @@ from pathlib import Path
 from ldp.formats import decode, encode
 from ldp.tooling import (
     ToolEpisode,
+    ToolTranscript,
     ToolWorkflow,
     ToolWorkflowSuite,
     bind_tool_workflow,
@@ -34,29 +35,17 @@ def _read(name: str) -> object:
     return decode((_EXAMPLES / name).read_bytes())
 
 
-def _tape(
+def _record(
     episode: ToolEpisode,
     workflow: ToolWorkflow,
     case: WorkflowCase,
     prompt: PromptVariant | None,
-) -> tuple[str, dict[str, object]]:
+) -> tuple[ToolEpisode, ToolTranscript]:
     bound = bind_tool_workflow(
         replace(episode, id=case.id), workflow, dict(case.inputs)
     )
     effective = prompt.apply(bound.episode) if prompt is not None else bound.episode
-    transcript = run_tool_episode(effective, bound.transport())
-    steps = [
-        {
-            name: value
-            for name, value in attempt.to_dict().items()
-            if name != "tool_results"
-        }
-        for attempt in transcript.attempts
-    ]
-    return transcript.episode_fingerprint, {
-        "schema": "ldp.tool-fixture.v2",
-        "steps": steps,
-    }
+    return effective, run_tool_episode(effective, bound.transport())
 
 
 def repair_inventory_arguments() -> ToolPromptRepair:
@@ -95,15 +84,12 @@ def repair_inventory_arguments() -> ToolPromptRepair:
     [proposal] = propose_tool_prompts(
         settings, native_training, native_baseline, source
     ).repairs
-    trials = ToolReplyCache.from_dict({
-        "schema": "ldp.tool-reply-cache.v2",
-        "episodes": dict((
-            _tape(episode, baseline, train_case, None),
-            _tape(episode, baseline, holdout_case, None),
-            _tape(episode, repaired, train_case, proposal.variant),
-            _tape(episode, repaired, holdout_case, proposal.variant),
-        )),
-    })
+    trials = ToolReplyCache.capture((
+        _record(episode, baseline, train_case, None),
+        _record(episode, baseline, holdout_case, None),
+        _record(episode, repaired, train_case, proposal.variant),
+        _record(episode, repaired, holdout_case, proposal.variant),
+    ))
     arguments = (
         settings,
         native_training,
