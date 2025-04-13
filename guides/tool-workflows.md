@@ -332,6 +332,28 @@ Workflow grading remains available for typed output and budget-stop contracts.
 Their captured tapes can also replay as native episodes or be used with a
 separately specified native evaluation suite.
 
+#### Combine verified recordings
+
+`tool-reply-cache-capture` replays each episode and transcript before
+exporting the request-bound replies. Repeat `--record` to capture recordings
+from multiple episodes. Merge those caches with caches exported from a suite
+to use one collection of recordings across evaluations.
+
+```sh
+ldp tool-reply-cache-capture fee.reply-cache.json --record fee.episode.json fee.trace.jsonl
+ldp tool-reply-cache-merge combined.reply-cache.json \
+  fee.reply-cache.json quotes.reply-cache.json strict-inventory.reply-cache.json
+ldp tool-evaluate strict-inventory.native-suite.json combined.reply-cache.json combined.native-report.json
+ldp replay-tool-evaluation strict-inventory.native-suite.json combined.native-report.json \
+  --fixtures combined.reply-cache.json
+```
+
+Identical recordings of the same episode occupy one entry. Conflicting replies
+for the same episode cause capture or merge to fail before writing the output.
+Use `ToolReplyCache.capture` and `ToolReplyCache.merge` for the same operations
+in Python. A transcript with a retrieved memory requires its original memory
+context for replay and cannot be captured into this cache format.
+
 ### Compare workflows on identical cases
 
 Run `tool-workflow-compare` with the baseline and candidate programs, one
