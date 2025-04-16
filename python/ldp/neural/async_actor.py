@@ -73,6 +73,7 @@ class _Request:
     enqueued_at: float
     deadline: float | None
     result: asyncio.Future[torch.Tensor]
+    sequence: int
 
 
 def _execution_error(cause: Exception) -> EvaluationError:
@@ -202,6 +203,7 @@ class AsyncNeuralActor:
         self._queue: OrderedDict[_Request, None] = OrderedDict()
         self._active: tuple[_Request, ...] = ()
         self._admissions: OrderedDict[asyncio.Future[None], int] = OrderedDict()
+        self._drain_waiters: OrderedDict[asyncio.Future[None], int] = OrderedDict()
         self._changed = asyncio.Event()
         self._idle = asyncio.Event()
         self._idle.set()
@@ -242,6 +244,25 @@ class AsyncNeuralActor:
             self._idle.set()
         self._changed.set()
         self._wake_admission()
+        if self._drain_waiters:
+            self._wake_drains()
+
+    def _next_unfinished_sequence(self) -> int:
+        if self._active:
+            return self._active[0].sequence
+        if self._queue:
+            return next(iter(self._queue)).sequence
+        return self._accepted + 1
+
+    def _wake_drains(self) -> None:
+        next_sequence = self._next_unfinished_sequence()
+        while self._drain_waiters:
+            waiter, last_admitted = next(iter(self._drain_waiters.items()))
+            if last_admitted >= next_sequence:
+                break
+            self._drain_waiters.popitem(last=False)
+            if not waiter.done():
+                waiter.set_result(None)
 
     @staticmethod
     def _fail(request: _Request, error: Exception) -> None:
@@ -317,7 +338,9 @@ class AsyncNeuralActor:
             row = prepare(turn is not None)
             now = loop.time()
             _check_deadline(deadline, now)
-            request = _Request(row, now, deadline, loop.create_future())
+            request = _Request(
+                row, now, deadline, loop.create_future(), self._accepted + 1
+            )
             self._queue[request] = None
             self._admitted(1)
             return request
@@ -436,7 +459,8 @@ class AsyncNeuralActor:
             now = loop.time()
             _check_deadline(deadline, now)
             requests = tuple(
-                _Request(row, now, deadline, loop.create_future()) for row in rows
+                _Request(row, now, deadline, loop.create_future(), sequence)
+                for sequence, row in enumerate(rows, self._accepted + 1)
             )
             _check_deadline(deadline, loop.time())
             for request in requests:
@@ -609,10 +633,21 @@ class AsyncNeuralActor:
         """Snapshot opt-in scheduling times without storing individual requests."""
         return self._timing.snapshot() if self._timing is not None else None
 
-    async def drain(self) -> None:
-        """Wait until the accepted queue and in-flight computation become idle."""
-        self._bind_loop()
-        await self._idle.wait()
+    async def drain(self, *, admitted_only: bool = False) -> None:
+        """Wait for idle, or for the rows already admitted when this call starts."""
+        loop = self._bind_loop()
+        if not admitted_only:
+            await self._idle.wait()
+            return
+        last_admitted = self._accepted
+        if last_admitted < self._next_unfinished_sequence():
+            return
+        waiter: asyncio.Future[None] = loop.create_future()
+        self._drain_waiters[waiter] = last_admitted
+        try:
+            await waiter
+        finally:
+            self._drain_waiters.pop(waiter, None)
 
     async def close(self, *, drain: bool = True) -> None:
         """Stop admission and join the worker, optionally rejecting pending requests."""

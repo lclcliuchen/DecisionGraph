@@ -283,6 +283,97 @@ class TestAsyncActor:
 
         asyncio.run(exercise())
 
+    def test_admitted_only_drain_finishes_before_later_native_rows(self, monkeypatch):
+        async def exercise():
+            actor = NeuralActor(declaration(), seed=17)
+            matrix = torch.stack([features(actor.spec, index) for index in range(4)])
+            loop = asyncio.get_running_loop()
+            entered = [asyncio.Event() for _ in range(3)]
+            release = [Event() for _ in range(3)]
+            native_sizes = []
+            infer = worker_module._infer
+
+            def gated(actor, rows):
+                index = len(native_sizes)
+                native_sizes.append(len(rows))
+                loop.call_soon_threadsafe(entered[index].set)
+                if not release[index].wait(3):
+                    raise RuntimeError("test did not release this forward")
+                return infer(actor, rows)
+
+            monkeypatch.setattr(worker_module, "_infer", gated)
+            async with AsyncNeuralActor(
+                actor, max_batch_size=2, max_pending=5
+            ) as worker:
+                group = asyncio.create_task(worker.predict_encoded_batch(matrix))
+                try:
+                    await asyncio.wait_for(entered[0].wait(), 1)
+                    prefix = asyncio.create_task(worker.drain(admitted_only=True))
+                    abandoned = asyncio.create_task(worker.drain(admitted_only=True))
+                    await asyncio.sleep(0)
+                    abandoned.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await abandoned
+                    later = asyncio.create_task(worker.predict(state(4)))
+                    await wait_pending(worker, 5)
+                    full = asyncio.create_task(worker.drain())
+                    extended = asyncio.create_task(worker.drain(admitted_only=True))
+                    await asyncio.sleep(0)
+
+                    release[0].set()
+                    await asyncio.wait_for(entered[1].wait(), 1)
+                    assert not group.done()
+                    assert not prefix.done()
+                    release[1].set()
+                    await asyncio.wait_for(entered[2].wait(), 1)
+                    await asyncio.wait_for(prefix, 1)
+                    assert [task.done() for task in (later, extended, full)] == [
+                        False,
+                        False,
+                        False,
+                    ]
+                    for index, row in enumerate(await group):
+                        torch.testing.assert_close(row, serial(actor, matrix[index]))
+                finally:
+                    for event in release:
+                        event.set()
+                await later
+                await asyncio.wait_for(asyncio.gather(extended, full), 1)
+                assert native_sizes == [2, 2, 1]
+                assert worker.stats().completed == 5
+                assert worker.stats().pending == 0
+                assert not worker._drain_waiters
+
+        asyncio.run(exercise())
+
+    def test_admitted_only_drain_waits_for_active_rows_after_abort(self, monkeypatch):
+        async def exercise():
+            entered, release = block_first_forward(monkeypatch)
+            actor = NeuralActor(declaration(), seed=17)
+            matrix = torch.stack([features(actor.spec, index) for index in range(4)])
+            async with AsyncNeuralActor(
+                actor, max_batch_size=2, max_pending=4
+            ) as worker:
+                group = asyncio.create_task(worker.predict_encoded_batch(matrix))
+                try:
+                    await asyncio.wait_for(entered.wait(), 1)
+                    prefix = asyncio.create_task(worker.drain(admitted_only=True))
+                    await asyncio.sleep(0)
+                    close = asyncio.create_task(worker.close(drain=False))
+                    with pytest.raises(ActorWorkerClosedError):
+                        await asyncio.wait_for(group, 1)
+                    assert worker.stats().pending == 2
+                    assert not prefix.done()
+                    assert not close.done()
+                finally:
+                    release.set()
+                await asyncio.wait_for(asyncio.gather(prefix, close), 1)
+                assert worker.stats().accepted == worker.stats().failed == 4
+                assert worker.stats().pending == 0
+                assert not worker._drain_waiters
+
+        asyncio.run(exercise())
+
     def test_graceful_close_flushes_tail_and_snapshots_encoded_input(self):
         actor = NeuralActor(declaration(), seed=17)
         encoded = features(actor.spec, 5).requires_grad_()

@@ -491,9 +491,13 @@ The timeout applies to the whole call. If it fails or is cancelled, the worker
 drops the remaining queued rows for that call and keeps any active rows counted
 until the forward finishes. The statistics count rows for both APIs.
 
-`drain()` waits for accepted work to become idle. `close()` stops admission and
-flushes the queue. `close(drain=False)` rejects undelivered requests and waits for
-any native forward in progress. `stats()` reports request outcomes, peak pending
+`drain()` waits for accepted work to become idle. Use `drain(admitted_only=True)`
+to wait through the last row admitted when that call starts. All rows of an
+admitted matrix are part of that prefix, including rows queued for a later
+forward. Later producers can continue to submit requests while the caller waits.
+`close()` stops admission and flushes the queue. `close(drain=False)` rejects
+undelivered requests and waits for any native forward in progress.
+`stats()` reports request outcomes, peak pending
 rows, batch sizes and native forward calls, including retries to isolate errors.
 Set `track_timing=True` to read `batch_timing()`. It counts dispatches by reason
 and reports mean and maximum queue wait per dispatched row and service time per
