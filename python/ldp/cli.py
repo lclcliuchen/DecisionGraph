@@ -123,6 +123,11 @@ from .tooling.prompt_repair import (
     repair_tool_prompts,
     verify_tool_prompt_repair,
 )
+from .tooling.prompt_search_checkpoint import (
+    ToolPromptSearchCheckpoint,
+    iter_tool_prompt_search,
+    verify_tool_prompt_search_checkpoint,
+)
 from .tooling.search import search_tool_episode, verify_tool_search
 from .tooling.search_data import ToolSearchFixtures, ToolSearchSettings
 from .tooling.workflow_batching import _DEFAULT_GROUP_SIZE
@@ -860,6 +865,7 @@ def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
         )
 
     _evaluation_stage_parsers(add_parser)
+    _prompt_search_stage_parsers(add_parser)
 
     propose = add_parser(
         "prompt-propose", help="derive prompt repairs from verified failed examples"
@@ -929,6 +935,29 @@ def _evaluation_stage_parsers(
     stage.add_argument("--workers", type=int, default=1)
     stage.add_argument("--max-in-flight", type=int)
     replay.add_argument("--report", type=Path, help="export a completed evaluation")
+
+
+def _prompt_search_stage_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    stage = add_parser(
+        "prompt-search-stage", help="save progress in offline prompt search"
+    )
+    replay = add_parser(
+        "replay-prompt-search-stage",
+        help="verify progress and export a completed prompt search",
+    )
+    for parser in (stage, replay):
+        for name in ("settings", "training", "holdout", "fixtures", "checkpoint"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_tool_prompt_search_stage)
+    stage.add_argument(
+        "--resume", action="store_true", help="verify and extend saved cases"
+    )
+    stage.add_argument("--max-new-cases", type=int, default=1)
+    stage.add_argument("--workers", type=int, default=1)
+    stage.add_argument("--max-in-flight", type=int)
+    replay.add_argument("--report", type=Path, help="export a completed search report")
 
 
 def _run(graph: DecisionGraph, cases: Path) -> Iterator[Trace]:
@@ -1697,6 +1726,47 @@ def _tool_prompt_search(command: argparse.Namespace) -> dict[str, object]:
         _read_tool_json(command.report),
         fixtures=original,
     ).summary()
+
+
+def _tool_prompt_search_stage(command: argparse.Namespace) -> dict[str, object]:
+    inputs = command.settings, command.training, command.holdout, command.fixtures
+    settings = PromptSearchSettings.from_dict(_read_tool_json(command.settings))
+    training = ToolSuite.from_dict(_read_tool_json(command.training))
+    holdout = ToolSuite.from_dict(_read_tool_json(command.holdout))
+    fixtures = ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
+    if command.command == "prompt-search-stage":
+        _protect_inputs(command.checkpoint, *inputs)
+        previous = (
+            ToolPromptSearchCheckpoint.from_dict(_read_tool_json(command.checkpoint))
+            if command.resume
+            else None
+        )
+        for checkpoint in iter_tool_prompt_search(
+            settings,
+            training,
+            holdout,
+            fixtures,
+            resume=previous,
+            max_new_cases=command.max_new_cases,
+            workers=command.workers,
+            max_in_flight=command.max_in_flight,
+        ):
+            _write_tool_document(
+                command.checkpoint, checkpoint.to_dict(), "prompt search checkpoint"
+            )
+    else:
+        checkpoint = ToolPromptSearchCheckpoint.from_dict(
+            _read_tool_json(command.checkpoint)
+        )
+        report = verify_tool_prompt_search_checkpoint(
+            settings, training, holdout, fixtures, checkpoint
+        )
+        if command.report is not None:
+            _protect_inputs(command.report, *inputs, command.checkpoint)
+            if report is None:
+                raise FormatError("prompt search checkpoint is incomplete")
+            write_traces(command.report, (report,))
+    return checkpoint.summary()
 
 
 def _tool_prompt_repair(command: argparse.Namespace) -> dict[str, object]:

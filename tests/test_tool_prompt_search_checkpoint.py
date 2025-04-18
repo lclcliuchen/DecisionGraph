@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import encode
 from ldp.tooling.evaluation import search_tool_prompts
@@ -147,3 +148,68 @@ def test_checkpoints_reject_structural_edits_and_invalid_progress_limits(search_
             **empty.to_dict(),
             "cases": one.to_dict()["cases"] * empty.training_cases,
         })
+
+
+def _cli_inputs():
+    return [
+        str(_EXAMPLES / name)
+        for name in (
+            "catalog.prompt-search.json",
+            "catalog.training.tool-suite.json",
+            "catalog.holdout.tool-suite.json",
+            "catalog.tool-reply-cache.json",
+        )
+    ]
+
+
+def test_cli_exports_completed_search_and_protects_existing_report(tmp_path, capsys):
+    inputs = _cli_inputs()
+    checkpoint = tmp_path / "checkpoint.json"
+    report = tmp_path / "search.json"
+    reference = tmp_path / "reference.json"
+    stage = ["prompt-search-stage", *inputs, str(checkpoint)]
+    replay = [
+        "replay-prompt-search-stage",
+        *inputs,
+        str(checkpoint),
+        "--report",
+        str(report),
+    ]
+    report.write_bytes(b"previous report")
+    assert main([*stage, "--max-new-cases", "6"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["selected"] == "use-catalog"
+    assert summary["completed_holdout_cases"] == 0
+    assert main(replay) == 1
+    assert "checkpoint is incomplete" in capsys.readouterr().err
+    assert report.read_bytes() == b"previous report"
+    assert main([*stage, "--resume", "--max-new-cases", "4", "--workers", "2"]) == 0
+    assert main(replay) == 0
+    assert main(["prompt-search", *inputs, str(reference)]) == 0
+    assert report.read_bytes() == reference.read_bytes()
+    before = checkpoint.read_bytes()
+    assert main([*replay[:-1], str(checkpoint)]) == 1
+    assert "would overwrite input" in capsys.readouterr().err
+    assert checkpoint.read_bytes() == before
+
+
+def test_cli_keeps_frozen_training_when_the_first_holdout_tape_is_missing(
+    search_inputs, tmp_path, capsys
+):
+    _, _, holdout, fixtures = search_inputs
+    cache = tmp_path / "missing-holdout.json"
+    document = fixtures.to_dict()
+    document["episodes"].pop(holdout.cases[0].episode.fingerprint)
+    cache.write_text(encode(document), encoding="utf-8")
+    inputs = [*_cli_inputs()[:3], str(cache)]
+    checkpoint = tmp_path / "checkpoint.json"
+    stage = ["prompt-search-stage", *inputs, str(checkpoint), "--max-new-cases", "10"]
+    assert main(stage) == 1
+    assert "no matching case" in capsys.readouterr().err
+    before = checkpoint.read_bytes()
+    frozen = ToolPromptSearchCheckpoint.from_dict(json.loads(before))
+    assert frozen.selected_id == "use-catalog"
+    assert len(frozen.records) == frozen.training_cases == 6
+    assert main([*stage, "--resume"]) == 1
+    assert checkpoint.read_bytes() == before
+    assert main(["replay-prompt-search-stage", *inputs, str(checkpoint)]) == 0
