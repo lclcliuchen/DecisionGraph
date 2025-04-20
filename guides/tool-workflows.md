@@ -809,6 +809,34 @@ and holdout work starts after training chooses a winner. Workers are an
 execution setting. Reports preserve input order and match serial report
 bytes. The CLI replaces the destination only after the evaluation succeeds.
 
+#### Resume a prompt search
+
+`prompt-search-stage` saves the ordered case prefix after each completed
+prompt trial and at the requested case limit. The checkpoint freezes the
+training winner before the first holdout case is evaluated. When the baseline
+wins, the search evaluates only that prompt on holdout. To resume, provide
+the original settings, both suites and the reply cache.
+
+```sh
+settings=examples/catalog.prompt-search.json
+train=examples/catalog.training.tool-suite.json
+holdout=examples/catalog.holdout.tool-suite.json
+replies=examples/catalog.tool-reply-cache.json
+ldp prompt-search-stage "$settings" "$train" "$holdout" "$replies" search.checkpoint.json \
+  --max-new-cases 6
+ldp prompt-search-stage "$settings" "$train" "$holdout" "$replies" search.checkpoint.json \
+  --resume --max-new-cases 4 --workers 2
+ldp replay-prompt-search-stage "$settings" "$train" "$holdout" "$replies" search.checkpoint.json \
+  --report resumed.search.json
+cmp search.report.json resumed.search.json
+```
+
+Resume replays the saved cases against their exact tapes and checks the
+training choice. It continues the schedule from the next unsaved case.
+A process interruption can discard the unfinished portion of the current
+trial. Once the search is complete, `replay-prompt-search-stage --report`
+writes the same report as a single `prompt-search` invocation.
+
 An `ldp.tool-suite.v2` document contains 1 to 32 cases with unique episode IDs.
 Each case provides a tool episode and its expected final string. A match
 requires completion and exact text equality. Use `expected_tools` to also
