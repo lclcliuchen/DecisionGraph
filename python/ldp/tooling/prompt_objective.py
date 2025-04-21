@@ -53,6 +53,21 @@ def _measure_prompt(scorer: _ObjectiveScorer, trial: ToolEvaluation) -> PromptUt
     return PromptUtility(trial.prompt.id, utility, eligible, traces)
 
 
+def _rank_prompt_trials(
+    scorer: _ObjectiveScorer, trials: tuple[ToolEvaluation, ...]
+) -> tuple[PromptVariant, tuple[PromptUtility, ...]]:
+    scores = tuple(_measure_prompt(scorer, trial) for trial in trials)
+    eligible = (
+        (score.utility, trial.prompt)
+        for score, trial in zip(scores, trials, strict=True)
+        if score.eligible
+    )
+    winner = max(eligible, key=itemgetter(0), default=None)
+    if winner is None:
+        raise FormatError("prompt objective excluded every training prompt")
+    return winner[1], scores
+
+
 @dataclass(frozen=True, slots=True)
 class ToolPromptOptimization:
     graph_fingerprint: str
@@ -78,6 +93,19 @@ class ToolPromptOptimization:
         }
 
 
+def _prompt_optimization_report(
+    scorer: _ObjectiveScorer,
+    search: ToolPromptSearch,
+    training_scores: tuple[PromptUtility, ...],
+) -> ToolPromptOptimization:
+    heldout_scores = tuple(_measure_prompt(scorer, trial) for trial in search.heldout)
+    result = ToolPromptOptimization(
+        scorer.graph.fingerprint, search, training_scores, heldout_scores
+    )
+    _check_report_size(result.to_dict())
+    return result
+
+
 def optimize_tool_prompts(
     graph: DecisionGraph,
     settings: PromptSearchSettings,
@@ -94,16 +122,8 @@ def optimize_tool_prompts(
 
     def choose(trials: tuple[ToolEvaluation, ...]) -> PromptVariant:
         nonlocal training_scores
-        training_scores = tuple(_measure_prompt(scorer, trial) for trial in trials)
-        eligible = (
-            (score.utility, trial.prompt)
-            for score, trial in zip(training_scores, trials, strict=True)
-            if score.eligible
-        )
-        winner = max(eligible, key=itemgetter(0), default=None)
-        if winner is None:
-            raise FormatError("prompt objective excluded every training prompt")
-        return winner[1]
+        winner, training_scores = _rank_prompt_trials(scorer, trials)
+        return winner
 
     search = _run_prompt_search(
         settings,
@@ -114,12 +134,7 @@ def optimize_tool_prompts(
         workers=workers,
         max_in_flight=max_in_flight,
     )
-    heldout_scores = tuple(_measure_prompt(scorer, trial) for trial in search.heldout)
-    result = ToolPromptOptimization(
-        graph.fingerprint, search, training_scores, heldout_scores
-    )
-    _check_report_size(result.to_dict())
-    return result
+    return _prompt_optimization_report(scorer, search, training_scores)
 
 
 def verify_tool_prompt_optimization(
