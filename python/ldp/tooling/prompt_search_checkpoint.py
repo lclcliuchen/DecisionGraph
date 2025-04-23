@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from itertools import product
 
+from ldp.decision import DecisionGraph
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import document_hash, encode, fields
 from ldp.values import FormatError, integer
@@ -30,9 +31,16 @@ from .evaluation_data import (
     ToolReplyCache,
     ToolSuite,
 )
+from .prompt_objective import (
+    ToolPromptOptimization,
+    _prompt_optimization_report,
+    _rank_prompt_trials,
+)
 from .protocol import digest, token
+from .tool_objective import _ObjectiveScorer
 
 _SCHEMA = "ldp.tool-prompt-search-checkpoint.v2"
+_OBJECTIVE_SCHEMA = "ldp.tool-prompt-optimization-checkpoint.v2"
 _MAX_TRAINING_CASES = (MAX_CANDIDATES + 1) * MAX_CASES
 _MAX_EVALUATED_CASES = _MAX_TRAINING_CASES + 2 * MAX_CASES
 
@@ -46,6 +54,7 @@ class ToolPromptSearchCheckpoint:
     holdout_cases: int
     selected_id: str | None
     records: tuple[EvaluatedCase, ...]
+    graph_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
         integer(
@@ -73,7 +82,7 @@ class ToolPromptSearchCheckpoint:
         return self.total_cases == len(self.records)
 
     def summary(self) -> dict[str, object]:
-        return {
+        return self._with_graph({
             "binding_sha256": self.binding_fingerprint,
             "completed_training_cases": min(self.training_cases, len(self.records)),
             "training_cases": self.training_cases,
@@ -81,17 +90,22 @@ class ToolPromptSearchCheckpoint:
             "completed_holdout_cases": max(0, len(self.records) - self.training_cases),
             "total_cases": self.total_cases,
             "complete": self.complete,
-        }
+        })
 
     def to_dict(self) -> dict[str, object]:
-        return {
-            "schema": _SCHEMA,
+        return self._with_graph({
+            "schema": _SCHEMA if self.graph_fingerprint is None else _OBJECTIVE_SCHEMA,
             "binding_sha256": self.binding_fingerprint,
             "training_cases": self.training_cases,
             "holdout_cases": self.holdout_cases,
             "selected": self.selected_id,
             "cases": [record.to_dict() for record in self.records],
-        }
+        })
+
+    def _with_graph(self, document: dict[str, object]) -> dict[str, object]:
+        if self.graph_fingerprint is not None:
+            document["graph_sha256"] = self.graph_fingerprint
+        return document
 
     @classmethod
     def from_dict(cls, raw: object) -> ToolPromptSearchCheckpoint:
@@ -106,9 +120,17 @@ class ToolPromptSearchCheckpoint:
                 "selected",
                 "cases",
             },
+            optional={"graph_sha256"},
         )
-        if document["schema"] != _SCHEMA:
-            raise FormatError(f"prompt search checkpoint schema must be {_SCHEMA!r}")
+        graph = None
+        if document["schema"] == _OBJECTIVE_SCHEMA:
+            graph = digest(
+                document.get("graph_sha256"), "prompt objective graph SHA-256"
+            )
+        elif document["schema"] != _SCHEMA or "graph_sha256" in document:
+            raise FormatError(
+                f"prompt search checkpoint schema must match {_SCHEMA!r} or {_OBJECTIVE_SCHEMA!r}"
+            )
         records = document["cases"]
         if not isinstance(records, list) or len(records) > _MAX_EVALUATED_CASES:
             raise FormatError(
@@ -131,6 +153,7 @@ class ToolPromptSearchCheckpoint:
             ),
             None if selected is None else token(selected, "checkpoint selected prompt"),
             tuple(EvaluatedCase.from_dict(record) for record in records),
+            graph,
         )
 
 
@@ -140,15 +163,27 @@ class _PromptSearchPlan:
     training: ToolSuite
     holdout: ToolSuite
     fixtures: ToolReplyCache
+    objective: DecisionGraph | None = None
+
+    def __post_init__(self) -> None:
+        if self.objective is not None:
+            _ObjectiveScorer(self.objective, "prompt")
+
+    @property
+    def graph_fingerprint(self) -> str | None:
+        return self.objective.fingerprint if self.objective is not None else None
 
     @property
     def fingerprint(self) -> str:
-        return document_hash({
+        inputs = {
             "settings_sha256": self.settings.fingerprint,
             "training_sha256": self.training.fingerprint,
             "holdout_sha256": self.holdout.fingerprint,
             "cache_sha256": self.fixtures.fingerprint,
-        })
+        }
+        if (graph := self.graph_fingerprint) is not None:
+            inputs["graph_sha256"] = graph
+        return document_hash(inputs)
 
     @property
     def training_prompts(self) -> tuple[PromptVariant, ...]:
@@ -181,6 +216,15 @@ class _PromptSearchPlan:
     ) -> tuple[ToolEvaluation, ...]:
         return self.reports(self.training, self.training_prompts, records)
 
+    def choose(self, records: tuple[EvaluatedCase, ...]) -> PromptVariant:
+        trials = self.training_reports(records)
+        if self.objective is None:
+            return _winner(trials)
+        winner, _ = _rank_prompt_trials(
+            _ObjectiveScorer(self.objective, "prompt"), trials
+        )
+        return winner
+
     def verify_prefix(
         self,
         suite: ToolSuite,
@@ -199,19 +243,22 @@ class _PromptSearchPlan:
         if checkpoint.selected_id is None:
             trial, offset = divmod(start, len(self.training.cases))
             return self.training, self.training_prompts[trial], offset
-        selected = next(
+        selected = self.frozen_prompt(checkpoint)
+        trial, offset = divmod(start - self.training_count, len(self.holdout.cases))
+        return self.holdout, _heldout_prompts(selected)[trial], offset
+
+    def frozen_prompt(self, checkpoint: ToolPromptSearchCheckpoint) -> PromptVariant:
+        return next(
             prompt
             for prompt in self.training_prompts
             if prompt.id == checkpoint.selected_id
         )
-        trial, offset = divmod(start - self.training_count, len(self.holdout.cases))
-        return self.holdout, _heldout_prompts(selected)[trial], offset
 
     def report(
         self, checkpoint: ToolPromptSearchCheckpoint, reservation: tuple[int, int]
     ) -> ToolPromptSearch:
         training = self.training_reports(checkpoint.records)
-        selected = _winner(training)
+        selected = self.frozen_prompt(checkpoint)
         heldout = self.reports(
             self.holdout,
             _heldout_prompts(selected),
@@ -228,9 +275,16 @@ class _PromptSearchPlan:
         _check_report_size(report.to_dict())
         return report
 
+    def objective_report(self, search: ToolPromptSearch) -> ToolPromptOptimization:
+        assert self.objective is not None
+        scorer = _ObjectiveScorer(self.objective, "prompt")
+        _, scores = _rank_prompt_trials(scorer, search.training)
+        return _prompt_optimization_report(scorer, search, scores)
+
     def verify(self, checkpoint: ToolPromptSearchCheckpoint) -> None:
         if (
             checkpoint.binding_fingerprint != self.fingerprint
+            or checkpoint.graph_fingerprint != self.graph_fingerprint
             or checkpoint.training_cases != self.training_count
             or checkpoint.holdout_cases != len(self.holdout.cases)
         ):
@@ -242,7 +296,7 @@ class _PromptSearchPlan:
             checkpoint.records[: self.training_count],
         )
         if checkpoint.selected_id is not None:
-            selected = _winner(self.training_reports(checkpoint.records))
+            selected = self.choose(checkpoint.records)
             if checkpoint.selected_id != selected.id:
                 raise ReplayMismatchError(
                     "checkpoint's frozen prompt differs from training winner"
@@ -268,6 +322,23 @@ def verify_tool_prompt_search_checkpoint(
     return plan.report(checkpoint, reservation) if checkpoint.complete else None
 
 
+def verify_tool_prompt_optimization_checkpoint(
+    graph: DecisionGraph,
+    settings: PromptSearchSettings,
+    training: ToolSuite,
+    holdout: ToolSuite,
+    fixtures: ToolReplyCache,
+    checkpoint: ToolPromptSearchCheckpoint,
+) -> ToolPromptOptimization | None:
+    """Replay a graph-bound search prefix and export complete optimization evidence."""
+    reservation = _reserve(settings, training, holdout)
+    plan = _PromptSearchPlan(settings, training, holdout, fixtures, graph)
+    plan.verify(checkpoint)
+    if not checkpoint.complete:
+        return None
+    return plan.objective_report(plan.report(checkpoint, reservation))
+
+
 def iter_tool_prompt_search(
     settings: PromptSearchSettings,
     training: ToolSuite,
@@ -280,16 +351,59 @@ def iter_tool_prompt_search(
     max_in_flight: int | None = None,
 ) -> Iterator[ToolPromptSearchCheckpoint]:
     """Yield at each trial boundary or at the end of a bounded partial trial."""
+    return _iter_prompt_checkpoints(
+        _PromptSearchPlan(settings, training, holdout, fixtures),
+        resume=resume,
+        max_new_cases=max_new_cases,
+        workers=workers,
+        max_in_flight=max_in_flight,
+    )
+
+
+def iter_tool_prompt_optimization(
+    graph: DecisionGraph,
+    settings: PromptSearchSettings,
+    training: ToolSuite,
+    holdout: ToolSuite,
+    fixtures: ToolReplyCache,
+    *,
+    resume: ToolPromptSearchCheckpoint | None = None,
+    max_new_cases: int = _MAX_EVALUATED_CASES,
+    workers: int = 1,
+    max_in_flight: int | None = None,
+) -> Iterator[ToolPromptSearchCheckpoint]:
+    """Yield resumable graph-scored checkpoints with a training-only utility choice."""
+    return _iter_prompt_checkpoints(
+        _PromptSearchPlan(settings, training, holdout, fixtures, graph),
+        resume=resume,
+        max_new_cases=max_new_cases,
+        workers=workers,
+        max_in_flight=max_in_flight,
+    )
+
+
+def _iter_prompt_checkpoints(
+    plan: _PromptSearchPlan,
+    *,
+    resume: ToolPromptSearchCheckpoint | None,
+    max_new_cases: int,
+    workers: int,
+    max_in_flight: int | None,
+) -> Iterator[ToolPromptSearchCheckpoint]:
     remaining = integer(
         max_new_cases, "new prompt search cases", 0, _MAX_EVALUATED_CASES
     )
-    reservation = _reserve(settings, training, holdout)
-    plan = _PromptSearchPlan(settings, training, holdout, fixtures)
-    run = _EvaluationRun(fixtures, workers=workers, max_in_flight=max_in_flight)
+    reservation = _reserve(plan.settings, plan.training, plan.holdout)
+    run = _EvaluationRun(plan.fixtures, workers=workers, max_in_flight=max_in_flight)
     checkpoint = resume
     if checkpoint is None:
         checkpoint = ToolPromptSearchCheckpoint(
-            plan.fingerprint, plan.training_count, len(holdout.cases), None, ()
+            plan.fingerprint,
+            plan.training_count,
+            len(plan.holdout.cases),
+            None,
+            (),
+            plan.graph_fingerprint,
         )
     else:
         plan.verify(checkpoint)
@@ -308,10 +422,12 @@ def iter_tool_prompt_search(
         )
         selected = checkpoint.selected_id
         if len(records) == plan.training_count:
-            selected = _winner(plan.training_reports(records)).id
+            selected = plan.choose(records).id
         checkpoint = replace(checkpoint, records=records, selected_id=selected)
         _check_report_size(checkpoint.to_dict())
         if checkpoint.complete:
-            plan.report(checkpoint, reservation)
+            report = plan.report(checkpoint, reservation)
+            if plan.objective is not None:
+                plan.objective_report(report)
         yield checkpoint
         remaining -= len(cases)

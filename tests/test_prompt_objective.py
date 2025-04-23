@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,12 @@ from ldp.tooling.evaluation import (
 from ldp.tooling.prompt_objective import (
     optimize_tool_prompts,
     verify_tool_prompt_optimization,
+)
+from ldp.tooling.prompt_search_checkpoint import (
+    ToolPromptSearchCheckpoint,
+    iter_tool_prompt_optimization,
+    verify_tool_prompt_optimization_checkpoint,
+    verify_tool_prompt_search_checkpoint,
 )
 from ldp.values import FormatError
 
@@ -106,7 +113,10 @@ def test_eligibility_filters_higher_scoring_training_prompts(prompt_inputs):
     assert [score.utility for score in result.heldout] == [0, -0.5]
 
 
-def test_all_ineligible_aborts_before_consuming_holdout(prompt_inputs, monkeypatch):
+@pytest.mark.parametrize("staged", [False, True])
+def test_all_ineligible_aborts_before_consuming_holdout(
+    prompt_inputs, monkeypatch, staged
+):
     document = _graph()
     document["nodes"].append({"id": "reject", "op": "literal", "value": False})
     document["outputs"]["eligible"] = "reject"
@@ -119,8 +129,15 @@ def test_all_ineligible_aborts_before_consuming_holdout(prompt_inputs, monkeypat
         return play(self, episode)
 
     monkeypatch.setattr(ToolReplyCache, "play", training_only)
+    graph = DecisionGraph.from_dict(document)
+    if staged:
+        checkpoints = iter_tool_prompt_optimization(graph, *prompt_inputs)
+        assert [len(next(checkpoints).records) for _ in range(2)] == [2, 4]
+        with pytest.raises(FormatError, match="excluded every training prompt"):
+            next(checkpoints)
+        return
     with pytest.raises(FormatError, match="excluded every training prompt"):
-        optimize_tool_prompts(DecisionGraph.from_dict(document), *prompt_inputs)
+        optimize_tool_prompts(graph, *prompt_inputs)
 
 
 @pytest.mark.parametrize("change", ["bad-input", "bad-output"])
@@ -139,3 +156,59 @@ def test_objective_schema_fails_before_fixture_playback(
     monkeypatch.setattr(ToolReplyCache, "play", unexpected_play)
     with pytest.raises(FormatError, match="prompt objective"):
         optimize_tool_prompts(DecisionGraph.from_dict(document), *prompt_inputs)
+
+
+@pytest.mark.parametrize(
+    ("cost", "winner", "holdout_cases"),
+    [(0.75, "baseline", 2), (0.25, "use-catalog", 4)],
+)
+def test_staged_objective_preserves_exact_evidence_and_utility_choice(
+    prompt_inputs, cost, winner, holdout_cases
+):
+    graph = DecisionGraph.from_dict(_graph(cost=cost))
+    inputs = graph, *prompt_inputs
+    *_, boundary = iter_tool_prompt_optimization(*inputs, max_new_cases=6)
+    assert boundary.selected_id == winner
+    assert boundary.graph_fingerprint == graph.fingerprint
+    assert boundary.summary()["completed_holdout_cases"] == 0
+    assert boundary.total_cases == 6 + holdout_cases
+    boundary = ToolPromptSearchCheckpoint.from_dict(
+        json.loads(encode(boundary.to_dict()))
+    )
+    assert verify_tool_prompt_optimization_checkpoint(*inputs, boundary) is None
+
+    [partial] = iter_tool_prompt_optimization(*inputs, resume=boundary, max_new_cases=1)
+    assert not partial.complete
+    *_, final = iter_tool_prompt_optimization(*inputs, resume=partial, workers=2)
+    assert final.complete
+    observed = verify_tool_prompt_optimization_checkpoint(*inputs, final)
+    assert observed is not None
+    direct = optimize_tool_prompts(*inputs)
+    assert encode(observed.to_dict()) == encode(direct.to_dict())
+    assert [trial.utility for trial in observed.training] == [0, 1 - 2 * cost, 0]
+    assert observed.search.selected_id == winner
+
+
+def test_staged_objective_rejects_wrong_graph_before_any_tape_is_replayed(
+    prompt_inputs, monkeypatch
+):
+    graph = DecisionGraph.from_dict(_graph())
+    *_, boundary = iter_tool_prompt_optimization(graph, *prompt_inputs, max_new_cases=6)
+    with pytest.raises(ReplayMismatch, match="frozen prompt"):
+        verify_tool_prompt_optimization_checkpoint(
+            graph, *prompt_inputs, replace(boundary, selected_id="use-catalog")
+        )
+
+    def unexpected_play(*_args):
+        pytest.fail("mismatched checkpoint consumed a model fixture")
+
+    monkeypatch.setattr(ToolReplyCache, "play", unexpected_play)
+    changed = DecisionGraph.from_dict(_graph(cost=0.25))
+    with pytest.raises(ReplayMismatch, match="input bindings"):
+        next(iter_tool_prompt_optimization(changed, *prompt_inputs, resume=boundary))
+    with pytest.raises(ReplayMismatch, match="input bindings"):
+        verify_tool_prompt_search_checkpoint(*prompt_inputs, boundary)
+    raw = boundary.to_dict()
+    del raw["graph_sha256"]
+    with pytest.raises(FormatError, match="objective graph SHA-256"):
+        ToolPromptSearchCheckpoint.from_dict(raw)
