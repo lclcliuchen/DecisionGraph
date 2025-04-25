@@ -7,6 +7,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -125,7 +126,9 @@ from .tooling.prompt_repair import (
 )
 from .tooling.prompt_search_checkpoint import (
     ToolPromptSearchCheckpoint,
+    iter_tool_prompt_optimization,
     iter_tool_prompt_search,
+    verify_tool_prompt_optimization_checkpoint,
     verify_tool_prompt_search_checkpoint,
 )
 from .tooling.search import search_tool_episode, verify_tool_search
@@ -947,17 +950,33 @@ def _prompt_search_stage_parsers(
         "replay-prompt-search-stage",
         help="verify progress and export a completed prompt search",
     )
+    optimize = add_parser(
+        "prompt-optimize-stage",
+        help="save progress in graph-scored prompt optimization",
+    )
+    replay_optimization = add_parser(
+        "replay-prompt-optimization-stage",
+        help="verify and export a graph-scored prompt search",
+    )
     for parser in (stage, replay):
+        parser.set_defaults(graph=None)
+    for parser in (optimize, replay_optimization):
+        parser.add_argument("graph", type=Path)
+    for parser in (stage, replay, optimize, replay_optimization):
         for name in ("settings", "training", "holdout", "fixtures", "checkpoint"):
             parser.add_argument(name, type=Path)
         parser.set_defaults(handler=_tool_prompt_search_stage)
-    stage.add_argument(
-        "--resume", action="store_true", help="verify and extend saved cases"
-    )
-    stage.add_argument("--max-new-cases", type=int, default=1)
-    stage.add_argument("--workers", type=int, default=1)
-    stage.add_argument("--max-in-flight", type=int)
-    replay.add_argument("--report", type=Path, help="export a completed search report")
+    for parser in (stage, optimize):
+        parser.add_argument(
+            "--resume", action="store_true", help="verify and extend saved cases"
+        )
+        parser.add_argument("--max-new-cases", type=int, default=1)
+        parser.add_argument("--workers", type=int, default=1)
+        parser.add_argument("--max-in-flight", type=int)
+    for parser in (replay, replay_optimization):
+        parser.add_argument(
+            "--report", type=Path, help="export a completed search report"
+        )
 
 
 def _run(graph: DecisionGraph, cases: Path) -> Iterator[Trace]:
@@ -1729,19 +1748,33 @@ def _tool_prompt_search(command: argparse.Namespace) -> dict[str, object]:
 
 
 def _tool_prompt_search_stage(command: argparse.Namespace) -> dict[str, object]:
-    inputs = command.settings, command.training, command.holdout, command.fixtures
+    inputs: tuple[Path, ...] = (
+        command.settings,
+        command.training,
+        command.holdout,
+        command.fixtures,
+    )
     settings = PromptSearchSettings.from_dict(_read_tool_json(command.settings))
     training = ToolSuite.from_dict(_read_tool_json(command.training))
     holdout = ToolSuite.from_dict(_read_tool_json(command.holdout))
     fixtures = ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
-    if command.command == "prompt-search-stage":
+    graph = None
+    if command.graph is not None:
+        inputs += (command.graph,)
+        graph = DecisionGraph.from_dict(_read_tool_json(command.graph))
+    if command.command in {"prompt-search-stage", "prompt-optimize-stage"}:
+        advance = (
+            iter_tool_prompt_search
+            if graph is None
+            else partial(iter_tool_prompt_optimization, graph)
+        )
         _protect_inputs(command.checkpoint, *inputs)
         previous = (
             ToolPromptSearchCheckpoint.from_dict(_read_tool_json(command.checkpoint))
             if command.resume
             else None
         )
-        for checkpoint in iter_tool_prompt_search(
+        for checkpoint in advance(
             settings,
             training,
             holdout,
@@ -1758,9 +1791,12 @@ def _tool_prompt_search_stage(command: argparse.Namespace) -> dict[str, object]:
         checkpoint = ToolPromptSearchCheckpoint.from_dict(
             _read_tool_json(command.checkpoint)
         )
-        report = verify_tool_prompt_search_checkpoint(
-            settings, training, holdout, fixtures, checkpoint
+        verify = (
+            verify_tool_prompt_search_checkpoint
+            if graph is None
+            else partial(verify_tool_prompt_optimization_checkpoint, graph)
         )
+        report = verify(settings, training, holdout, fixtures, checkpoint)
         if command.report is not None:
             _protect_inputs(command.report, *inputs, command.checkpoint)
             if report is None:

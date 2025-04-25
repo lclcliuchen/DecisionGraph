@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.decision import DecisionGraph
 from ldp.experiment import ReplayMismatch, verify_trace
 from ldp.formats import encode
@@ -212,3 +213,36 @@ def test_staged_objective_rejects_wrong_graph_before_any_tape_is_replayed(
     del raw["graph_sha256"]
     with pytest.raises(FormatError, match="objective graph SHA-256"):
         ToolPromptSearchCheckpoint.from_dict(raw)
+
+
+def test_graph_stage_cli_binds_objective_and_exports_the_direct_report(
+    tmp_path, capsys
+):
+    paths = [str(_EXAMPLES / name) for name in _INPUTS]
+    checkpoint = str(tmp_path / "objective.checkpoint.json")
+    report = str(tmp_path / "objective.report.json")
+    direct = str(tmp_path / "direct.json")
+    stage = ["prompt-optimize-stage", *paths, checkpoint]
+    assert main([*stage, "--max-new-cases", "6"]) == 0
+    saved = Path(checkpoint).read_bytes()
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["selected"] == "baseline"
+    assert summary["completed_holdout_cases"] == 0
+    different = tmp_path / "different.graph.json"
+    different.write_text(encode(_graph(cost=0.25)), encoding="utf-8")
+    assert main([stage[0], str(different), *stage[2:], "--resume"]) == 1
+    assert "input bindings differ" in capsys.readouterr().err
+    assert Path(checkpoint).read_bytes() == saved
+    assert main([*stage, "--resume", "--max-new-cases", "2"]) == 0
+    assert (
+        main([
+            "replay-prompt-optimization-stage",
+            *paths,
+            checkpoint,
+            "--report",
+            report,
+        ])
+        == 0
+    )
+    assert main(["prompt-optimize", *paths, direct]) == 0
+    assert Path(report).read_bytes() == Path(direct).read_bytes()
