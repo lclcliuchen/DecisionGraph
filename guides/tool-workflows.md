@@ -910,6 +910,27 @@ this objective. The report contains conversations, case-level graph traces,
 and eligibility decisions. Replay uses the original graph, suites, settings,
 and reply cache to recompute the complete report.
 
+For a staged run, give `prompt-optimize-stage` the same graph and source
+files. The checkpoint binds the objective and saves the winner chosen by
+exact training utility. Here only two holdout cases run because the graph
+selects the baseline. Resume with the original graph and reply cache, then
+export the case traces and utility decisions from the verified checkpoint.
+
+```sh
+graph=examples/catalog.prompt-utility.graph.json
+settings=examples/catalog.prompt-search.json
+train=examples/catalog.training.tool-suite.json
+holdout=examples/catalog.holdout.tool-suite.json
+replies=examples/catalog.tool-reply-cache.json
+ldp prompt-optimize-stage "$graph" "$settings" "$train" "$holdout" "$replies" objective.checkpoint.json \
+  --max-new-cases 6
+ldp prompt-optimize-stage "$graph" "$settings" "$train" "$holdout" "$replies" objective.checkpoint.json \
+  --resume --max-new-cases 2
+ldp replay-prompt-optimization-stage "$graph" "$settings" "$train" "$holdout" "$replies" \
+  objective.checkpoint.json --report resumed.objective.json
+cmp objective.report.json resumed.objective.json
+```
+
 ### Propose and verify prompt repairs offline
 
 Use `prompt-propose` when the baseline has verified failures and candidate
