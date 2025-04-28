@@ -115,6 +115,15 @@ class ToolCase:
         return document_hash(self.to_dict())
 
     @property
+    def call_contract(self) -> tuple[ExpectedToolResult, ...] | None:
+        """Return the ordered expectations used to grade this case."""
+        if self.expected_calls is not None:
+            return self.expected_calls
+        if self.expected_tools is None:
+            return None
+        return tuple(ExpectedToolResult(tool) for tool in self.expected_tools)
+
+    @property
     def user_input(self) -> tuple[str, ...]:
         return tuple(
             " ".join(normalize("NFKC", message.content).casefold().split())

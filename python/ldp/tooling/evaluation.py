@@ -24,7 +24,7 @@ from .evaluation_data import (
 )
 from .memory import document_hash
 from .protocol import digest
-from .tool_expectations import ExpectedToolResult, _first_tool_mismatch
+from .tool_expectations import _first_tool_mismatch
 
 __all__ = [
     "PromptSearchSettings",
@@ -166,15 +166,17 @@ class ToolEvaluation:
         }
 
 
-def _matched(case: ToolCase, trace: ToolTranscript) -> bool:
+def _final_answer(trace: ToolTranscript) -> str | None:
     if trace.stop_reason is not StopReason.COMPLETED or not trace.attempts:
-        return False
+        return None
     final = trace.attempts[-1].reply
-    if final is None or final.content != case.expected_final:
+    return final.content if final is not None else None
+
+
+def _matched(case: ToolCase, trace: ToolTranscript) -> bool:
+    if _final_answer(trace) != case.expected_final:
         return False
-    expected = case.expected_calls
-    if expected is None and case.expected_tools is not None:
-        expected = tuple(ExpectedToolResult(tool) for tool in case.expected_tools)
+    expected = case.call_contract
     return expected is None or _first_tool_mismatch(expected, trace) is None
 
 
