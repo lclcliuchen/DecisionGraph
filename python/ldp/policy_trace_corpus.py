@@ -9,7 +9,9 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from io import BytesIO
+from os import fstat
 from pathlib import Path
+from typing import BinaryIO
 
 from .decision import DecisionGraph
 from .experiment import ReplayMismatch
@@ -33,11 +35,17 @@ _MAX_TRACE_EPISODES = 4096
 
 
 def _read_episodes(
-    payload: bytes, policy: PolicyDistribution
-) -> tuple[PolicyEpisode, ...]:
-    episodes = []
+    source: BinaryIO, policy: PolicyDistribution
+) -> tuple[tuple[PolicyEpisode, ...], str]:
+    episodes: list[PolicyEpisode] = []
     identities: set[str] = set()
-    for ordinal, line in enumerate(BytesIO(payload), 1):
+    digest = sha256()
+    remaining = _MAX_TRACE_BYTES
+    while line := source.readline(remaining + 1):
+        remaining -= len(line)
+        if remaining < 0:
+            raise FormatError(f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes")
+        ordinal = len(episodes) + 1
         if ordinal > _MAX_TRACE_EPISODES:
             raise FormatError(
                 f"policy trace corpus exceeds {_MAX_TRACE_EPISODES:,} episodes"
@@ -56,9 +64,28 @@ def _read_episodes(
             raise ReplayMismatch(f"policy trace line {ordinal}: {error}") from error
         identities.add(episode.id)
         episodes.append(episode)
+        digest.update(line)
     if not episodes:
         raise FormatError("policy trace corpus contains no episodes")
-    return tuple(episodes)
+    return tuple(episodes), digest.hexdigest()
+
+
+def _read_file(
+    path: Path, policy: PolicyDistribution
+) -> tuple[tuple[PolicyEpisode, ...], str]:
+    with path.open("rb") as source:
+        before = fstat(source.fileno())
+        if before.st_size > _MAX_TRACE_BYTES:
+            raise FormatError(f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes")
+        verified = _read_episodes(source, policy)
+        after = fstat(source.fileno())
+        if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_ctime_ns,
+        ):
+            raise ReplayMismatch(f"{path}: policy trace source changed during replay")
+    return verified
 
 
 def _export_digest(episodes: Sequence[PolicyEpisode]) -> str:
@@ -91,21 +118,35 @@ class PolicyTraceCorpus:
         )
 
     @classmethod
+    def from_file(
+        cls, graph: DecisionGraph, environment: PolicyEnvironment, path: str | Path
+    ) -> PolicyTraceCorpus:
+        """Stream and verify a local trace file against its declared policy."""
+        return cls._from_distribution(
+            CategoricalPolicy(graph, environment)._distribution, Path(path)
+        )
+
+    @classmethod
     def _from_distribution(
         cls,
         policy: PolicyDistribution,
-        payload: bytes,
+        source: bytes | Path,
         *,
         masks: tuple[tuple[str, tuple[str, ...]], ...] = (),
         domain_sha256: str | None = None,
     ) -> PolicyTraceCorpus:
-        if len(payload) > _MAX_TRACE_BYTES:
-            raise FormatError(f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes")
-        episodes = _read_episodes(payload, policy)
+        if isinstance(source, Path):
+            episodes, digest = _read_file(source, policy)
+        else:
+            if len(source) > _MAX_TRACE_BYTES:
+                raise FormatError(
+                    f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes"
+                )
+            episodes, digest = _read_episodes(BytesIO(source), policy)
         return cls(
             policy.fingerprint,
             policy.environment.fingerprint,
-            sha256(payload).hexdigest(),
+            digest,
             frozenset(policy.environment.states),
             frozenset(policy.environment.actions),
             episodes,
@@ -293,7 +334,7 @@ def _commands() -> argparse.ArgumentParser:
 
 
 def _neural_corpus(
-    checkpoint: Path, environment: object, payload: bytes, *, use_domain: bool
+    checkpoint: Path, environment: object, trace: Path, *, use_domain: bool
 ) -> PolicyTraceCorpus:
     try:
         from .neural import NeuralCheckpoint, NeuralRolloutDomain
@@ -308,12 +349,12 @@ def _neural_corpus(
         domain = NeuralRolloutDomain.from_dict(environment)
         return PolicyTraceCorpus._from_distribution(
             domain.bind(actor),
-            payload,
+            trace,
             masks=domain.masks,
             domain_sha256=domain.fingerprint,
         )
     policy = actor.bind(PolicyEnvironment.from_dict(environment))
-    return PolicyTraceCorpus._from_distribution(policy, payload)
+    return PolicyTraceCorpus._from_distribution(policy, trace)
 
 
 def _load_corpus(
@@ -326,15 +367,13 @@ def _load_corpus(
 ) -> PolicyTraceCorpus:
     from .cli import _read_bounded_json
 
-    with trace.open("rb") as source:
-        payload = source.read(_MAX_TRACE_BYTES + 1)
     if neural or use_domain:
-        return _neural_corpus(policy_path, environment, payload, use_domain=use_domain)
+        return _neural_corpus(policy_path, environment, trace, use_domain=use_domain)
     graph = DecisionGraph.from_dict(
         _read_bounded_json(policy_path, label="policy graph")
     )
-    return PolicyTraceCorpus.from_payload(
-        graph, PolicyEnvironment.from_dict(environment), payload
+    return PolicyTraceCorpus.from_file(
+        graph, PolicyEnvironment.from_dict(environment), trace
     )
 
 

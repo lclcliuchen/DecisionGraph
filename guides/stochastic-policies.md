@@ -109,6 +109,12 @@ appear in the diagnostics. The same inclusive seed and return limits,
 terminal or horizon rules, and state-action predicates apply as in batch
 inspection below.
 
+File-based replay reads and hashes each JSONL record before retaining the
+verified episode. The source hash includes whitespace and line endings.
+Exports use canonical JSONL. Replay accepts up to 4,096 records and 32 MiB
+of source bytes. If the opened file changes during replay, the command stops
+before publishing a selection.
+
 ### Explain one sampled decision
 
 ```sh
