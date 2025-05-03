@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.decision import DecisionGraph
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import document_hash, encode
@@ -163,3 +164,28 @@ def test_review_reports_typed_tool_mismatch_when_final_answer_still_matches(inpu
     altered["summary"]["selected"] = "baseline"
     with pytest.raises(ReplayMismatchError, match="selected prompt"):
         review_tool_prompt_holdout(*args, altered)
+
+
+@pytest.mark.parametrize("objective", [False, True])
+def test_cli_review_verifies_input_paths_and_preserves_existing_report(
+    tmp_path, capsys, objective
+):
+    paths = [str(_EXAMPLES / name) for name in (_SETTINGS, _TRAINING, _HOLDOUT, _CACHE)]
+    graph = str(_EXAMPLES / _GRAPH)
+    report = tmp_path / "source.json"
+    receipt = tmp_path / "review.json"
+    creation = ["prompt-optimize", graph] if objective else ["prompt-search"]
+    graph_flag = ["--graph", graph] if objective else []
+    assert main([*creation, *paths, str(report)]) == 0
+    args = [*paths, str(report), str(receipt), *graph_flag]
+    assert main(["prompt-review-holdout", *args]) == 0
+    assert main(["replay-prompt-holdout-review", *args]) == 0
+    summary = json.loads(receipt.read_bytes())["summary"]
+    assert summary["paired_cases"] == (0 if objective else 2)
+    before = report.read_bytes()
+    assert (
+        main(["prompt-review-holdout", *paths, str(report), str(report), *graph_flag])
+        == 1
+    )
+    assert "would overwrite input" in capsys.readouterr().err
+    assert report.read_bytes() == before

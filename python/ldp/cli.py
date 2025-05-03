@@ -114,6 +114,10 @@ from .tooling.evaluation_checkpoint import (
     verify_tool_evaluation_checkpoint,
 )
 from .tooling.evaluation_data import MAX_CANDIDATES
+from .tooling.prompt_holdout import (
+    review_tool_prompt_holdout,
+    verify_tool_prompt_holdout_review,
+)
 from .tooling.prompt_objective import (
     optimize_tool_prompts,
     verify_tool_prompt_optimization,
@@ -850,6 +854,7 @@ def _evaluation_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> N
         parser.set_defaults(handler=_tool_prompt_search)
 
     _prompt_optimization_parsers(add_parser)
+    _prompt_holdout_parsers(add_parser)
     for parser in (evaluate, search):
         parser.add_argument("fixtures", type=Path)
         parser.add_argument("report", type=Path)
@@ -917,6 +922,23 @@ def _prompt_optimization_parsers(
         parser.set_defaults(handler=_tool_prompt_optimization)
     optimize.add_argument("--workers", type=int, default=1)
     optimize.add_argument("--max-in-flight", type=int)
+
+
+def _prompt_holdout_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    review = add_parser(
+        "prompt-review-holdout",
+        help="explain verified case changes for the selected prompt",
+    )
+    replay = add_parser(
+        "replay-prompt-holdout-review", help="verify a case-level prompt holdout review"
+    )
+    for parser in (review, replay):
+        for name in ("settings", "training", "holdout", "fixtures", "report", "review"):
+            parser.add_argument(name, type=Path)
+        parser.add_argument(
+            "--graph", type=Path, help="objective used by prompt-optimize"
+        )
+        parser.set_defaults(handler=_tool_prompt_holdout_review)
 
 
 def _evaluation_stage_parsers(
@@ -1836,6 +1858,42 @@ def _tool_prompt_repair(command: argparse.Namespace) -> dict[str, object]:
             settings, training, holdout, baseline, source, trials, recorded
         )
     return report.summary()
+
+
+def _tool_prompt_holdout_review(command: argparse.Namespace) -> dict[str, object]:
+    paths: tuple[Path, ...] = (
+        command.settings,
+        command.training,
+        command.holdout,
+        command.fixtures,
+        command.report,
+    )
+    objective = None
+    if command.graph is not None:
+        paths += (command.graph,)
+        objective = DecisionGraph.from_dict(_read_tool_json(command.graph))
+    settings = PromptSearchSettings.from_dict(_read_tool_json(command.settings))
+    training = ToolSuite.from_dict(_read_tool_json(command.training))
+    holdout = ToolSuite.from_dict(_read_tool_json(command.holdout))
+    fixtures = ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
+    report = _read_tool_json(command.report)
+    if command.command == "prompt-review-holdout":
+        _protect_inputs(command.review, *paths)
+        result = review_tool_prompt_holdout(
+            settings, training, holdout, fixtures, report, objective=objective
+        )
+        _write_tool_document(command.review, result.to_dict(), "prompt holdout review")
+    else:
+        result = verify_tool_prompt_holdout_review(
+            settings,
+            training,
+            holdout,
+            fixtures,
+            report,
+            _read_tool_json(command.review),
+            objective=objective,
+        )
+    return result.summary()
 
 
 def _learn_memory(command: argparse.Namespace) -> dict[str, object]:
