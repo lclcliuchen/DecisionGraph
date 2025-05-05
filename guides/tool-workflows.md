@@ -931,6 +931,32 @@ ldp replay-prompt-optimization-stage "$graph" "$settings" "$train" "$holdout" "$
 cmp objective.report.json resumed.objective.json
 ```
 
+### Review the selected prompt on holdout
+
+Review a verified report to see which individual tasks improved or regressed.
+The review records each expected and observed answer, the first unmet tool
+contract, resource counts, and trace identities. It keeps the training choice
+fixed when results vary across held-out cases.
+
+```sh
+settings=examples/catalog.prompt-search.json
+train=examples/catalog.training.tool-suite.json
+holdout=examples/catalog.holdout.tool-suite.json
+replies=examples/catalog.tool-reply-cache.json
+ldp prompt-review-holdout "$settings" "$train" "$holdout" "$replies" \
+  search.report.json holdout.review.json
+ldp replay-prompt-holdout-review "$settings" "$train" "$holdout" "$replies" \
+  search.report.json holdout.review.json
+ldp prompt-review-holdout "$settings" "$train" "$holdout" "$replies" \
+  objective.report.json objective.review.json --graph examples/catalog.prompt-utility.graph.json
+```
+
+The catalog search improves both held-out tasks and adds four model turns
+and four tool calls. In the graph-scored run the baseline wins, so the review
+shows its two observations and zero paired cases. For a review of any
+graph-scored report, provide the original `--graph` to both commands to
+reproduce case-level utility and eligibility.
+
 ### Propose and verify prompt repairs offline
 
 Use `prompt-propose` when the baseline has verified failures and candidate
