@@ -9,7 +9,7 @@ from types import MappingProxyType
 
 from ldp.experiment import ReplayMismatchError, _matches_expected
 from ldp.formats import document_hash, encode, fields
-from ldp.values import FormatError, Value, integer, kind_of, number, scalar_fields
+from ldp.values import FormatError, Value, integer, kind_of, scalar_fields
 
 from .episode import StopReason, ToolEpisode
 from .evaluation import (
@@ -19,6 +19,7 @@ from .evaluation import (
     _check_report_size,
 )
 from .evaluation_data import MAX_CASES
+from .output_expectations import EXACT_OUTPUT, OutputTolerance, parse_output_tolerances
 from .protocol import (
     MAX_EPISODE_TOOL_CALLS,
     MAX_MESSAGE_BYTES,
@@ -39,53 +40,6 @@ _REPORT_SCHEMA = "ldp.tool-workflow-suite-report.v2"
 
 
 @dataclass(frozen=True, slots=True)
-class _OutputTolerance:
-    abs_tol: float = 0.0
-    rel_tol: float = 0.0
-
-    @classmethod
-    def from_dict(cls, raw: object) -> _OutputTolerance:
-        limits = fields(
-            raw,
-            "workflow numeric tolerance",
-            required=set(),
-            optional={"abs_tol", "rel_tol"},
-        )
-        absolute = number(
-            limits.get("abs_tol", 0), "absolute workflow output tolerance"
-        )
-        relative = number(
-            limits.get("rel_tol", 0), "relative workflow output tolerance"
-        )
-        if absolute < 0 or relative < 0:
-            raise FormatError("workflow output tolerances must be nonnegative")
-        return cls(absolute, relative)
-
-    def to_dict(self) -> dict[str, float]:
-        return {"abs_tol": self.abs_tol, "rel_tol": self.rel_tol}
-
-
-_EXACT = _OutputTolerance()
-
-
-def _output_tolerances(
-    raw: object, expected: Mapping[str, Value] | None
-) -> Mapping[str, _OutputTolerance]:
-    numeric_outputs = {
-        name for name, value in (expected or {}).items() if isinstance(value, float)
-    }
-    limits = fields(
-        raw,
-        "workflow tolerances for numeric outputs",
-        required=set(),
-        optional=numeric_outputs,
-    )
-    return MappingProxyType({
-        name: _OutputTolerance.from_dict(item) for name, item in limits.items()
-    })
-
-
-@dataclass(frozen=True, slots=True)
 class WorkflowCase:
     id: str
     inputs: Mapping[str, Value]
@@ -93,7 +47,7 @@ class WorkflowCase:
     expected_final: str | None
     expected_calls: tuple[ExpectedToolResult, ...]
     expected_outputs: Mapping[str, Value] | None = None
-    output_tolerances: Mapping[str, _OutputTolerance] = field(
+    output_tolerances: Mapping[str, OutputTolerance] = field(
         default_factory=lambda: MappingProxyType({})
     )
 
@@ -144,7 +98,9 @@ class WorkflowCase:
             answer,
             tuple(ExpectedToolResult.from_dict(item) for item in calls),
             outputs,
-            _output_tolerances(value.get("output_tolerances", {}), outputs),
+            parse_output_tolerances(
+                value.get("output_tolerances", {}), outputs, scope="workflow"
+            ),
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -272,7 +228,7 @@ class WorkflowOutcomeMismatch:
     expected: Value
     actual: Value | None
     output: str | None = None
-    tolerance: _OutputTolerance | None = None
+    tolerance: OutputTolerance | None = None
 
     def to_dict(self) -> dict[str, object]:
         document: dict[str, object] = {
@@ -311,7 +267,7 @@ def _output_mismatches(
 ) -> Iterator[WorkflowOutcomeMismatch]:
     for name, value in sorted((case.expected_outputs or {}).items()):
         actual = outputs.get(name)
-        tolerance = case.output_tolerances.get(name, _EXACT)
+        tolerance = case.output_tolerances.get(name, EXACT_OUTPUT)
         if actual is None:
             yield WorkflowOutcomeMismatch(
                 WorkflowOutcomeIssue.MISSING_OUTPUT, value, None, name
