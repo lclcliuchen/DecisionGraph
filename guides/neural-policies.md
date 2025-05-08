@@ -291,6 +291,11 @@ When `model_reference` is enabled, the report also computes the target's exact
 expected return in the declared finite environment. Each starting seed occurs
 once in an accepted source.
 
+Replay checks the behavior trace's opened file revision and its path at the
+end of the read. If either changes while the episode records are verified,
+the command stops before writing an estimate. This applies to importance
+sampling and working-model estimates.
+
 For masked traces, pass the extracted rollout domain as the environment
 argument with `--behavior-domain`. Both checkpoints use that domain by
 default. Supply a separate `--target-domain` JSON file to evaluate a revised

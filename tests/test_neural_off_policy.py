@@ -1,12 +1,15 @@
 import math
 from fractions import Fraction
+from os import utime
 from pathlib import Path
 
 import pytest
 
+from ldp.doubly_robust import DoublyRobustSettings
 from ldp.formats import decode, document_hash
 from ldp.neural_off_policy import main
 from ldp.off_policy import OffPolicySettings
+from ldp.policy import PolicyDistribution
 from ldp.records import write_document, write_traces
 
 _MANIFEST = (
@@ -232,3 +235,81 @@ def test_neural_off_policy_read_cap_and_input_alias(
     assert main(("estimate", *map(str, paths), "--behavior-domain")) == 1
     assert "behavior traces exceed 32 bytes" in capsys.readouterr().err
     assert not paths[-1].exists()
+
+
+def _change_during_first_replay(monkeypatch, change):
+    original = PolicyDistribution.sample
+
+    def sample(policy, episode_id, *, seed):
+        result = original(policy, episode_id, seed=seed)
+        if episode_id == "example-0":
+            change()
+        return result
+
+    monkeypatch.setattr(PolicyDistribution, "sample", sample)
+
+
+def test_neural_estimate_preserves_report_when_open_trace_is_rewritten(
+    audited_actors, monkeypatch, capsys
+):
+    _, _, _, _, paths = audited_actors
+    args = (*map(str, paths), "--behavior-domain")
+    assert main(("estimate", *args)) == 0
+    capsys.readouterr()
+    report = paths[-1].read_bytes()
+    source = paths[3]
+    before = source.stat()
+    rewritten = source.read_bytes().replace(b'"id":"example-0"', b'"id":"updated-0"', 1)
+
+    def change():
+        with source.open("r+b") as opened:
+            opened.write(rewritten)
+        utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    _change_during_first_replay(monkeypatch, change)
+    assert main(("estimate", *args)) == 1
+    assert "policy trace source changed during replay" in capsys.readouterr().err
+    assert paths[-1].read_bytes() == report
+    assert source.stat().st_size == before.st_size
+    assert source.stat().st_mtime_ns == before.st_mtime_ns
+    assert b'"id":"updated-0"' in source.read_bytes()
+
+
+def test_neural_doubly_robust_rejects_retargeted_path_with_valid_open_file(
+    audited_actors, tmp_path, monkeypatch, capsys
+):
+    _, _, _, _, paths = audited_actors
+    model = tmp_path / "working-model.json"
+    write_document(model, decode(paths[2].read_bytes())["environment"])
+    write_document(
+        paths[4], DoublyRobustSettings(32, 64, 128, 128, model_reference=True).to_dict()
+    )
+    source = paths[3]
+    original, alternate, replacement = (
+        tmp_path / name
+        for name in ("original.jsonl", "alternate.jsonl", "alternate-link")
+    )
+    source.rename(original)
+    data = original.read_bytes()
+    alternate.write_bytes(data.replace(b'"id":"example-0"', b'"id":"updated-0"', 1))
+    try:
+        source.symlink_to(original.name)
+        replacement.symlink_to(alternate.name)
+    except (NotImplementedError, OSError):
+        pytest.skip("the local filesystem does not allow symbolic links")
+    args = (*map(str, paths), "--behavior-domain", "--working-model", str(model))
+    assert main(("estimate", *args)) == 0
+    capsys.readouterr()
+    report = paths[-1].read_bytes()
+    before = original.stat()
+
+    def change():
+        replacement.replace(source)
+
+    _change_during_first_replay(monkeypatch, change)
+    assert main(("estimate", *args)) == 1
+    assert "policy trace source changed during replay" in capsys.readouterr().err
+    assert paths[-1].read_bytes() == report
+    assert original.read_bytes() == data
+    assert original.stat().st_ctime_ns == before.st_ctime_ns
+    assert source.stat().st_ino != before.st_ino

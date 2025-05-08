@@ -23,6 +23,7 @@ from .off_policy import (
 from .policy import PolicyEnvironment
 from .policy_records import PolicyEpisode
 from .policy_support_witness import find_support_witness
+from .policy_trace_source import open_trace_source
 from .records import write_document
 from .values import FormatError
 
@@ -75,14 +76,15 @@ def _commands() -> argparse.ArgumentParser:
 def _episodes(path: Path) -> Iterator[PolicyEpisode]:
     remaining = _MAX_TRACE_BYTES
     line_number = 0
-    with path.open("rb") as source:
+    limit_error = f"{path}: behavior traces exceed {_MAX_TRACE_BYTES:,} bytes"
+    with open_trace_source(
+        path, max_bytes=_MAX_TRACE_BYTES, limit_error=limit_error
+    ) as source:
         while line := source.readline(remaining + 1):
             line_number += 1
             remaining -= len(line)
             if remaining < 0:
-                raise FormatError(
-                    f"{path}: behavior traces exceed {_MAX_TRACE_BYTES:,} bytes"
-                )
+                raise FormatError(limit_error)
             try:
                 yield PolicyEpisode.from_dict(decode(line))
             except FormatError as error:

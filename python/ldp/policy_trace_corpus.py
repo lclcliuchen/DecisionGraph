@@ -9,7 +9,6 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from io import BytesIO
-from os import fstat
 from pathlib import Path
 from typing import BinaryIO
 
@@ -27,6 +26,7 @@ from .policy_records import PolicyEpisode
 from .policy_trace_compare import compare_policy_traces
 from .policy_trace_coverage import _coverage
 from .policy_trace_diagnostics import _explain_policy_episode
+from .policy_trace_source import open_trace_source
 from .records import record_id, write_traces
 from .values import FormatError
 
@@ -73,19 +73,12 @@ def _read_episodes(
 def _read_file(
     path: Path, policy: PolicyDistribution
 ) -> tuple[tuple[PolicyEpisode, ...], str]:
-    with path.open("rb") as source:
-        before = fstat(source.fileno())
-        if before.st_size > _MAX_TRACE_BYTES:
-            raise FormatError(f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes")
-        verified = _read_episodes(source, policy)
-        after = fstat(source.fileno())
-        if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
-            after.st_size,
-            after.st_mtime_ns,
-            after.st_ctime_ns,
-        ):
-            raise ReplayMismatch(f"{path}: policy trace source changed during replay")
-    return verified
+    with open_trace_source(
+        path,
+        max_bytes=_MAX_TRACE_BYTES,
+        limit_error=f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes",
+    ) as source:
+        return _read_episodes(source, policy)
 
 
 def _export_digest(episodes: Sequence[PolicyEpisode]) -> str:
