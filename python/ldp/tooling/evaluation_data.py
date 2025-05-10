@@ -12,6 +12,7 @@ from ldp.formats import decode, encode, fields
 from ldp.values import FormatError, integer
 
 from .episode import ToolEpisode, ToolTranscript, run_tool_episode, verify_tool_episode
+from .json_answer import JsonAnswerContract
 from .memory import document_hash
 from .protocol import (
     MAX_MESSAGE_BYTES,
@@ -53,30 +54,57 @@ def _expected_calls(
     return calls
 
 
+def _expected_answer(
+    document: Mapping[str, object],
+) -> tuple[str | None, JsonAnswerContract | None]:
+    structured = "expected_json" in document
+    if ("expected_final" in document) == structured:
+        raise FormatError(
+            "tool cases require exactly one of expected_final and expected_json"
+        )
+    if structured:
+        return None, JsonAnswerContract.from_dict(
+            document["expected_json"], document.get("output_tolerances", {})
+        )
+    if "output_tolerances" in document:
+        raise FormatError("output_tolerances require expected_json")
+    return (
+        bounded_text(
+            document["expected_final"],
+            "expected final text",
+            MAX_MESSAGE_BYTES,
+            nonempty=True,
+        ),
+        None,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCase:
     episode: ToolEpisode
-    expected_final: str
+    expected_final: str | None
     expected_tools: tuple[str, ...] | None
     expected_calls: tuple[ExpectedToolResult, ...] | None = None
+    json_answer: JsonAnswerContract | None = None
 
     @classmethod
     def from_dict(cls, raw: object) -> ToolCase:
         value = fields(
             raw,
             "tool evaluation case",
-            required={"episode", "expected_final"},
-            optional={"expected_tools", "expected_calls"},
+            required={"episode"},
+            optional={
+                "expected_final",
+                "expected_json",
+                "output_tolerances",
+                "expected_tools",
+                "expected_calls",
+            },
         )
         if "expected_tools" in value and "expected_calls" in value:
             raise FormatError("tool cases may specify expected_tools or expected_calls")
         episode = ToolEpisode.from_dict(value["episode"])
-        expected = bounded_text(
-            value["expected_final"],
-            "expected final text",
-            MAX_MESSAGE_BYTES,
-            nonempty=True,
-        )
+        expected, json_answer = _expected_answer(value)
         expected_tools = None
         if "expected_tools" in value:
             names = value["expected_tools"]
@@ -95,13 +123,14 @@ class ToolCase:
             if "expected_calls" in value
             else None
         )
-        return cls(episode, expected, expected_tools, calls)
+        return cls(episode, expected, expected_tools, calls, json_answer)
 
     def to_dict(self) -> dict[str, object]:
-        document: dict[str, object] = {
-            "episode": self.episode.to_dict(),
-            "expected_final": self.expected_final,
-        }
+        document: dict[str, object] = {"episode": self.episode.to_dict()}
+        if self.expected_final is not None:
+            document["expected_final"] = self.expected_final
+        if self.json_answer is not None:
+            document.update(self.json_answer.to_dict())
         if self.expected_tools is not None:
             document["expected_tools"] = list(self.expected_tools)
         if self.expected_calls is not None:
@@ -122,6 +151,11 @@ class ToolCase:
         if self.expected_tools is None:
             return None
         return tuple(ExpectedToolResult(tool) for tool in self.expected_tools)
+
+    def answer_matches(self, answer: str | None) -> bool:
+        if self.json_answer is not None:
+            return self.json_answer.first_mismatch(answer) is None
+        return answer is not None and answer == self.expected_final
 
     @property
     def user_input(self) -> tuple[str, ...]:

@@ -174,7 +174,7 @@ def _final_answer(trace: ToolTranscript) -> str | None:
 
 
 def _matched(case: ToolCase, trace: ToolTranscript) -> bool:
-    if _final_answer(trace) != case.expected_final:
+    if not case.answer_matches(_final_answer(trace)):
         return False
     expected = case.call_contract
     return expected is None or _first_tool_mismatch(expected, trace) is None

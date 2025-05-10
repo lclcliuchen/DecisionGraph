@@ -21,6 +21,7 @@ from .evaluation import (
     verify_tool_prompt_search,
 )
 from .evaluation_data import PromptSearchSettings, ToolCase, ToolReplyCache, ToolSuite
+from .json_answer import JsonAnswerContract, JsonAnswerMismatch
 from .prompt_objective import PromptUtility, verify_tool_prompt_optimization
 from .tool_expectations import WorkflowCallMismatch, _first_tool_mismatch
 from .workflow_comparison import _changed, _resource_delta
@@ -41,9 +42,10 @@ class PromptHoldoutObservation:
     call_mismatch: WorkflowCallMismatch | None
     metrics: ToolMetrics
     objective: Trace | None
+    json_mismatch: JsonAnswerMismatch | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "trace_sha256": self.trace_fingerprint,
             "stop_reason": self.stop_reason,
             "matched": self.matched,
@@ -61,6 +63,9 @@ class PromptHoldoutObservation:
             if self.objective
             else None,
         }
+        if self.json_mismatch is not None:
+            document["json_answer_mismatch"] = self.json_mismatch.to_dict()
+        return document
 
 
 def _objective_evidence(trace: Trace) -> dict[str, object]:
@@ -77,6 +82,9 @@ def _observe(
 ) -> PromptHoldoutObservation:
     trace = record.transcript
     answer = _final_answer(trace)
+    json_mismatch = (
+        case.json_answer.first_mismatch(answer) if case.json_answer else None
+    )
     contract = case.call_contract
     mismatch = None if contract is None else _first_tool_mismatch(contract, trace)
     return PromptHoldoutObservation(
@@ -84,11 +92,12 @@ def _observe(
         trace.stop_reason,
         record.matched,
         answer,
-        answer == case.expected_final,
+        json_mismatch is None if case.json_answer else case.answer_matches(answer),
         None if contract is None else mismatch is None,
         mismatch,
         ToolMetrics.measure((record,)),
         objective,
+        json_mismatch,
     )
 
 
@@ -105,18 +114,22 @@ def _observations(
 class PromptHoldoutCase:
     case_id: str
     case_fingerprint: str
-    expected_answer: str
+    expected_answer: str | None
     baseline: PromptHoldoutObservation
     candidate: PromptHoldoutObservation | None
+    json_answer: JsonAnswerContract | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "id": self.case_id,
             "case_sha256": self.case_fingerprint,
             "expected_answer": self.expected_answer,
             "baseline": self.baseline.to_dict(),
             "candidate": self.candidate.to_dict() if self.candidate else None,
         }
+        if self.json_answer is not None:
+            document.update(self.json_answer.to_dict())
+        return document
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,7 +215,12 @@ def review_tool_prompt_holdout(
     )
     cases = tuple(
         PromptHoldoutCase(
-            case.episode.id, case.fingerprint, case.expected_final, before, after
+            case.episode.id,
+            case.fingerprint,
+            case.expected_final,
+            before,
+            after,
+            case.json_answer,
         )
         for case, before, after in zip(
             holdout.cases, baseline_rows, candidate_rows, strict=True
