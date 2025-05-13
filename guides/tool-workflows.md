@@ -957,6 +957,34 @@ shows its two observations and zero paired cases. For a review of any
 graph-scored report, provide the original `--graph` to both commands to
 reproduce case-level utility and eligibility.
 
+### Grade final JSON answers
+
+A native tool case can use `expected_json` in place of `expected_final`.
+The assistant returns a JSON object with the declared keys and scalar types.
+Numbers are compared as finite floating-point values. An
+`output_tolerances` entry can give a numeric field a finite, nonnegative
+absolute or relative tolerance. Field order and JSON whitespace have no
+effect on the score. The case can also require ordered tool calls.
+
+```sh
+python examples/record_json_quote_prompts.py quote-demo
+settings=quote-demo/settings.json
+train=quote-demo/training.json
+holdout=quote-demo/holdout.json
+replies=quote-demo/replies.json
+ldp prompt-search "$settings" "$train" "$holdout" "$replies" quote-demo/search.json
+ldp prompt-review-holdout "$settings" "$train" "$holdout" "$replies" \
+  quote-demo/search.json quote-demo/review.json
+ldp replay-prompt-holdout-review "$settings" "$train" "$holdout" "$replies" \
+  quote-demo/search.json quote-demo/review.json
+```
+
+The training quote accepts the recorded total `0.30000000000000004` for
+expected `0.3` under the declared absolute tolerance of `1e-15`. The selected
+prompt's held-out answer uses a numeric `1` for `eligible` and the review
+diagnoses a field type mismatch. Both held-out tool calls return the same
+observed total. Replay checks the recorded text and its score.
+
 ### Propose and verify prompt repairs offline
 
 Use `prompt-propose` when the baseline has verified failures and candidate
