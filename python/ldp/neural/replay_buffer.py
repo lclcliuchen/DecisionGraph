@@ -15,12 +15,14 @@ from types import MappingProxyType
 from ldp.formats import decode, encode
 from ldp.policy import PolicyDistribution, PolicyEnvironment
 from ldp.policy_records import PolicyEpisode
+from ldp.policy_trace_source import read_trace_episodes
 from ldp.values import FormatError, integer
 
 from .checkpoint import NeuralCheckpoint
 
 MAX_BUFFER_EPISODES = 4096
 _MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+_MAX_APPEND_TRACE_BYTES = 64 * 1024 * 1024
 _APPEND_BATCH_SIZE = 32
 _APPLICATION_ID = 0x4C445242
 _VERSION = 1
@@ -199,6 +201,17 @@ def _verified_rows(
         yield ReplayExperience(fingerprint, verified).identity, fingerprint, payload
 
 
+def _file_episodes(path: Path) -> Iterator[PolicyEpisode]:
+    identities: set[str] = set()
+    for line, episode in read_trace_episodes(
+        path, max_bytes=_MAX_APPEND_TRACE_BYTES, label="replay traces"
+    ):
+        if episode.id in identities:
+            raise FormatError(f"{path}:{line}: duplicate episode ID {episode.id!r}")
+        identities.add(episode.id)
+        yield episode
+
+
 def _append_batch(
     connection: sqlite3.Connection,
     rows: Iterable[tuple[str, str, bytes]],
@@ -296,6 +309,22 @@ class ReplayBuffer:
                 batch = chain((first,), islice(rows, _APPEND_BATCH_SIZE - 1))
                 inserted += _append_batch(connection, batch, source, capacity)
         return inserted
+
+    def append_file(
+        self,
+        behavior: NeuralCheckpoint,
+        environment: PolicyEnvironment,
+        path: str | Path,
+    ) -> int:
+        """Stream a checked JSONL file into one all-or-nothing append."""
+        source = Path(path)
+        try:
+            overlaps = source.samefile(self.path)
+        except FileNotFoundError:
+            overlaps = False
+        if overlaps:
+            raise FormatError("replay trace file refers to the destination buffer")
+        return self.append(behavior, environment, _file_episodes(source))
 
     def snapshot(self) -> ReplaySnapshot:
         """Read one ordered, content-checked set of evidence."""

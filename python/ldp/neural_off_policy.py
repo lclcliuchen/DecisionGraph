@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -13,7 +13,7 @@ from .doubly_robust import (
     _evaluate_robust_distributions,
     _verify_robust_distributions,
 )
-from .formats import decode, encode
+from .formats import encode
 from .off_policy import (
     _MAX_TRACE_BYTES,
     OffPolicySettings,
@@ -21,9 +21,8 @@ from .off_policy import (
     _verify_distributions,
 )
 from .policy import PolicyEnvironment
-from .policy_records import PolicyEpisode
 from .policy_support_witness import find_support_witness
-from .policy_trace_source import open_trace_source
+from .policy_trace_source import read_trace_episodes
 from .records import write_document
 from .values import FormatError
 
@@ -73,24 +72,6 @@ def _commands() -> argparse.ArgumentParser:
     return parser
 
 
-def _episodes(path: Path) -> Iterator[PolicyEpisode]:
-    remaining = _MAX_TRACE_BYTES
-    line_number = 0
-    limit_error = f"{path}: behavior traces exceed {_MAX_TRACE_BYTES:,} bytes"
-    with open_trace_source(
-        path, max_bytes=_MAX_TRACE_BYTES, limit_error=limit_error
-    ) as source:
-        while line := source.readline(remaining + 1):
-            line_number += 1
-            remaining -= len(line)
-            if remaining < 0:
-                raise FormatError(limit_error)
-            try:
-                yield PolicyEpisode.from_dict(decode(line))
-            except FormatError as error:
-                raise FormatError(f"{path}:{line_number}: {error}") from error
-
-
 def _audit(
     options: argparse.Namespace,
     behavior: PolicyDistribution,
@@ -115,7 +96,12 @@ def _audit(
             *extras,
         )
     settings = _read_bounded_json(options.settings, label="off-policy settings")
-    episodes = _episodes(options.trace)
+    episodes = (
+        episode
+        for _, episode in read_trace_episodes(
+            options.trace, max_bytes=_MAX_TRACE_BYTES, label="behavior traces"
+        )
+    )
     saved = (
         None
         if estimate

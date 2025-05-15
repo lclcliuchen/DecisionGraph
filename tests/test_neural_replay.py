@@ -26,6 +26,7 @@ if torch is not None:
         ReplayTrainer,
         TrainerSpec,
     )
+    from ldp.neural import replay_buffer as replay_storage
 
 pytestmark = pytest.mark.skipif(
     torch is None, reason="optional PyTorch backend is not installed"
@@ -129,6 +130,116 @@ def test_late_invalid_trajectory_rolls_back_already_written_batches(
     with pytest.raises(ReplayMismatch, match="different discounted return"):
         buffer.append(checkpoint, environment, episodes)
     assert buffer.summary() == before
+
+
+def test_replay_append_file_retains_fifo_and_checks_path_and_byte_limit(
+    tmp_path, replay_data, monkeypatch
+):
+    _, environment, checkpoint, source = replay_data
+    destination = tmp_path / "replay.sqlite3"
+    trace = tmp_path / "episodes.jsonl"
+    buffer = ReplayBuffer.create(destination, capacity=4)
+    write_traces(
+        trace, (source.sample(f"entry-{seed}", seed=seed) for seed in range(36))
+    )
+    assert buffer.append_file(checkpoint, environment, trace) == 36
+    assert [item.episode.seed for item in buffer.snapshot().experiences] == [
+        32,
+        33,
+        34,
+        35,
+    ]
+    before = buffer.summary()
+    with pytest.raises(FormatError, match="refers to the destination buffer"):
+        buffer.append_file(checkpoint, environment, destination)
+    monkeypatch.setattr(replay_storage, "_MAX_APPEND_TRACE_BYTES", 16)
+    with pytest.raises(FormatError, match="replay traces exceed 16 bytes"):
+        buffer.append_file(checkpoint, environment, trace)
+    assert buffer.summary() == before
+
+
+@pytest.mark.parametrize("failure", ["parser", "replay"])
+def test_replay_append_file_rolls_back_late_errors(
+    tmp_path, replay_data, monkeypatch, failure
+):
+    _, environment, checkpoint, source = replay_data
+    buffer = ReplayBuffer.create(tmp_path / "replay.sqlite3", capacity=4)
+    buffer.append(checkpoint, environment, [source.sample("preserved", seed=91)])
+    before = buffer.summary()
+    trace = tmp_path / "late-error.jsonl"
+    verified = [source.sample(f"entry-{seed}", seed=seed) for seed in range(40)]
+    if failure == "parser":
+        write_traces(trace, verified)
+        with trace.open("ab") as output:
+            output.write(b'{"not_utf8":"\xff"}\n')
+        expected = FormatError, "invalid JSON"
+    else:
+        wrong = source.sample("different-return", seed=41)
+        write_traces(
+            trace,
+            (*verified, replace(wrong, discounted_return=wrong.discounted_return + 1)),
+        )
+        expected = ReplayMismatch, "different discounted return"
+    original = replay_storage._append_batch
+    writes = []
+
+    def append(*args):
+        result = original(*args)
+        writes.append(result)
+        return result
+
+    monkeypatch.setattr(replay_storage, "_append_batch", append)
+    error, message = expected
+    with pytest.raises(error, match=message):
+        buffer.append_file(checkpoint, environment, trace)
+    assert writes == [32]
+    assert buffer.summary() == before
+
+
+@pytest.mark.parametrize("mutation", ["replace", "unlink"])
+def test_replay_append_file_rolls_back_an_unbound_source_after_insertion(
+    tmp_path, replay_data, monkeypatch, mutation
+):
+    _, environment, checkpoint, source = replay_data
+    buffer = ReplayBuffer.create(tmp_path / "replay.sqlite3", capacity=4)
+    buffer.append(checkpoint, environment, [source.sample("preserved", seed=91)])
+    before = buffer.summary()
+    trace = tmp_path / "episodes.jsonl"
+    staged = tmp_path / "new-source.jsonl"
+    write_traces(trace, (source.sample(f"old-{seed}", seed=seed) for seed in range(40)))
+    write_traces(
+        staged, (source.sample(f"new-{seed}", seed=seed) for seed in range(100, 140))
+    )
+    original = replay_storage._append_batch
+    writes = []
+
+    def append(*args):
+        result = original(*args)
+        writes.append(result)
+        if len(writes) == 1:
+            try:
+                if mutation == "replace":
+                    staged.replace(trace)
+                else:
+                    trace.unlink()
+            except PermissionError:
+                pytest.skip("filesystem prevents replacing an open trace file")
+        return result
+
+    monkeypatch.setattr(replay_storage, "_append_batch", append)
+    with pytest.raises(ReplayMismatch, match="source changed during replay"):
+        buffer.append_file(checkpoint, environment, trace)
+    assert writes[0] == 32
+    assert buffer.summary() == before
+    if mutation == "unlink":
+        staged.replace(trace)
+    assert buffer.append_file(checkpoint, environment, trace) == 40
+    assert [item.episode.seed for item in buffer.snapshot().experiences] == [
+        136,
+        137,
+        138,
+        139,
+    ]
 
 
 def test_wrong_behavior_and_modified_stored_episode_are_rejected(tmp_path, replay_data):
