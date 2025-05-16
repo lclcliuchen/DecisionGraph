@@ -241,18 +241,28 @@ class _Answer:
     id: str
     parts: tuple[_Binding, ...]
     outputs: Mapping[str, _Binding]
+    json_answer: bool = False
 
     @classmethod
     def from_dict(cls, raw: object) -> _Answer:
-        document = fields(
-            raw, "workflow answer", required={"id", "answer"}, optional={"outputs"}
-        )
-        parts = _message_parts(document["answer"], "workflow answer")
-        outputs = document.get("outputs", {})
+        json_answer = isinstance(raw, dict) and "answer_json" in raw
+        parts: tuple[_Binding, ...]
+        if json_answer:
+            document = fields(
+                raw, "workflow JSON answer", required={"id", "answer_json"}
+            )
+            parts = ()
+            outputs = document["answer_json"]
+        else:
+            document = fields(
+                raw, "workflow answer", required={"id", "answer"}, optional={"outputs"}
+            )
+            parts = _message_parts(document["answer"], "workflow answer")
+            outputs = document.get("outputs", {})
         if (
             not isinstance(outputs, dict)
             or len(outputs) > _MAX_OBJECT_FIELDS
-            or ("outputs" in document and not outputs)
+            or ((json_answer or "outputs" in document) and not outputs)
         ):
             raise FormatError(
                 "workflow answer outputs must be a nonempty bounded object"
@@ -264,6 +274,7 @@ class _Answer:
                 _name(name, "workflow output name"): _binding(value)
                 for name, value in outputs.items()
             }),
+            json_answer,
         )
 
     def successors(self) -> tuple[tuple[str, bool], ...]:
@@ -273,14 +284,15 @@ class _Answer:
         return (*self.parts, *self.outputs.values())
 
     def to_dict(self) -> dict[str, object]:
+        outputs = {name: _serialize(value) for name, value in self.outputs.items()}
+        if self.json_answer:
+            return {"id": self.id, "answer_json": outputs}
         document: dict[str, object] = {
             "id": self.id,
             "answer": [_serialize(value) for value in self.parts],
         }
-        if self.outputs:
-            document["outputs"] = {
-                name: _serialize(value) for name, value in self.outputs.items()
-            }
+        if outputs:
+            document["outputs"] = outputs
         return document
 
 
@@ -290,7 +302,7 @@ _Step = _CallStep | _Answer
 
 def _step(raw: object) -> _Step:
     if isinstance(raw, dict):
-        if "answer" in raw:
+        if "answer" in raw or "answer_json" in raw:
             return _Answer.from_dict(raw)
         if "calls" in raw:
             return _CallGroup.from_dict(raw)

@@ -255,6 +255,26 @@ class _WorkflowTransport:
         )
         return ToolCall(_call_id(call), call.tool, arguments).to_dict()
 
+    def _answer(self, step: _Answer) -> dict[str, object]:
+        text = ""
+        if not step.json_answer:
+            text = _render_message(self._resolve(part) for part in step.parts)
+            bounded_text(text, "workflow answer", MAX_MESSAGE_BYTES, nonempty=True)
+        if step.outputs:
+            self.outputs = _output_values(
+                {name: self._resolve(value) for name, value in step.outputs.items()},
+                "workflow outputs",
+            )
+        if step.json_answer:
+            assert self.outputs is not None
+            text = encode(dict(self.outputs))
+            bounded_text(text, "workflow JSON answer", MAX_MESSAGE_BYTES)
+        self._finished = True
+        return {
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": text},
+        }
+
     def complete(self, request: ModelRequest) -> object:
         if self._finished:
             raise ReplayMismatchError(
@@ -264,21 +284,7 @@ class _WorkflowTransport:
             self._transition(request, self._waiting)
         step = self._bound.workflow.steps[self._current]
         if isinstance(step, _Answer):
-            text = _render_message(self._resolve(part) for part in step.parts)
-            bounded_text(text, "workflow answer", MAX_MESSAGE_BYTES, nonempty=True)
-            if step.outputs:
-                self.outputs = _output_values(
-                    {
-                        name: self._resolve(value)
-                        for name, value in step.outputs.items()
-                    },
-                    "workflow outputs",
-                )
-            self._finished = True
-            return {
-                "finish_reason": "stop",
-                "message": {"role": "assistant", "content": text},
-            }
+            return self._answer(step)
 
         proposal = {
             "finish_reason": "tool_calls",
