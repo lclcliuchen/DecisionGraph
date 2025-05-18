@@ -12,7 +12,7 @@ from ldp.formats import decode, encode, fields
 from ldp.values import FormatError, integer
 
 from .episode import ToolEpisode, ToolTranscript, run_tool_episode, verify_tool_episode
-from .json_answer import JsonAnswerContract
+from .json_answer import JsonAnswerContract, JsonAnswerMismatch
 from .memory import document_hash
 from .protocol import (
     MAX_MESSAGE_BYTES,
@@ -57,26 +57,28 @@ def _expected_calls(
 def _expected_answer(
     document: Mapping[str, object],
 ) -> tuple[str | None, JsonAnswerContract | None]:
-    structured = "expected_json" in document
-    if ("expected_final" in document) == structured:
-        raise FormatError(
-            "tool cases require exactly one of expected_final and expected_json"
-        )
-    if structured:
-        return None, JsonAnswerContract.from_dict(
-            document["expected_json"], document.get("output_tolerances", {})
-        )
-    if "output_tolerances" in document:
-        raise FormatError("output_tolerances require expected_json")
-    return (
-        bounded_text(
+    text = None
+    if "expected_final" in document:
+        text = bounded_text(
             document["expected_final"],
             "expected final text",
             MAX_MESSAGE_BYTES,
             nonempty=True,
-        ),
-        None,
-    )
+        )
+    structured = "expected_json" in document
+    if structured:
+        return text, JsonAnswerContract.from_dict(
+            document["expected_json"],
+            document.get("output_tolerances", {}),
+            allow_extra_fields=document.get("allow_extra_json_fields", False),
+        )
+    if "output_tolerances" in document:
+        raise FormatError("output_tolerances require expected_json")
+    if "allow_extra_json_fields" in document:
+        raise FormatError("allow_extra_json_fields requires expected_json")
+    if text is None:
+        raise FormatError("tool cases require expected_final or expected_json")
+    return text, None
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +99,7 @@ class ToolCase:
                 "expected_final",
                 "expected_json",
                 "output_tolerances",
+                "allow_extra_json_fields",
                 "expected_tools",
                 "expected_calls",
             },
@@ -153,9 +156,16 @@ class ToolCase:
         return tuple(ExpectedToolResult(tool) for tool in self.expected_tools)
 
     def answer_matches(self, answer: str | None) -> bool:
-        if self.json_answer is not None:
-            return self.json_answer.first_mismatch(answer) is None
-        return answer is not None and answer == self.expected_final
+        return self.inspect_answer(answer)[0]
+
+    def inspect_answer(
+        self, answer: str | None
+    ) -> tuple[bool, JsonAnswerMismatch | None]:
+        if self.json_answer is None:
+            return answer is not None and answer == self.expected_final, None
+        mismatch = self.json_answer.first_mismatch(answer)
+        text_matched = self.expected_final is None or answer == self.expected_final
+        return answer is not None and text_matched and mismatch is None, mismatch
 
     @property
     def user_input(self) -> tuple[str, ...]:

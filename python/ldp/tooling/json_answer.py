@@ -57,14 +57,21 @@ class JsonAnswerContract:
 
     expected: Mapping[str, Value]
     tolerances: Mapping[str, OutputTolerance]
+    allow_extra_fields: bool = False
 
     @classmethod
-    def from_dict(cls, raw: object, tolerances: object) -> JsonAnswerContract:
+    def from_dict(
+        cls, raw: object, tolerances: object, *, allow_extra_fields: object = False
+    ) -> JsonAnswerContract:
+        if not isinstance(allow_extra_fields, bool):
+            raise FormatError("allow_extra_json_fields must be boolean")
         fields = _answer_fields(raw, "expected JSON answer")
         compact = json.dumps(dict(fields), ensure_ascii=False, separators=(",", ":"))
         bounded_text(compact, "expected JSON answer", MAX_MESSAGE_BYTES)
         return cls(
-            fields, parse_output_tolerances(tolerances, fields, scope="JSON answer")
+            fields,
+            parse_output_tolerances(tolerances, fields, scope="JSON answer"),
+            allow_extra_fields,
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -73,6 +80,8 @@ class JsonAnswerContract:
             document["output_tolerances"] = {
                 name: rule.to_dict() for name, rule in self.tolerances.items()
             }
+        if self.allow_extra_fields:
+            document["allow_extra_json_fields"] = True
         return document
 
     def first_mismatch(self, answer: str | None) -> JsonAnswerMismatch | None:
@@ -89,7 +98,13 @@ class JsonAnswerContract:
         return self._compare_fields(actual)
 
     def _compare_fields(self, actual: Mapping[str, Value]) -> JsonAnswerMismatch | None:
-        for name in sorted(self.expected.keys() | actual.keys()):
+        expected_names = self.expected.keys()
+        names = (
+            expected_names
+            if self.allow_extra_fields
+            else expected_names | actual.keys()
+        )
+        for name in sorted(names):
             expected = self.expected.get(name)
             observed = actual.get(name)
             if expected is None:

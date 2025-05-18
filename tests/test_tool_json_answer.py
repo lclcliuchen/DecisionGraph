@@ -148,6 +148,36 @@ def test_expected_json_uses_the_utf8_message_limit_for_unicode_output():
         JsonAnswerContract.from_dict({"label": "价" * 6_000}, {})
 
 
+def test_json_case_can_expect_a_declared_subset_of_scalar_fields():
+    raw = _case("order", expected={"eligible": True})
+    strict = ToolCase.from_dict(raw)
+    subset = ToolCase.from_dict({**raw, "allow_extra_json_fields": True})
+    assert strict.fingerprint != subset.fingerprint
+    assert not strict.answer_matches(_ROUNDED)
+    assert subset.answer_matches(_ROUNDED)
+    assert not subset.answer_matches('{"amount":0.3}')
+    assert not subset.answer_matches('{"eligible":1,"amount":0.3}')
+    assert ToolCase.from_dict(subset.to_dict()) == subset
+    with pytest.raises(FormatError, match="must be boolean"):
+        ToolCase.from_dict({**raw, "allow_extra_json_fields": 1})
+
+
+def test_exact_text_and_json_expectations_can_apply_to_the_same_answer():
+    raw = _case("order", tolerance=_TOLERANCE)
+    scored = ToolCase.from_dict({**raw, "expected_final": _ROUNDED})
+    assert scored.answer_matches(_ROUNDED)
+    assert not scored.answer_matches('{"eligible":true,"amount":0.3}')
+    exact = ToolCase.from_dict({
+        **raw,
+        "expected_final": _ROUNDED,
+        "output_tolerances": {},
+    })
+    assert not exact.answer_matches(_ROUNDED)
+    missing = {"episode": raw["episode"]}
+    with pytest.raises(FormatError, match="require expected_final or expected_json"):
+        ToolCase.from_dict(missing)
+
+
 def test_holdout_review_reports_json_field_failure_for_the_frozen_prompt():
     training = ToolCase.from_dict(_case("training-order", tolerance=_TOLERANCE))
     holdout = ToolCase.from_dict(_case("holdout-order", tolerance=_TOLERANCE))
@@ -197,7 +227,6 @@ def test_holdout_review_reports_json_field_failure_for_the_frozen_prompt():
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"expected_final": "{}"}, "exactly one"),
         ({"expected_json": {"amount": None}}, "finite number"),
         ({"output_tolerances": {"eligible": {"abs_tol": 1}}}, "numeric outputs"),
         ({"output_tolerances": {"amount": {"rel_tol": -0.1}}}, "nonnegative"),

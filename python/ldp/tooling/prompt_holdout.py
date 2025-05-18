@@ -82,9 +82,7 @@ def _observe(
 ) -> PromptHoldoutObservation:
     trace = record.transcript
     answer = _final_answer(trace)
-    json_mismatch = (
-        case.json_answer.first_mismatch(answer) if case.json_answer else None
-    )
+    answer_matched, json_mismatch = case.inspect_answer(answer)
     contract = case.call_contract
     mismatch = None if contract is None else _first_tool_mismatch(contract, trace)
     return PromptHoldoutObservation(
@@ -92,7 +90,7 @@ def _observe(
         trace.stop_reason,
         record.matched,
         answer,
-        json_mismatch is None if case.json_answer else case.answer_matches(answer),
+        answer_matched,
         None if contract is None else mismatch is None,
         mismatch,
         ToolMetrics.measure((record,)),
