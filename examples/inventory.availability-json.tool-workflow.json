@@ -1,0 +1,39 @@
+{
+  "schema": "ldp.tool-workflow.v2",
+  "start": "read_stock",
+  "inputs": {"product": "label", "quantity": "number"},
+  "input_message": ["Check ", {"input": "quantity"}, " units of ", {"input": "product"}, "."],
+  "steps": [
+    {
+      "id": "read_stock",
+      "tool": "stock",
+      "arguments": {"key": {"input": "product"}},
+      "next": "check_quantity",
+      "on_error": "unknown_product"
+    },
+    {
+      "id": "check_quantity",
+      "tool": "eligible",
+      "arguments": {"stock": {"result": "read_stock"}, "quantity": {"input": "quantity"}},
+      "next": "availability",
+      "on_error": "unavailable"
+    },
+    {
+      "id": "availability",
+      "answer_json": {
+        "available": {"result": "check_quantity"},
+        "product": {"input": "product"},
+        "quantity": {"input": "quantity"},
+        "stock": {"result": "read_stock"}
+      }
+    },
+    {
+      "id": "unknown_product",
+      "answer_json": {"available": false, "product": {"input": "product"}, "reason": "unknown"}
+    },
+    {
+      "id": "unavailable",
+      "answer_json": {"available": false, "product": {"input": "product"}, "reason": "unavailable"}
+    }
+  ]
+}
