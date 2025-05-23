@@ -201,10 +201,10 @@ def _verified_rows(
         yield ReplayExperience(fingerprint, verified).identity, fingerprint, payload
 
 
-def _file_episodes(path: Path) -> Iterator[PolicyEpisode]:
+def _file_episodes(path: Path, max_bytes: int | None) -> Iterator[PolicyEpisode]:
     identities: set[str] = set()
     for line, episode in read_trace_episodes(
-        path, max_bytes=_MAX_APPEND_TRACE_BYTES, label="replay traces"
+        path, max_bytes=max_bytes, label="replay traces"
     ):
         if episode.id in identities:
             raise FormatError(f"{path}:{line}: duplicate episode ID {episode.id!r}")
@@ -315,8 +315,16 @@ class ReplayBuffer:
         behavior: NeuralCheckpoint,
         environment: PolicyEnvironment,
         path: str | Path,
+        *,
+        max_bytes: int | None = _MAX_APPEND_TRACE_BYTES,
     ) -> int:
         """Stream a checked JSONL file into one all-or-nothing append."""
+        if max_bytes is not None and (
+            isinstance(max_bytes, bool)
+            or not isinstance(max_bytes, int)
+            or max_bytes < 1
+        ):
+            raise FormatError("replay trace byte limit must be a positive integer")
         source = Path(path)
         try:
             overlaps = source.samefile(self.path)
@@ -324,7 +332,7 @@ class ReplayBuffer:
             overlaps = False
         if overlaps:
             raise FormatError("replay trace file refers to the destination buffer")
-        return self.append(behavior, environment, _file_episodes(source))
+        return self.append(behavior, environment, _file_episodes(source, max_bytes))
 
     def snapshot(self) -> ReplaySnapshot:
         """Read one ordered, content-checked set of evidence."""

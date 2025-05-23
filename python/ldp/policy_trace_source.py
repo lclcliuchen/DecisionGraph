@@ -13,6 +13,8 @@ from .formats import decode
 from .policy_records import PolicyEpisode
 from .values import FormatError
 
+_MAX_TRACE_RECORD_BYTES = 64 * 1024 * 1024
+
 
 def _revision(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
@@ -20,13 +22,15 @@ def _revision(info: os.stat_result) -> tuple[int, int, int, int, int]:
 
 @contextmanager
 def open_trace_source(
-    path: Path, *, max_bytes: int, limit_error: str
+    path: Path, *, max_bytes: int | None, limit_error: str | None = None
 ) -> Iterator[BinaryIO]:
     """Open a trace and check its file identity and revision after successful replay."""
     with path.open("rb") as source:
         before = os.fstat(source.fileno())
-        if before.st_size > max_bytes:
-            raise FormatError(limit_error)
+        if max_bytes is not None and before.st_size > max_bytes:
+            raise FormatError(
+                limit_error or f"{path}: trace source exceeds {max_bytes:,} bytes"
+            )
         yield source
         changed = f"{path}: policy trace source changed during replay"
         try:
@@ -39,20 +43,35 @@ def open_trace_source(
 
 
 def read_trace_episodes(
-    path: Path, *, max_bytes: int, label: str
+    path: Path, *, max_bytes: int | None, label: str
 ) -> Iterator[tuple[int, PolicyEpisode]]:
     """Yield numbered policy episodes from one checked JSONL source."""
     remaining = max_bytes
     line_number = 0
-    limit_error = f"{path}: {label} exceed {max_bytes:,} bytes"
+    limit_error = (
+        f"{path}: {label} exceed {max_bytes:,} bytes" if max_bytes is not None else None
+    )
     with open_trace_source(
         path, max_bytes=max_bytes, limit_error=limit_error
     ) as source:
-        while line := source.readline(remaining + 1):
+        while True:
+            limit = _MAX_TRACE_RECORD_BYTES + 2
+            if remaining is not None:
+                limit = min(limit, remaining)
+            line = source.readline(limit + 1)
+            if not line:
+                break
             line_number += 1
-            remaining -= len(line)
-            if remaining < 0:
-                raise FormatError(limit_error)
+            if remaining is not None:
+                remaining -= len(line)
+                if remaining < 0:
+                    raise FormatError(limit_error)
+            ending = 2 if line.endswith(b"\r\n") else int(line.endswith(b"\n"))
+            if len(line) - ending > _MAX_TRACE_RECORD_BYTES:
+                raise FormatError(
+                    f"{path}:{line_number}: policy trace record exceeds "
+                    f"{_MAX_TRACE_RECORD_BYTES:,} bytes"
+                )
             try:
                 episode = PolicyEpisode.from_dict(decode(line))
             except FormatError as error:

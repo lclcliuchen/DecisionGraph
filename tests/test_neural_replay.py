@@ -9,7 +9,8 @@ import pytest
 
 from ldp import FormatError, PolicyEnvironment, ReplayMismatch
 from ldp.cli import main
-from ldp.records import write_traces
+from ldp.policy_records import PolicyEpisode
+from ldp.records import read_records, write_traces
 
 try:
     import torch
@@ -133,7 +134,7 @@ def test_late_invalid_trajectory_rolls_back_already_written_batches(
 
 
 def test_replay_append_file_retains_fifo_and_checks_path_and_byte_limit(
-    tmp_path, replay_data, monkeypatch
+    tmp_path, replay_data
 ):
     _, environment, checkpoint, source = replay_data
     destination = tmp_path / "replay.sqlite3"
@@ -152,9 +153,8 @@ def test_replay_append_file_retains_fifo_and_checks_path_and_byte_limit(
     before = buffer.summary()
     with pytest.raises(FormatError, match="refers to the destination buffer"):
         buffer.append_file(checkpoint, environment, destination)
-    monkeypatch.setattr(replay_storage, "_MAX_APPEND_TRACE_BYTES", 16)
     with pytest.raises(FormatError, match="replay traces exceed 16 bytes"):
-        buffer.append_file(checkpoint, environment, trace)
+        buffer.append_file(checkpoint, environment, trace, max_bytes=16)
     assert buffer.summary() == before
 
 
@@ -240,6 +240,93 @@ def test_replay_append_file_rolls_back_an_unbound_source_after_insertion(
         138,
         139,
     ]
+
+
+def test_cli_replay_append_bounds_records_without_limiting_the_total(
+    tmp_path, replay_data, monkeypatch, capsys
+):
+    _, _, checkpoint, source = replay_data
+    buffer = ReplayBuffer.create(tmp_path / "replay.sqlite3", capacity=4)
+    behavior, trace = tmp_path / "behavior.json", tmp_path / "episodes.jsonl"
+    checkpoint.save(behavior)
+    raw = [
+        json.dumps(source.sample(f"seed-{seed}", seed=seed).to_dict()).encode("ascii")
+        for seed in range(5)
+    ]
+    budget = 2048
+    monkeypatch.setattr(
+        "ldp.policy_trace_source._MAX_TRACE_RECORD_BYTES", budget, raising=False
+    )
+    trace.write_bytes(b"".join(line.ljust(budget) + b"\r\n" for line in raw))
+    assert trace.stat().st_size > budget
+    args = (
+        "replay-buffer-add",
+        *map(
+            str,
+            (
+                buffer.path,
+                behavior,
+                _EXAMPLES / "service.replay.environment.json",
+                trace,
+            ),
+        ),
+    )
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["inserted"] == 5
+    before = buffer.summary()
+
+    trace.write_bytes(raw[0].ljust(budget + 1) + b"\r\n")
+    _, episode = next(read_records(trace, PolicyEpisode.from_dict))
+    assert episode.seed == 0
+    assert main(args) == 1
+    assert "policy trace record exceeds 2,048 bytes" in capsys.readouterr().err
+    assert buffer.summary() == before
+
+
+def test_cli_replay_append_rolls_back_replaced_file_after_insert(
+    tmp_path, replay_data, monkeypatch, capsys
+):
+    _, environment, checkpoint, source = replay_data
+    buffer = ReplayBuffer.create(tmp_path / "buffer.sqlite3", capacity=4)
+    buffer.append(checkpoint, environment, [source.sample("existing", seed=91)])
+    before = buffer.summary()
+    behavior = tmp_path / "behavior.json"
+    trace, alternate = tmp_path / "original.jsonl", tmp_path / "alternate.jsonl"
+    checkpoint.save(behavior)
+    write_traces(trace, (source.sample(f"old-{seed}", seed=seed) for seed in range(40)))
+    write_traces(
+        alternate, (source.sample(f"new-{seed}", seed=seed) for seed in range(100, 140))
+    )
+    append = replay_storage._append_batch
+    inserted = []
+
+    def record(*args):
+        count = append(*args)
+        inserted.append(count)
+        if len(inserted) == 1:
+            try:
+                alternate.replace(trace)
+            except PermissionError:
+                pytest.skip("filesystem prevents replacing an open trace file")
+        return count
+
+    monkeypatch.setattr(replay_storage, "_append_batch", record)
+    args = (
+        "replay-buffer-add",
+        *map(
+            str,
+            (
+                buffer.path,
+                behavior,
+                _EXAMPLES / "service.replay.environment.json",
+                trace,
+            ),
+        ),
+    )
+    assert main(args) == 1
+    assert "source changed during replay" in capsys.readouterr().err
+    assert inserted[0] == 32
+    assert buffer.summary() == before
 
 
 def test_wrong_behavior_and_modified_stored_episode_are_rejected(tmp_path, replay_data):

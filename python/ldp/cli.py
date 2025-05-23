@@ -1402,13 +1402,9 @@ def _replay_buffer(command: argparse.Namespace) -> dict[str, object]:
     )
     checkpoint = NeuralCheckpoint.load(command.behavior)
     environment = PolicyEnvironment.from_dict(_read_json(command.environment))
-    episodes = (
-        record
-        for _, record in read_records(
-            command.trace, PolicyEpisode.from_dict, id_label="episode"
-        )
+    inserted = buffer.append_file(
+        checkpoint, environment, command.trace, max_bytes=None
     )
-    inserted = buffer.append(checkpoint, environment, episodes)
     return {**buffer.summary(), "inserted": inserted}
 
 

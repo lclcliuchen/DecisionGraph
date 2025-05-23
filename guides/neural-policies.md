@@ -251,8 +251,10 @@ training. Behavior policies must assign positive probability to each action
 of the recorded environment.
 
 Python callers can ingest a local JSONL file with
-`buffer.append_file(behavior_checkpoint, environment, path)`. It streams up
-to 64 MiB and checks the final source revision within the append transaction.
+`buffer.append_file(behavior_checkpoint, environment, path)`. The Python
+method defaults to a 64 MiB source limit. The `replay-buffer-add` command
+streams the full file using the same 64 MiB limit for each JSONL record.
+Both check the final source revision within the append transaction.
 Late parser, replay, or source changes roll back the inserts and evictions
 made by that append.
 
