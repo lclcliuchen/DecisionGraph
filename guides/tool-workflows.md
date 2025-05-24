@@ -311,8 +311,8 @@ and evaluation suite with independently supplied expected outcomes.
 
 `tool-workflow-evaluation-capture` verifies a complete workflow report and
 writes the request-bound replies for all cases in a native reply cache.
-`tool-workflow-suite-bind` exports a suite whose completion contracts use
-final text and ordered tool results. It preserves expected tool error codes
+`tool-workflow-suite-bind` exports the supported completion contracts and
+ordered tool results. It preserves expected tool error codes
 so the native evaluator scores the same task contract.
 
 ```sh
@@ -328,9 +328,31 @@ ldp replay-tool-evaluation quotes.tool-suite.json quotes.native-report.json \
   --fixtures quotes.reply-cache.json
 ```
 
-Workflow grading remains available for typed output and budget-stop contracts.
-Their captured tapes can also replay as native episodes or be used with a
-separately specified native evaluation suite.
+To export typed outcome grading, use `answer_json` at every terminal step.
+Each terminal resolves its output bindings into the final JSON reply and
+records the same fields as workflow outputs. Export carries the suite's
+expected fields, numeric tolerances, exact text when declared, and ordered
+tool calls into the native suite. A subset of expected fields stays a subset
+after export.
+
+```sh
+episode=examples/inventory.workflow-episode.json
+workflow=examples/inventory.availability-json.tool-workflow.json
+suite=examples/inventory.availability-json.tool-workflow-suite.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" json-inventory.report.json
+ldp tool-workflow-suite-bind "$episode" "$workflow" "$suite" json-inventory.native-suite.json
+ldp tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
+  json-inventory.report.json json-inventory.reply-cache.json
+ldp tool-evaluate json-inventory.native-suite.json json-inventory.reply-cache.json \
+  json-inventory.native-report.json
+ldp replay-tool-evaluation json-inventory.native-suite.json json-inventory.native-report.json \
+  --fixtures json-inventory.reply-cache.json
+```
+
+The example verifies three tasks with a tolerated stock rounding difference
+and a recorded unknown-product error. Captured tapes for budget-stop contracts
+can replay as native episodes, and the workflow evaluator grades their stopping
+conditions.
 
 #### Combine verified recordings
 
@@ -959,12 +981,13 @@ reproduce case-level utility and eligibility.
 
 ### Grade final JSON answers
 
-A native tool case can use `expected_json` in place of `expected_final`.
+A native tool case can use `expected_json` with or in place of `expected_final`.
 The assistant returns a JSON object with the declared keys and scalar types.
 Numbers are compared as finite floating-point values. An
 `output_tolerances` entry can give a numeric field a finite, nonnegative
 absolute or relative tolerance. Field order and JSON whitespace have no
-effect on the score. The case can also require ordered tool calls.
+effect on JSON scoring. Set `allow_extra_json_fields` to `true` to check only
+the declared fields. The case can also require ordered tool calls.
 
 ```sh
 python examples/record_json_quote_prompts.py quote-demo

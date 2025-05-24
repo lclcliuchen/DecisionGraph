@@ -47,8 +47,8 @@ ldp replay-tool-workflow examples/inventory.workflow-episode.json \
   optional PyTorch backend, recorded experience, checkpoint selection, and async
   inference.
 - [Tool episodes, workflows, and evaluation](guides/tool-workflows.md) covers
-  local tool controllers, comparison reports, recovery, memory, prompts, and the
-  Chat Completions adapter.
+  local tool controllers, typed JSON scoring, recovery, memory, prompt
+  evaluation, and the Chat Completions adapter.
 - [Python API recipes](guides/python-api.md) shows the corresponding package
   entry points.
 
