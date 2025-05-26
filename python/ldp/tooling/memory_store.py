@@ -108,6 +108,73 @@ def _ratings(
     )
 
 
+def _prepare_feedback(
+    episode: ToolEpisode, transcript: ToolTranscript, feedback: MemoryFeedback
+) -> tuple[Demonstration, str, MemoryRating]:
+    label = MemoryFeedback.from_dict(feedback.to_dict())
+    demonstration = _demonstration(episode, transcript)
+    if (
+        label.reward > 0
+        and label.expected_final is not None
+        and demonstration.answer != label.expected_final
+    ):
+        raise FormatError(
+            "positive feedback reference answer differs from the recorded final text"
+        )
+    demonstration_id = demonstration.id
+    rating = MemoryRating(
+        label.id,
+        label.reward,
+        document_hash({
+            "demonstration_id": demonstration_id,
+            "feedback": label.to_dict(),
+        }),
+    )
+    return demonstration, demonstration_id, rating
+
+
+def _apply_feedback(
+    connection: sqlite3.Connection,
+    demonstration: Demonstration,
+    demonstration_id: str,
+    rating: MemoryRating,
+) -> tuple[MemoryEntry, bool]:
+    payload = encode(demonstration.to_dict()).encode("ascii")
+    stored = connection.execute(
+        "SELECT document FROM demonstrations WHERE id = ?", (demonstration_id,)
+    ).fetchone()
+    if stored is None:
+        if (
+            connection.execute("SELECT COUNT(*) FROM demonstrations").fetchone()[0]
+            >= _MAX_ENTRIES
+        ):
+            raise FormatError(
+                f"memory store is limited to {_MAX_ENTRIES} demonstrations"
+            )
+        connection.execute(
+            "INSERT INTO demonstrations VALUES (?, ?)", (demonstration_id, payload)
+        )
+    elif stored[0] != payload:
+        raise FormatError("stored demonstration does not match its fingerprint")
+    prior = _ratings(connection, demonstration_id)
+    previous = next((item for item in prior if item.id == rating.id), None)
+    if previous is not None:
+        if previous != rating:
+            raise FormatError(
+                "feedback ID already has different content for this demonstration"
+            )
+        return MemoryEntry(demonstration, prior), False
+    if len(prior) >= MAX_RATINGS:
+        raise FormatError(f"demonstration is limited to {MAX_RATINGS} ratings")
+    connection.execute(
+        "INSERT INTO ratings VALUES (?, ?, ?, ?)",
+        (demonstration_id, rating.id, rating.reward, rating.fingerprint),
+    )
+    return MemoryEntry(
+        demonstration, tuple(sorted((*prior, rating), key=lambda item: item.id))
+    ), True
+
+
 class MemoryStore:
     """Retain up to 512 verified demonstrations and 64 ratings per demonstration."""
 
@@ -121,74 +188,14 @@ class MemoryStore:
         feedback: MemoryFeedback,
     ) -> tuple[MemoryEntry, bool]:
         """Apply validated feedback and return the entry and whether it changed."""
-        label = MemoryFeedback.from_dict(feedback.to_dict())
-        demonstration = _demonstration(episode, transcript)
-        if (
-            label.reward > 0
-            and label.expected_final is not None
-            and demonstration.answer != label.expected_final
-        ):
-            raise FormatError(
-                "positive feedback reference answer differs from the recorded final text"
-            )
-        demonstration_id = demonstration.id
-        payload = encode(demonstration.to_dict()).encode("ascii")
-        rating = MemoryRating(
-            label.id,
-            label.reward,
-            document_hash({
-                "demonstration_id": demonstration_id,
-                "feedback": label.to_dict(),
-            }),
-        )
+        prepared = _prepare_feedback(episode, transcript, feedback)
         try:
             with closing(sqlite3.connect(self.path)) as connection, connection:
                 connection.execute("PRAGMA trusted_schema = OFF")
                 connection.execute("PRAGMA foreign_keys = ON")
                 connection.execute("BEGIN IMMEDIATE")
                 _check_database(connection, create=True)
-                stored = connection.execute(
-                    "SELECT document FROM demonstrations WHERE id = ?",
-                    (demonstration_id,),
-                ).fetchone()
-                if stored is None:
-                    if (
-                        connection.execute(
-                            "SELECT COUNT(*) FROM demonstrations"
-                        ).fetchone()[0]
-                        >= _MAX_ENTRIES
-                    ):
-                        raise FormatError(
-                            f"memory store is limited to {_MAX_ENTRIES} demonstrations"
-                        )
-                    connection.execute(
-                        "INSERT INTO demonstrations VALUES (?, ?)",
-                        (demonstration_id, payload),
-                    )
-                elif stored[0] != payload:
-                    raise FormatError(
-                        "stored demonstration does not match its fingerprint"
-                    )
-                prior = _ratings(connection, demonstration_id)
-                previous = next((item for item in prior if item.id == rating.id), None)
-                if previous is not None:
-                    if previous != rating:
-                        raise FormatError(
-                            "feedback ID already has different content for this demonstration"
-                        )
-                    return MemoryEntry(demonstration, prior), False
-                if len(prior) >= MAX_RATINGS:
-                    raise FormatError(
-                        f"demonstration is limited to {MAX_RATINGS} ratings"
-                    )
-                connection.execute(
-                    "INSERT INTO ratings VALUES (?, ?, ?, ?)",
-                    (demonstration_id, rating.id, rating.reward, rating.fingerprint),
-                )
-                return MemoryEntry(
-                    demonstration,
-                    tuple(sorted((*prior, rating), key=lambda item: item.id)),
-                ), True
+                return _apply_feedback(connection, *prepared)
         except sqlite3.Error as error:
             raise FormatError(
                 f"cannot update memory store {self.path}: {error}"
