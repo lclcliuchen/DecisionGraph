@@ -31,6 +31,7 @@ from ldp.tooling import (
     run_tool_episode,
     verify_tool_episode,
 )
+from ldp.tooling import memory_store as storage
 from ldp.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -151,6 +152,51 @@ def test_verified_feedback_is_atomic_and_idempotent(tmp_path):
     assert reopened.select(heldout) == store.select(heldout)
     with pytest.raises(ReplayMismatch, match="supplied store snapshot"):
         reopened.verify_selection(heldout, before)
+
+
+def test_feedback_batch_is_atomic_and_idempotent_after_a_late_conflict(tmp_path):
+    store, lesson, trace, feedback, _ = _seed_catalog(tmp_path / "memory.sqlite3")
+    next_episode = _catalog("catalog-four", "What is the total for four starter kits?")
+    next_trace = _quote(next_episode, 4)
+    addition = next_episode, next_trace, MemoryFeedback("quoted-four", 1.0)
+    conflict = lesson, trace, replace(feedback, reward=0.5)
+    before = store._snapshot()
+
+    with pytest.raises(FormatError, match="feedback ID already"):
+        store.learn_many((addition, conflict))
+    assert store._snapshot() == before
+    added, repeated = store.learn_many((addition, addition))
+    assert added == (repeated[0], True)
+    assert repeated[1] is False
+    assert len(repeated[0].ratings) == 1
+    assert len(store._snapshot()[0]) == 2
+
+
+def test_feedback_batch_validation_and_capacity_preserve_the_entire_store(
+    tmp_path, monkeypatch
+):
+    fresh = MemoryStore(tmp_path / "fresh.sqlite3")
+    assert fresh.learn_many(()) == ()
+    assert not fresh.path.exists()
+    store, base, first_trace, feedback, _ = _seed_catalog(tmp_path / "current.sqlite3")
+    second = _catalog("catalog-four", "What is the total for four starter kits?")
+    third = _catalog("catalog-ten", "What is the total for ten starter kits?")
+    source = (
+        (second, _quote(second, 4), MemoryFeedback("second", 1.0)),
+        (third, _quote(third, 10), MemoryFeedback("third", 1.0)),
+    )
+    invalid = base, first_trace, replace(feedback, expected_final="Wrong total")
+    with pytest.raises(FormatError, match="reference answer differs"):
+        fresh.learn_many((*source, invalid))
+    assert not fresh.path.exists()
+
+    monkeypatch.setattr(storage, "_MAX_ENTRIES", 2)
+    before = store._snapshot()
+    with pytest.raises(FormatError, match="batch is limited to 2 records"):
+        store.learn_many((*source, invalid))
+    with pytest.raises(FormatError, match="store is limited to 2 demonstrations"):
+        store.learn_many(source)
+    assert store._snapshot() == before
 
 
 class _CatalogWithExamples:

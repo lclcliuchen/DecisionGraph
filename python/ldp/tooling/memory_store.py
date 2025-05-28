@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 from contextlib import closing
+from itertools import islice, starmap
 from pathlib import Path
 
 from ldp.experiment import ReplayMismatch
@@ -188,14 +190,29 @@ class MemoryStore:
         feedback: MemoryFeedback,
     ) -> tuple[MemoryEntry, bool]:
         """Apply validated feedback and return the entry and whether it changed."""
-        prepared = _prepare_feedback(episode, transcript, feedback)
+        [result] = self.learn_many(((episode, transcript, feedback),))
+        return result
+
+    def learn_many(
+        self,
+        records: Iterable[tuple[ToolEpisode, ToolTranscript, MemoryFeedback]],
+    ) -> tuple[tuple[MemoryEntry, bool], ...]:
+        """Replay a bounded batch before applying its labels in one transaction."""
+        bounded = tuple(islice(records, _MAX_ENTRIES + 1))
+        if len(bounded) > _MAX_ENTRIES:
+            raise FormatError(
+                f"memory feedback batch is limited to {_MAX_ENTRIES} records"
+            )
+        prepared = tuple(starmap(_prepare_feedback, bounded))
+        if not prepared:
+            return ()
         try:
             with closing(sqlite3.connect(self.path)) as connection, connection:
                 connection.execute("PRAGMA trusted_schema = OFF")
                 connection.execute("PRAGMA foreign_keys = ON")
                 connection.execute("BEGIN IMMEDIATE")
                 _check_database(connection, create=True)
-                return _apply_feedback(connection, *prepared)
+                return tuple(_apply_feedback(connection, *item) for item in prepared)
         except sqlite3.Error as error:
             raise FormatError(
                 f"cannot update memory store {self.path}: {error}"
