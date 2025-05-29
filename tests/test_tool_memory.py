@@ -32,6 +32,9 @@ from ldp.tooling import (
     verify_tool_episode,
 )
 from ldp.tooling import memory_store as storage
+from ldp.tooling.evaluation import evaluate_tools
+from ldp.tooling.evaluation_data import ToolCase, ToolReplyCache, ToolSuite
+from ldp.tooling.memory_evaluation import learn_tool_evaluation
 from ldp.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -278,6 +281,83 @@ def test_ranked_examples_drive_heldout_requests_with_current_tool_data(tmp_path)
     roundtrip = ToolTranscript.from_dict(json.loads(json.dumps(trace.to_dict())))
     verify_tool_episode(target, roundtrip)
     store.verify_selection(target, selected)
+
+
+def _verified_training_report():
+    episodes = [
+        _catalog(name, f"What is the total for {units} starter kits?")
+        for name, units in (("four", "four"), ("six", "six"), ("nine", "nine"))
+    ]
+    fixtures = ToolReplyCache.capture(
+        (episode, _quote(episode, count))
+        for episode, count in zip(episodes, (4, 6, 9), strict=True)
+    )
+    suite = ToolSuite(
+        "catalog-training",
+        tuple(
+            ToolCase(episode, answer, ("unit_price", "multiply"))
+            for episode, answer in zip(
+                episodes,
+                ("The total is 48.", "The total is 72.", "Wrong total."),
+                strict=True,
+            )
+        ),
+    )
+    return suite, fixtures, evaluate_tools(suite, fixtures)
+
+
+def test_verified_training_cases_learn_once_across_exact_or_extended_cache(tmp_path):
+    suite, fixtures, report = _verified_training_report()
+    store = MemoryStore(tmp_path / "evaluation.sqlite3")
+    learned = learn_tool_evaluation(store, suite, fixtures, report.to_dict())
+    assert [row.case_id for row in learned.learned] == ["four", "six"]
+    assert learned.to_dict()["added"] == 2
+    assert learned.to_dict()["evaluated_cases"] == 3
+    assert learned.report_fingerprint == document_hash(report.to_dict())
+    target = _catalog(
+        "heldout-eight", "What is the total for eight starter kits?", price=15
+    )
+    selection = store.select(target)
+    assert {match.entry.demonstration.answer for match in selection.matches} == {
+        "The total is 48.",
+        "The total is 72.",
+    }
+    assert store.select(suite.cases[0].episode).matches
+    before = store._snapshot()
+    replayed = learn_tool_evaluation(store, suite, fixtures, report.to_dict())
+    assert replayed.report_fingerprint == learned.report_fingerprint
+    assert replayed.to_dict()["added"] == 0
+
+    spare = _catalog("spare", "Check an unrelated quote.")
+    extended = ToolReplyCache.merge((
+        fixtures,
+        ToolReplyCache.capture(((spare, _quote(spare, 2)),)),
+    ))
+    report = evaluate_tools(suite, extended)
+    repeated = learn_tool_evaluation(store, suite, extended, report.to_dict())
+    assert repeated.to_dict()["added"] == 0
+    assert repeated.report_fingerprint != learned.report_fingerprint
+    assert [row.feedback_id for row in repeated.learned] == [
+        row.feedback_id for row in learned.learned
+    ]
+    assert store._snapshot() == before
+
+
+def test_memory_learning_rejects_unverified_outcomes_and_skips_nonmatches(tmp_path):
+    suite, fixtures, report = _verified_training_report()
+    store = MemoryStore(tmp_path / "rejected.sqlite3")
+    altered = report.to_dict()
+    altered["cases"][-1]["matched"] = True
+    with pytest.raises(ReplayMismatch, match="score differs"):
+        learn_tool_evaluation(store, suite, fixtures, altered)
+    assert not store.path.exists()
+    misses = replace(suite, cases=(suite.cases[-1],))
+    receipt = learn_tool_evaluation(
+        store, misses, fixtures, evaluate_tools(misses, fixtures).to_dict()
+    )
+    assert receipt.learned == ()
+    assert receipt.case_count == 1
+    assert not store.path.exists()
 
 
 def test_selection_skips_oversize_examples_and_normalizes_unicode(tmp_path):
