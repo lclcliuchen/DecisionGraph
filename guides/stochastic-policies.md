@@ -170,6 +170,44 @@ corpus and policy for the totals. A report supports up to 16,384 action and
 outcome rows. These counts describe the supplied seeds and declared model.
 Use `--neural` or `--neural-domain` for the corresponding [neural inputs](neural-policies.md).
 
+### Measure modeled return spread
+
+```python
+from pathlib import Path
+
+from ldp.decision import DecisionGraph
+from ldp.formats import decode
+from ldp.policy import CategoricalPolicy, PolicyEnvironment
+from ldp.policy_moments import policy_return_moments
+
+environment = PolicyEnvironment.from_dict(
+    decode(Path("examples/service.policy.environment.json").read_bytes())
+)
+policy = CategoricalPolicy(
+    DecisionGraph.load("examples/service.policy.graph.json"), environment
+)
+print(policy_return_moments(policy).to_dict())
+```
+
+The result gives the mean, population variance, and standard deviation of
+one discounted return under the supplied policy and environment. An outcome
+with no successor contributes its immediate reward, as does the final
+outcome at the horizon. Action probabilities and hidden transition weights
+both contribute to the spread. The same API accepts a frozen neural
+`PolicyDistribution`, including one with unavailable actions set to zero.
+
+The calculation combines conditional variances and squared deviations
+with decimal working precision, then rounds the reported numbers to
+binary64. A finite standard deviation can appear even when a small
+variance rounds to zero. A mean or variance outside the finite binary64
+range raises an evaluation error.
+
+`max_transition_terms` bounds the number of supported outcomes evaluated
+across reachable state and step pairs. The default and maximum are
+1,000,000. A zero discount restricts the calculation to the initial reward.
+The report includes the policy and environment fingerprints and the
+actual number of evaluated terms.
+
 ### Compare two standalone trace files
 
 Sample the original graph over the seeds used above for `service.trace.jsonl`.
