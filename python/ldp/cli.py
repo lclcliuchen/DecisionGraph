@@ -114,6 +114,7 @@ from .tooling.evaluation_checkpoint import (
     verify_tool_evaluation_checkpoint,
 )
 from .tooling.evaluation_data import MAX_CANDIDATES
+from .tooling.memory_evaluation import learn_tool_evaluation
 from .tooling.prompt_holdout import (
     review_tool_prompt_holdout,
     verify_tool_prompt_holdout_review,
@@ -532,6 +533,13 @@ def _tool_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     learn.add_argument("episode", type=Path)
     learn.add_argument("trace", type=Path)
     learn.add_argument("feedback", type=Path)
+    learn_suite = add_parser(
+        "memory-learn-evaluation",
+        help="learn matched cases from a verified tool evaluation",
+    )
+    for name in ("memory", "suite", "fixtures", "report"):
+        learn_suite.add_argument(name, type=Path)
+    learn_suite.set_defaults(handler=_learn_memory_evaluation)
     search = add_parser(
         "memory-search", help="inspect the examples selected for a tool episode"
     )
@@ -1905,6 +1913,16 @@ def _learn_memory(command: argparse.Namespace) -> dict[str, object]:
         "mean_reward": float(entry.quality),
         "ratings": len(entry.ratings),
     }
+
+
+def _learn_memory_evaluation(command: argparse.Namespace) -> dict[str, object]:
+    _protect_inputs(command.memory, command.suite, command.fixtures, command.report)
+    suite = ToolSuite.from_dict(_read_tool_json(command.suite))
+    fixtures = ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
+    report = _read_tool_json(command.report)
+    return learn_tool_evaluation(
+        MemoryStore(command.memory), suite, fixtures, report
+    ).to_dict()
 
 
 def _replay_tools(command: argparse.Namespace) -> dict[str, object]:

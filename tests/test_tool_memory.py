@@ -360,6 +360,38 @@ def test_memory_learning_rejects_unverified_outcomes_and_skips_nonmatches(tmp_pa
     assert not store.path.exists()
 
 
+def test_memory_learning_cli_verifies_report_and_protects_source_files(
+    tmp_path, capsys
+):
+    suite, fixtures, report = _verified_training_report()
+    sources = [tmp_path / f"{name}.json" for name in ("suite", "fixtures", "report")]
+    for path, item in zip(sources, (suite, fixtures, report), strict=True):
+        path.write_text(json.dumps(item.to_dict()), encoding="utf-8")
+    inputs = list(map(str, sources))
+    database = str(tmp_path / "memory.sqlite3")
+    args = ["memory-learn-evaluation", database, *inputs]
+    assert main(args) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["added"] == first["matched_cases"] == 2
+    assert main(args) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["added"] == 0
+    assert first["evaluation_sha256"] == second["evaluation_sha256"]
+
+    saved_report = sources[-1].read_bytes()
+    assert main([args[0], str(sources[-1]), *inputs]) == 1
+    assert "would overwrite input" in capsys.readouterr().err
+    assert sources[-1].read_bytes() == saved_report
+    invalid = report.to_dict()
+    invalid["metrics"]["matches"] = 3
+    sources[-1].write_text(json.dumps(invalid), encoding="utf-8")
+    memory = MemoryStore(database)
+    snapshot = memory._snapshot()
+    assert main(args) == 1
+    assert "metrics differ" in capsys.readouterr().err
+    assert memory._snapshot() == snapshot
+
+
 def test_selection_skips_oversize_examples_and_normalizes_unicode(tmp_path):
     store = MemoryStore(tmp_path / "utf8.sqlite3")
     short = _catalog("short", "ＣＡＦÉ 价格")
