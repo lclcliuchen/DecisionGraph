@@ -757,6 +757,26 @@ source hashes. Each demonstration can carry up to 64 ratings. Repeating the
 same label is idempotent. Changing that label's content produces an error.
 The store accepts up to 512 demonstrations of at most 64 KiB each.
 
+To learn from an evaluated training suite, use `memory-learn-evaluation` with
+its original cases, reply cache, and report. The command verifies every
+case, then saves the matched demonstrations with reward `1` in one SQLite
+transaction. Each rating is keyed to the case fingerprint. Repeating an
+evaluation with the same cases preserves the original ratings, including
+when a larger cache supplies the same replies.
+
+```sh
+ldp memory-learn-evaluation inventory.memory.sqlite3 json-inventory.native-suite.json \
+  json-inventory.reply-cache.json json-inventory.native-report.json
+ldp memory-search inventory.memory.sqlite3 examples/inventory.workflow-episode.json
+ldp memory-learn-evaluation inventory.memory.sqlite3 json-inventory.native-suite.json \
+  json-inventory.reply-cache.json json-inventory.native-report.json
+```
+
+These commands use the three JSON inventory cases exported earlier. The
+first import saves three ratings. The same report then yields zero added
+ratings. In Python, `ldp.tooling.memory_evaluation.learn_tool_evaluation`
+returns a receipt with the evaluation, case, and demonstration fingerprints.
+
 Retrieval skips the target episode, examples with nonpositive mean reward,
 and examples whose tool names and operations are unavailable. It compares
 normalized user terms by Jaccard overlap and ranks by overlap multiplied by
