@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
+import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import (
     ROUND_HALF_EVEN,
@@ -13,9 +16,11 @@ from decimal import (
     localcontext,
 )
 from math import fsum, isfinite
+from pathlib import Path
 
-from .decision import EvaluationError
-from .policy import CategoricalPolicy, PolicyDistribution
+from .decision import DecisionGraph, EvaluationError
+from .formats import encode
+from .policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
 from .values import FormatError, integer, number
 
 _MAX_TRANSITION_TERMS = 1_000_000
@@ -224,3 +229,74 @@ def policy_return_moments(
             float(variance.sqrt()),
             terms,
         )
+
+
+def _load_policy(
+    path: Path,
+    environment_path: Path,
+    *,
+    neural: bool,
+    use_domain: bool,
+) -> CategoricalPolicy | PolicyDistribution:
+    from .cli import _read_bounded_json
+
+    label = "neural rollout domain" if use_domain else "policy environment"
+    raw = _read_bounded_json(environment_path, label=label)
+    if not neural and not use_domain:
+        graph = DecisionGraph.from_dict(_read_bounded_json(path, label="policy graph"))
+        return CategoricalPolicy(graph, PolicyEnvironment.from_dict(raw))
+    try:
+        from .neural import NeuralCheckpoint, NeuralRolloutDomain
+    except ModuleNotFoundError as error:
+        if error.name != "torch":
+            raise
+        raise FormatError(
+            "neural policies require PyTorch. Install ldp[neural]."
+        ) from error
+    actor = NeuralCheckpoint.load(path).actor()
+    if use_domain:
+        return NeuralRolloutDomain.from_dict(raw).bind(actor)
+    return actor.bind(PolicyEnvironment.from_dict(raw))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m ldp.policy_moments", description=__doc__
+    )
+    parser.add_argument("policy", type=Path, help="policy graph or neural checkpoint")
+    parser.add_argument("environment", type=Path, help="local environment or domain")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument(
+        "--neural", action="store_true", help="read a frozen neural checkpoint"
+    )
+    formats.add_argument(
+        "--neural-domain",
+        action="store_true",
+        help="read a frozen neural checkpoint and a rollout domain with action masks",
+    )
+    parser.add_argument(
+        "--max-transition-terms",
+        type=int,
+        default=_MAX_TRANSITION_TERMS,
+        help="limit supported outcomes evaluated from the initial state",
+    )
+    options = parser.parse_args(argv)
+    try:
+        policy = _load_policy(
+            options.policy,
+            options.environment,
+            neural=options.neural,
+            use_domain=options.neural_domain,
+        )
+        report = policy_return_moments(
+            policy, max_transition_terms=options.max_transition_terms
+        )
+        print(encode(report.to_dict()))
+    except (OSError, ValueError) as error:
+        print(f"ldp policy moments: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -172,6 +172,17 @@ Use `--neural` or `--neural-domain` for the corresponding [neural inputs](neural
 
 ### Measure modeled return spread
 
+```sh
+python -m ldp.policy_moments examples/service.policy.graph.json \
+  examples/service.policy.environment.json
+```
+
+Use `--neural` with a neural checkpoint and policy environment. Use
+`--neural-domain` with a neural checkpoint and a rollout domain that declares
+available actions. Both flags use the same policy binding as trace replay.
+
+The Python API returns the same numeric report.
+
 ```python
 from pathlib import Path
 

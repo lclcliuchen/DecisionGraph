@@ -1,13 +1,26 @@
+import os
+import shutil
+import subprocess
+import sys
 from decimal import ROUND_UP, localcontext
 from fractions import Fraction
 from math import isclose, sqrt
+from pathlib import Path
 
 import pytest
 
+import ldp
 from ldp.decision import DecisionGraph, EvaluationError
+from ldp.formats import decode
 from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
-from ldp.policy_moments import policy_return_moments
+from ldp.policy_moments import main, policy_return_moments
+from ldp.records import write_document
 from ldp.values import FormatError
+
+_EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+_GRAPH = _EXAMPLES / "service.policy.graph.json"
+_ENVIRONMENT = _EXAMPLES / "service.policy.environment.json"
+_TRAINER = _EXAMPLES / "service.neural.trainer.json"
 
 
 def _environment(states, *, horizon=3, discount=0.5):
@@ -235,3 +248,85 @@ def test_return_moments_validate_term_limit(branching):
     policy = CategoricalPolicy(_graph(environment), environment)
     with pytest.raises(FormatError, match="transition term limit must be an integer"):
         policy_return_moments(policy, max_transition_terms=True)
+
+
+def test_policy_moments_module_runs_from_installed_package_without_torch(tmp_path):
+    isolated = tmp_path / "package-only"
+    shutil.copytree(
+        Path(ldp.__file__).resolve().parent,
+        isolated / "ldp",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    command = [sys.executable, "-S", "-P", "-m", "ldp.policy_moments"]
+    inputs = [str(_GRAPH), str(_ENVIRONMENT)]
+    environment = {**os.environ, "PYTHONPATH": str(isolated)}
+    # The interpreter and test fixtures are local and use no shell expansion.
+    result = subprocess.run(  # noqa: S603
+        [*command, *inputs, "--max-transition-terms", "6"],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    assert decode(result.stdout)["variance"] == 2.41
+    missing = subprocess.run(  # noqa: S603
+        [*command, *inputs, "--neural"],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert missing.returncode == 1
+    assert missing.stdout == b""
+    assert b"neural policies require PyTorch" in missing.stderr
+
+
+def test_policy_moments_cli_refuses_to_emit_over_budget(capsys):
+    assert main([str(_GRAPH), str(_ENVIRONMENT), "--max-transition-terms", "5"]) == 1
+    result = capsys.readouterr()
+    assert not result.out
+    assert "return moments exceed the transition term limit" in result.err
+
+
+def test_policy_moments_cli_uses_actual_frozen_neural_checkpoints(tmp_path, capsys):
+    pytest.importorskip("torch")
+    from ldp.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
+
+    raw = decode(_ENVIRONMENT.read_bytes())
+    assert isinstance(raw, dict)
+    environment = PolicyEnvironment.from_dict(raw)
+    cfg = TrainerSpec.from_dict(decode(_TRAINER.read_bytes()))
+    checkpoint = PolicyTrainer(cfg, (environment,)).checkpoint()
+    path = tmp_path / "checkpoint.json"
+    checkpoint.save(path)
+    actor = checkpoint.actor()
+
+    assert main([str(path), str(_ENVIRONMENT), "--neural"]) == 0
+    ordinary = decode(capsys.readouterr().out.encode())
+    frozen = actor.bind(environment)
+    probabilities = {}
+    for name, row in frozen.probabilities.items():
+        total = sum(Fraction(value) for value in row.values())
+        probabilities[name] = {
+            action: Fraction(value) / total for action, value in row.items()
+        }
+    expected, variance, path_count = _oracle(raw, probabilities)
+    assert path_count == 4
+    assert ordinary["policy_sha256"] == frozen.fingerprint
+    assert ordinary["expected_return"] == pytest.approx(float(expected), abs=1e-15)
+    assert ordinary["variance"] == pytest.approx(float(variance), abs=1e-15)
+
+    masks = {"request": ["defer"], "waiting": ["allocate"]}
+    raw_domain = {"environment": raw, "available_actions": masks}
+    domain_path = tmp_path / "domain.json"
+    write_document(domain_path, raw_domain)
+    masked = NeuralRolloutDomain.from_dict(raw_domain).bind(actor)
+    assert main([str(path), str(domain_path), "--neural-domain"]) == 0
+    result = decode(capsys.readouterr().out.encode())
+    assert result["policy_sha256"] == masked.fingerprint
+    assert result["environment_sha256"] == ordinary["environment_sha256"]
+    assert result["expected_return"] == 0.8
+    assert result["variance"] == 0
+    assert result["transition_terms"] == 2
