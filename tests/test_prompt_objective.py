@@ -21,6 +21,7 @@ from ldp.tooling.prompt_objective import (
 from ldp.tooling.prompt_search_checkpoint import (
     ToolPromptSearchCheckpoint,
     iter_tool_prompt_optimization,
+    verify_frozen_prompt_training,
     verify_tool_prompt_optimization_checkpoint,
     verify_tool_prompt_search_checkpoint,
 )
@@ -186,6 +187,9 @@ def test_staged_objective_preserves_exact_evidence_and_utility_choice(
     assert observed is not None
     direct = optimize_tool_prompts(*inputs)
     assert encode(observed.to_dict()) == encode(direct.to_dict())
+    assert verify_frozen_prompt_training(
+        *prompt_inputs, final, objective=graph
+    ) == next(trial for trial in direct.search.training if trial.prompt.id == winner)
     assert [trial.utility for trial in observed.training] == [0, 1 - 2 * cost, 0]
     assert observed.search.selected_id == winner
 

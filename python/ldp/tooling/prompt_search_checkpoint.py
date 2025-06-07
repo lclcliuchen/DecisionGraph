@@ -281,7 +281,9 @@ class _PromptSearchPlan:
         _, scores = _rank_prompt_trials(scorer, search.training)
         return _prompt_optimization_report(scorer, search, scores)
 
-    def verify(self, checkpoint: ToolPromptSearchCheckpoint) -> None:
+    def verify_training(
+        self, checkpoint: ToolPromptSearchCheckpoint
+    ) -> PromptVariant | None:
         if (
             checkpoint.binding_fingerprint != self.fingerprint
             or checkpoint.graph_fingerprint != self.graph_fingerprint
@@ -295,12 +297,18 @@ class _PromptSearchPlan:
             self.training_prompts,
             checkpoint.records[: self.training_count],
         )
-        if checkpoint.selected_id is not None:
-            selected = self.choose(checkpoint.records)
-            if checkpoint.selected_id != selected.id:
-                raise ReplayMismatchError(
-                    "checkpoint's frozen prompt differs from training winner"
-                )
+        if checkpoint.selected_id is None:
+            return None
+        selected = self.choose(checkpoint.records)
+        if checkpoint.selected_id != selected.id:
+            raise ReplayMismatchError(
+                "checkpoint's frozen prompt differs from training winner"
+            )
+        return selected
+
+    def verify(self, checkpoint: ToolPromptSearchCheckpoint) -> None:
+        selected = self.verify_training(checkpoint)
+        if selected is not None:
             self.verify_prefix(
                 self.holdout,
                 _heldout_prompts(selected),
@@ -337,6 +345,29 @@ def verify_tool_prompt_optimization_checkpoint(
     if not checkpoint.complete:
         return None
     return plan.objective_report(plan.report(checkpoint, reservation))
+
+
+def verify_frozen_prompt_training(
+    settings: PromptSearchSettings,
+    training: ToolSuite,
+    holdout: ToolSuite,
+    fixtures: ToolReplyCache,
+    checkpoint: ToolPromptSearchCheckpoint,
+    *,
+    objective: DecisionGraph | None = None,
+) -> ToolEvaluation:
+    """Verify the frozen prompt choice and return its training cases only."""
+    _reserve(settings, training, holdout)
+    if checkpoint.selected_id is None:
+        raise FormatError("prompt search checkpoint has no frozen training choice")
+    plan = _PromptSearchPlan(settings, training, holdout, fixtures, objective)
+    selected = plan.verify_training(checkpoint)
+    assert selected is not None
+    start = plan.training_prompts.index(selected) * len(training.cases)
+    [report] = plan.reports(
+        training, (selected,), checkpoint.records[start : start + len(training.cases)]
+    )
+    return report
 
 
 def iter_tool_prompt_search(

@@ -12,6 +12,7 @@ from ldp.tooling.evaluation_data import PromptSearchSettings, ToolReplyCache, To
 from ldp.tooling.prompt_search_checkpoint import (
     ToolPromptSearchCheckpoint,
     iter_tool_prompt_search,
+    verify_frozen_prompt_training,
     verify_tool_prompt_search_checkpoint,
 )
 from ldp.values import FormatError
@@ -213,3 +214,28 @@ def test_cli_keeps_frozen_training_when_the_first_holdout_tape_is_missing(
     assert main([*stage, "--resume"]) == 1
     assert checkpoint.read_bytes() == before
     assert main(["replay-prompt-search-stage", *inputs, str(checkpoint)]) == 0
+
+
+def test_frozen_training_projection_replays_training_only(search_inputs, monkeypatch):
+    expected = search_tool_prompts(*search_inputs)
+    *_, completed = iter_tool_prompt_search(*search_inputs)
+    [incomplete] = iter_tool_prompt_search(*search_inputs, max_new_cases=1)
+    visits = []
+    play = ToolReplyCache.play
+
+    def training_play(self, episode):
+        visits.append(episode.id)
+        assert episode.id in {"catalog-four", "catalog-twelve"}
+        return play(self, episode)
+
+    monkeypatch.setattr(ToolReplyCache, "play", training_play)
+    with pytest.raises(FormatError, match="no frozen training choice"):
+        verify_frozen_prompt_training(*search_inputs, incomplete)
+    assert visits == []
+    chosen = verify_frozen_prompt_training(*search_inputs, completed)
+    assert chosen == expected.training[1]
+    assert visits == ["catalog-four", "catalog-twelve"] * 3
+    with pytest.raises(ReplayMismatchError, match="frozen prompt"):
+        verify_frozen_prompt_training(
+            *search_inputs, replace(completed, selected_id="estimate")
+        )
