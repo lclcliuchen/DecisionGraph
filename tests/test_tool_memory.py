@@ -14,6 +14,7 @@ from threading import Barrier
 import pytest
 
 from ldp.cli import main
+from ldp.decision import DecisionGraph
 from ldp.experiment import ReplayMismatch
 from ldp.formats import document_hash
 from ldp.tooling import (
@@ -33,8 +34,20 @@ from ldp.tooling import (
 )
 from ldp.tooling import memory_store as storage
 from ldp.tooling.evaluation import evaluate_tools
-from ldp.tooling.evaluation_data import ToolCase, ToolReplyCache, ToolSuite
-from ldp.tooling.memory_evaluation import learn_tool_evaluation
+from ldp.tooling.evaluation_data import (
+    PromptSearchSettings,
+    ToolCase,
+    ToolReplyCache,
+    ToolSuite,
+)
+from ldp.tooling.memory_evaluation import (
+    learn_frozen_prompt_training,
+    learn_tool_evaluation,
+)
+from ldp.tooling.prompt_search_checkpoint import (
+    iter_tool_prompt_optimization,
+    iter_tool_prompt_search,
+)
 from ldp.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -390,6 +403,66 @@ def test_memory_learning_cli_verifies_report_and_protects_source_files(
     assert main(args) == 1
     assert "metrics differ" in capsys.readouterr().err
     assert memory._snapshot() == snapshot
+
+
+def _prompt_training_inputs():
+    return (
+        PromptSearchSettings.from_dict(_read("catalog.prompt-search.json")),
+        ToolSuite.from_dict(_read("catalog.training.tool-suite.json")),
+        ToolSuite.from_dict(_read("catalog.holdout.tool-suite.json")),
+        ToolReplyCache.from_dict(_read("catalog.tool-reply-cache.json")),
+    )
+
+
+def test_learn_frozen_prompt_projects_current_instruction_without_reading_holdout(
+    tmp_path, monkeypatch
+):
+    inputs = _prompt_training_inputs()
+    settings, training, holdout, _ = inputs
+    *_, frozen = iter_tool_prompt_search(*inputs, max_new_cases=6)
+    [incomplete] = iter_tool_prompt_search(*inputs, max_new_cases=1)
+    holdout_ids = {case.episode.id for case in holdout.cases}
+    original_play = ToolReplyCache.play
+
+    def training_play(self, episode):
+        assert episode.id not in holdout_ids
+        return original_play(self, episode)
+
+    monkeypatch.setattr(ToolReplyCache, "play", training_play)
+    store = MemoryStore(tmp_path / "frozen.sqlite3")
+    with pytest.raises(FormatError, match="no frozen training choice"):
+        learn_frozen_prompt_training(store, *inputs, incomplete)
+    assert not store.path.exists()
+    receipt = learn_frozen_prompt_training(store, *inputs, frozen)
+    assert receipt.to_dict()["added"] == 2
+    assert receipt.case_count == len(training.cases)
+    assert [row.case_id for row in receipt.learned] == [
+        case.episode.id for case in training.cases
+    ]
+    winner = next(
+        prompt for prompt in settings.candidates if prompt.id == frozen.selected_id
+    )
+    entries, _ = store._snapshot()
+    assert {entry.demonstration.episode_fingerprint for entry in entries} == {
+        winner.apply(case.episode).fingerprint for case in training.cases
+    }
+    assert {entry.demonstration.answer for entry in entries} == {
+        case.expected_final for case in training.cases
+    }
+    assert learn_frozen_prompt_training(store, *inputs, frozen).to_dict()["added"] == 0
+
+
+def test_learn_frozen_prompt_honors_graph_choice_and_leaves_no_empty_database(tmp_path):
+    inputs = _prompt_training_inputs()
+    objective = DecisionGraph.from_dict(_read("catalog.prompt-utility.graph.json"))
+    *_, frozen = iter_tool_prompt_optimization(objective, *inputs, max_new_cases=6)
+    assert frozen.selected_id == "baseline"
+    store = MemoryStore(tmp_path / "graph.sqlite3")
+    with pytest.raises(ReplayMismatch, match="input bindings"):
+        learn_frozen_prompt_training(store, *inputs, frozen)
+    receipt = learn_frozen_prompt_training(store, *inputs, frozen, objective=objective)
+    assert receipt.learned == ()
+    assert not store.path.exists()
 
 
 def test_selection_skips_oversize_examples_and_normalizes_unicode(tmp_path):

@@ -4,12 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ldp.decision import DecisionGraph
 from ldp.formats import document_hash
 
-from .evaluation import _final_answer, verify_tool_evaluation
-from .evaluation_data import ToolReplyCache, ToolSuite
+from .evaluation import ToolEvaluation, _final_answer, verify_tool_evaluation
+from .evaluation_data import PromptSearchSettings, ToolReplyCache, ToolSuite
 from .memory import MemoryFeedback
 from .memory_store import MemoryStore
+from .prompt_search_checkpoint import (
+    ToolPromptSearchCheckpoint,
+    verify_frozen_prompt_training,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +62,29 @@ def learn_tool_evaluation(
 ) -> ToolMemoryLearning:
     """Record one positive rating per matched, replay-verified training case."""
     report = verify_tool_evaluation(suite, raw_report, fixtures=fixtures)
+    return _learn_verified_training(store, suite, report)
+
+
+def learn_frozen_prompt_training(
+    store: MemoryStore,
+    settings: PromptSearchSettings,
+    training: ToolSuite,
+    holdout: ToolSuite,
+    fixtures: ToolReplyCache,
+    checkpoint: ToolPromptSearchCheckpoint,
+    *,
+    objective: DecisionGraph | None = None,
+) -> ToolMemoryLearning:
+    """Learn matched cases for the frozen training prompt from a search checkpoint."""
+    report = verify_frozen_prompt_training(
+        settings, training, holdout, fixtures, checkpoint, objective=objective
+    )
+    return _learn_verified_training(store, training, report)
+
+
+def _learn_verified_training(
+    store: MemoryStore, suite: ToolSuite, report: ToolEvaluation
+) -> ToolMemoryLearning:
     report_fingerprint = document_hash(report.to_dict())
     matched = []
     for case, record in zip(suite.cases, report.records, strict=True):
@@ -66,20 +94,19 @@ def learn_tool_evaluation(
                 1.0,
                 _final_answer(record.transcript),
             )
-            matched.append((case, record, feedback))
+            matched.append((report.prompt.apply(case.episode), record, feedback))
     outcomes = store.learn_many(
-        (case.episode, record.transcript, feedback)
-        for case, record, feedback in matched
+        (episode, record.transcript, feedback) for episode, record, feedback in matched
     )
     learned = tuple(
         LearnedToolCase(
-            case.episode.id,
+            episode.id,
             record.case_fingerprint,
             entry.demonstration.id,
             feedback.id,
             added,
         )
-        for (case, record, feedback), (entry, added) in zip(
+        for (episode, record, feedback), (entry, added) in zip(
             matched, outcomes, strict=True
         )
     )
