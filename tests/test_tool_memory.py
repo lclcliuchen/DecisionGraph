@@ -465,6 +465,37 @@ def test_learn_frozen_prompt_honors_graph_choice_and_leaves_no_empty_database(tm
     assert not store.path.exists()
 
 
+def test_memory_training_cli_learns_after_the_prompt_choice_is_saved(tmp_path, capsys):
+    paths = [
+        str(_EXAMPLES / name)
+        for name in (
+            "catalog.prompt-search.json",
+            "catalog.training.tool-suite.json",
+            "catalog.holdout.tool-suite.json",
+            "catalog.tool-reply-cache.json",
+        )
+    ]
+    checkpoint = str(tmp_path / "training.checkpoint.json")
+    database = tmp_path / "learned.sqlite3"
+    stage = ["prompt-search-stage", *paths, checkpoint, "--max-new-cases"]
+    learn = ["memory-learn-prompt-training", str(database), *paths, checkpoint]
+    assert main([*stage, "1"]) == 0
+    assert main(learn) == 1
+    assert "no frozen training choice" in capsys.readouterr().err
+    assert not database.exists()
+    assert main([*stage, "5", "--resume"]) == 0
+    frozen = json.loads(capsys.readouterr().out)
+    assert frozen["selected"] == "use-catalog"
+    assert frozen["completed_holdout_cases"] == 0
+    assert main(learn) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["added"] == 2
+    assert {case["case"] for case in receipt["cases"]} == {
+        "catalog-four",
+        "catalog-twelve",
+    }
+
+
 def test_selection_skips_oversize_examples_and_normalizes_unicode(tmp_path):
     store = MemoryStore(tmp_path / "utf8.sqlite3")
     short = _catalog("short", "ＣＡＦÉ 价格")

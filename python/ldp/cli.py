@@ -114,7 +114,10 @@ from .tooling.evaluation_checkpoint import (
     verify_tool_evaluation_checkpoint,
 )
 from .tooling.evaluation_data import MAX_CANDIDATES
-from .tooling.memory_evaluation import learn_tool_evaluation
+from .tooling.memory_evaluation import (
+    learn_frozen_prompt_training,
+    learn_tool_evaluation,
+)
 from .tooling.prompt_holdout import (
     review_tool_prompt_holdout,
     verify_tool_prompt_holdout_review,
@@ -540,6 +543,16 @@ def _tool_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     for name in ("memory", "suite", "fixtures", "report"):
         learn_suite.add_argument(name, type=Path)
     learn_suite.set_defaults(handler=_learn_memory_evaluation)
+    learn_prompt = add_parser(
+        "memory-learn-prompt-training",
+        help="learn the frozen prompt's verified training cases",
+    )
+    for name in ("memory", "settings", "training", "holdout", "fixtures", "checkpoint"):
+        learn_prompt.add_argument(name, type=Path)
+    learn_prompt.add_argument(
+        "--graph", type=Path, help="objective bound to the checkpoint"
+    )
+    learn_prompt.set_defaults(handler=_learn_memory_prompt_training)
     search = add_parser(
         "memory-search", help="inspect the examples selected for a tool episode"
     )
@@ -1922,6 +1935,37 @@ def _learn_memory_evaluation(command: argparse.Namespace) -> dict[str, object]:
     report = _read_tool_json(command.report)
     return learn_tool_evaluation(
         MemoryStore(command.memory), suite, fixtures, report
+    ).to_dict()
+
+
+def _learn_memory_prompt_training(command: argparse.Namespace) -> dict[str, object]:
+    paths: tuple[Path, ...] = (
+        command.settings,
+        command.training,
+        command.holdout,
+        command.fixtures,
+        command.checkpoint,
+    )
+    objective = None
+    if command.graph is not None:
+        paths += (command.graph,)
+        objective = DecisionGraph.from_dict(_read_tool_json(command.graph))
+    _protect_inputs(command.memory, *paths)
+    settings = PromptSearchSettings.from_dict(_read_tool_json(command.settings))
+    training = ToolSuite.from_dict(_read_tool_json(command.training))
+    holdout = ToolSuite.from_dict(_read_tool_json(command.holdout))
+    fixtures = ToolReplyCache.from_dict(_read_tool_json(command.fixtures))
+    checkpoint = ToolPromptSearchCheckpoint.from_dict(
+        _read_tool_json(command.checkpoint)
+    )
+    return learn_frozen_prompt_training(
+        MemoryStore(command.memory),
+        settings,
+        training,
+        holdout,
+        fixtures,
+        checkpoint,
+        objective=objective,
     ).to_dict()
 
 
