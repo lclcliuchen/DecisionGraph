@@ -219,6 +219,28 @@ across reachable state and step pairs. The default and maximum are
 The report includes the policy and environment fingerprints and the
 actual number of evaluated terms.
 
+### Inspect exact return probabilities
+
+Use `policy_return_distribution(policy)` from
+`ldp.policy_return_distribution` when individual return probabilities
+matter. The report's ordered `atoms` pair each possible discounted return
+with its probability. Python exposes both as `Fraction` values.
+`report.to_dict()` uses rational strings such as `"3/4"` and `"1"`
+so another process can reconstruct them exactly.
+
+The calculation uses the stored binary64 rewards, discount, and
+probabilities as exact ratios. Action and outcome rows are normalized
+before computing joint mass. Paths with the same state and exact partial
+return share a frontier entry. Completed returns combine across all
+terminal outcomes and horizon cutoffs. A zero discount uses just the
+first reward.
+
+`max_atoms` caps the combined number of active state-and-return pairs and
+completed returns in a layer, up to 4,096. `max_expansions` caps evaluated
+outcomes across those pairs, up to 262,144. A numerator or denominator
+larger than 4,096 bits also raises a format error. Use the moments API for
+models whose exact support exceeds these limits.
+
 ### Compare two standalone trace files
 
 Sample the original graph over the seeds used above for `service.trace.jsonl`.
