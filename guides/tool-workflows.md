@@ -777,6 +777,28 @@ first import saves three ratings. The same report then yields zero added
 ratings. In Python, `ldp.tooling.memory_evaluation.learn_tool_evaluation`
 returns a receipt with the evaluation, case, and demonstration fingerprints.
 
+For a staged prompt search, learn from the selected prompt at the training
+boundary. `memory-learn-prompt-training` replays the training trials, checks
+the frozen prompt choice, then records the selected prompt's matched training
+episodes. Provide the original `--graph` for an objective-based checkpoint.
+
+```sh
+settings=examples/catalog.prompt-search.json
+train=examples/catalog.training.tool-suite.json
+holdout=examples/catalog.holdout.tool-suite.json
+replies=examples/catalog.tool-reply-cache.json
+ldp prompt-search-stage "$settings" "$train" "$holdout" "$replies" memory.training.json \
+  --max-new-cases 6
+ldp memory-learn-prompt-training prompt.memory.sqlite3 "$settings" "$train" "$holdout" \
+  "$replies" memory.training.json
+ldp memory-search prompt.memory.sqlite3 examples/catalog.heldout.tool-episode.json
+```
+
+The catalog checkpoint freezes `use-catalog` after six training cases. The
+import adds the two matched cases observed under that instruction. Its
+receipt binds the selected training evaluation. The holdout suite is used
+to verify the checkpoint's input identity.
+
 Retrieval skips the target episode, examples with nonpositive mean reward,
 and examples whose tool names and operations are unavailable. It compares
 normalized user terms by Jaccard overlap and ranks by overlap multiplied by
