@@ -370,6 +370,26 @@ def verify_frozen_prompt_training(
     return report
 
 
+def extend_prompt_search_cache(
+    settings: PromptSearchSettings,
+    training: ToolSuite,
+    holdout: ToolSuite,
+    fixtures: ToolReplyCache,
+    checkpoint: ToolPromptSearchCheckpoint,
+    *,
+    expanded: ToolReplyCache,
+    objective: DecisionGraph | None = None,
+) -> ToolPromptSearchCheckpoint:
+    """Verify a checkpoint and bind it to an expanded cache preserving every original tape."""
+    _reserve(settings, training, holdout)
+    fixtures.verify_extension(expanded)
+    original = _PromptSearchPlan(settings, training, holdout, fixtures, objective)
+    original.verify(checkpoint)
+    return replace(
+        checkpoint, binding_fingerprint=replace(original, fixtures=expanded).fingerprint
+    )
+
+
 def iter_tool_prompt_search(
     settings: PromptSearchSettings,
     training: ToolSuite,

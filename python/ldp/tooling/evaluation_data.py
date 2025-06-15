@@ -448,3 +448,7 @@ class ToolReplyCache:
                 raise ReplayMismatch(
                     f"trial cache changed or omitted a verified baseline tape ({identity})"
                 )
+
+    def verify_extension(self, other: ToolReplyCache) -> None:
+        """Require every original recorded reply tape to survive in the new cache."""
+        self.verify_matching_tapes(other, self._episodes)

@@ -11,6 +11,7 @@ from ldp.tooling.evaluation import search_tool_prompts
 from ldp.tooling.evaluation_data import PromptSearchSettings, ToolReplyCache, ToolSuite
 from ldp.tooling.prompt_search_checkpoint import (
     ToolPromptSearchCheckpoint,
+    extend_prompt_search_cache,
     iter_tool_prompt_search,
     verify_frozen_prompt_training,
     verify_tool_prompt_search_checkpoint,
@@ -238,4 +239,57 @@ def test_frozen_training_projection_replays_training_only(search_inputs, monkeyp
     with pytest.raises(ReplayMismatchError, match="frozen prompt"):
         verify_frozen_prompt_training(
             *search_inputs, replace(completed, selected_id="estimate")
+        )
+
+
+def test_cache_extension_resumes_holdout_from_the_existing_training_choice(
+    search_inputs,
+):
+    settings, training, holdout, full = search_inputs
+    document = full.to_dict()
+    for case in holdout.cases:
+        for prompt in settings.candidates:
+            document["episodes"].pop(prompt.apply(case.episode).fingerprint, None)
+        document["episodes"].pop(case.episode.fingerprint)
+    limited = ToolReplyCache.from_dict(document)
+    *_, chosen = iter_tool_prompt_search(
+        settings, training, holdout, limited, max_new_cases=6
+    )
+    extended = extend_prompt_search_cache(
+        settings, training, holdout, limited, chosen, expanded=full
+    )
+    assert extended.binding_fingerprint != chosen.binding_fingerprint
+    assert extended.records == chosen.records
+    assert extended.selected_id == chosen.selected_id
+    assert (
+        extend_prompt_search_cache(*search_inputs, extended, expanded=full) == extended
+    )
+    *_, complete = iter_tool_prompt_search(*search_inputs, resume=extended)
+    observed = verify_tool_prompt_search_checkpoint(*search_inputs, complete)
+    assert observed is not None
+    assert encode(observed.to_dict()) == encode(
+        search_tool_prompts(*search_inputs).to_dict()
+    )
+    with pytest.raises(ReplayMismatchError, match="input bindings differ"):
+        extend_prompt_search_cache(*search_inputs, chosen, expanded=full)
+
+
+@pytest.mark.parametrize("change", ["omit", "replace"])
+def test_cache_extension_preserves_even_tapes_the_search_has_not_read(
+    search_inputs, change
+):
+    settings, training, holdout, fixtures = search_inputs
+    *_, chosen = iter_tool_prompt_search(*search_inputs, max_new_cases=6)
+    document = fixtures.to_dict()
+    key = holdout.cases[0].episode.fingerprint
+    if change == "omit":
+        del document["episodes"][key]
+    else:
+        document["episodes"][key]["steps"][-1]["reply"]["message"]["content"] = (
+            "Changed holdout reply."
+        )
+    modified = ToolReplyCache.from_dict(document)
+    with pytest.raises(ReplayMismatchError, match="changed or omitted"):
+        extend_prompt_search_cache(
+            settings, training, holdout, fixtures, chosen, expanded=modified
         )
