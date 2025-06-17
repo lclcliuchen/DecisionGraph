@@ -9,10 +9,13 @@ from ldp.decision import DecisionGraph
 from ldp.formats import decode
 from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
 from ldp.policy_moments import policy_return_moments
-from ldp.policy_return_distribution import policy_return_distribution
+from ldp.policy_return_distribution import main, policy_return_distribution
+from ldp.records import write_document
 from ldp.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+_GRAPH = _EXAMPLES / "service.policy.graph.json"
+_ENVIRONMENT = _EXAMPLES / "service.policy.environment.json"
 
 
 def _loop(steps, *, discount=1, rewards=(-1, 1)):
@@ -186,3 +189,107 @@ def test_distribution_refuses_excess_atoms_expansions_and_rational_precision():
 def test_distribution_validates_requested_limits(limits):
     with pytest.raises(FormatError, match="limit must be an integer between"):
         policy_return_distribution(_loop(2), **limits)
+
+
+def test_lower_tail_uses_fraction_of_boundary_atom():
+    report = policy_return_distribution(_loop(4))
+    outcomes = sorted(
+        sum(1 if tosses & (1 << toss) else -1 for toss in range(4))
+        for tosses in range(16)
+    )
+    before = report.to_dict()
+    for count in (1, 4, 5, 8, 16):
+        tail = report.lower_tail(Fraction(count, len(outcomes)))
+        assert tail.quantile == outcomes[count - 1]
+        assert tail.mean == Fraction(sum(outcomes[:count]), count)
+    assert report.probability_at_or_below(-2) == Fraction(
+        sum(value <= -2 for value in outcomes), len(outcomes)
+    )
+    assert report.probability_at_or_below(-5) == 0
+    assert report.probability_at_or_below(4) == 1
+    assert report.lower_tail(Fraction(1, 4)).to_dict() == {
+        "mass": "1/4",
+        "quantile": "-2",
+        "mean": "-5/2",
+    }
+    assert report.to_dict() == before
+
+
+@pytest.mark.parametrize("bad_mass", [0, -1, 1.01, True, float("nan"), float("inf")])
+def test_lower_tail_refuses_invalid_mass(bad_mass):
+    report = policy_return_distribution(_loop(1))
+    with pytest.raises(FormatError, match="lower-tail mass"):
+        report.lower_tail(bad_mass)
+
+
+def test_risk_cli_preserves_the_distribution_and_reports_exact_queries(capsys):
+    inputs = [str(_GRAPH), str(_ENVIRONMENT)]
+    assert main(inputs) == 0
+    original = decode(capsys.readouterr().out.encode())
+    assert main([*inputs, "--at-or-below", "0", "--lower-tail", ".5"]) == 0
+    audited = decode(capsys.readouterr().out.encode())
+    discount = Fraction(0.8)
+    assert audited.pop("probability_at_or_below") == {
+        "threshold": "0",
+        "probability": "1/2",
+    }
+    assert audited.pop("lower_tail") == {
+        "mass": "1/2",
+        "quantile": str(-discount),
+        "mean": str((-1 - 3 * discount) / 2),
+    }
+    assert audited == original
+
+    assert main([*inputs, "--lower-tail", "0"]) == 1
+    failure = capsys.readouterr()
+    assert not failure.out
+    assert "mass must be greater than zero" in failure.err
+
+
+@pytest.mark.parametrize("invalid", ["1/0", "1e200000", "4" * 2501])
+def test_risk_cli_refuses_invalid_rational_before_loading_files(capsys, invalid):
+    with pytest.raises(SystemExit) as refusal:
+        main(["graph", "environment", "--at-or-below", invalid])
+    assert refusal.value.code == 2
+    result = capsys.readouterr()
+    assert not result.out
+    assert "--at-or-below" in result.err
+
+
+def test_risk_cli_binds_neural_action_masks_before_enumerating(tmp_path, capsys):
+    pytest.importorskip("torch")
+    from ldp.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
+
+    environment = decode(_ENVIRONMENT.read_bytes())
+    domain_source = {
+        "environment": environment,
+        "available_actions": {"request": ["defer"], "waiting": ["allocate"]},
+    }
+    domain = NeuralRolloutDomain.from_dict(domain_source)
+    spec = TrainerSpec.from_dict(
+        decode((_EXAMPLES / "service.neural.trainer.json").read_bytes())
+    )
+    checkpoint = PolicyTrainer(spec, (domain.environment,)).checkpoint()
+    checkpoint_path, domain_path = tmp_path / "model.json", tmp_path / "domain.json"
+    checkpoint.save(checkpoint_path)
+    write_document(domain_path, domain_source)
+    assert (
+        main([
+            str(checkpoint_path),
+            str(domain_path),
+            "--neural-domain",
+            "--lower-tail",
+            "1/17",
+        ])
+        == 0
+    )
+    report = decode(capsys.readouterr().out.encode())
+    expected = str(Fraction(domain.environment.discount))
+    assert report["policy_sha256"] == domain.bind(checkpoint.actor()).fingerprint
+    assert report["outcome_expansions"] == 2
+    assert report["atoms"] == [{"return": expected, "probability": "1"}]
+    assert report["lower_tail"] == {
+        "mass": "1/17",
+        "quantile": expected,
+        "mean": expected,
+    }

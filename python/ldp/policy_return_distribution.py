@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import argparse
+import re
+import sys
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import starmap
+from pathlib import Path
 from typing import TypeAlias
 
+from .formats import encode
 from .policy import CategoricalPolicy, PolicyDistribution, Transition
-from .policy_moments import _action_weights
+from .policy_moments import _action_weights, _load_policy
 from .values import FormatError, integer
 
 _MAX_ATOMS = 4_096
 _MAX_EXPANSIONS = 262_144
 _MAX_RATIONAL_BITS = 4_096
+_MAX_RATIONAL_ARGUMENT_CHARACTERS = 2_500
+_RATIONAL_ARGUMENT = re.compile(r"[+-]?(?:[0-9]+(?:[./][0-9]+)?|\.[0-9]+)")
 _ZERO = Fraction(0)
 _ONE = Fraction(1)
 
@@ -34,6 +41,22 @@ class ReturnAtom:
 
 
 @dataclass(frozen=True, slots=True)
+class LowerTail:
+    """The worst specified probability mass, its cutoff, and its average return."""
+
+    mass: Fraction
+    quantile: Fraction
+    mean: Fraction
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "mass": str(self.mass),
+            "quantile": str(self.quantile),
+            "mean": str(self.mean),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class PolicyReturnDistribution:
     """An ordered probability mass function for one modeled episode's return."""
 
@@ -43,6 +66,33 @@ class PolicyReturnDistribution:
     atoms: tuple[ReturnAtom, ...]
     outcome_expansions: int
     peak_atoms: int
+
+    def probability_at_or_below(self, threshold: Fraction | float) -> Fraction:
+        """Return the probability of a modeled return at or below a threshold."""
+        bound = _rational(threshold, "return threshold")
+        mass = _ZERO
+        for atom in self.atoms:
+            if atom.value > bound:
+                break
+            mass = _limited(mass + atom.probability)
+        return mass
+
+    def lower_tail(self, mass: Fraction | float) -> LowerTail:
+        """Average the lowest return mass, including part of the boundary atom."""
+        alpha = _rational(mass, "lower-tail mass")
+        if not 0 < alpha <= 1:
+            raise FormatError(
+                "lower-tail mass must be greater than zero and at most one"
+            )
+        remaining = alpha
+        total = _ZERO
+        for atom in self.atoms:
+            used = min(remaining, atom.probability)
+            total = _limited(total + _limited(used * atom.value))
+            remaining = _limited(remaining - used)
+            if not remaining:
+                return LowerTail(alpha, atom.value, _limited(total / alpha))
+        raise FormatError("return distribution has insufficient probability mass")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -65,6 +115,16 @@ def _limited(value: Fraction) -> Fraction:
             f"policy return distribution exceeds the {_MAX_RATIONAL_BITS:,}-bit rational limit"
         )
     return value
+
+
+def _rational(value: Fraction | float, label: str) -> Fraction:
+    if isinstance(value, bool) or not isinstance(value, (Fraction, int, float)):
+        raise FormatError(f"{label} must be a finite number or fraction")
+    try:
+        parsed = Fraction(value)
+    except (OverflowError, ValueError) as error:
+        raise FormatError(f"{label} must be a finite number or fraction") from error
+    return _limited(parsed)
 
 
 def _weighted_edges(
@@ -176,3 +236,73 @@ def policy_return_distribution(
         expansions - budget.remaining_expansions,
         peak_atoms,
     )
+
+
+def _rational_argument(value: str) -> Fraction:
+    if len(
+        value
+    ) > _MAX_RATIONAL_ARGUMENT_CHARACTERS or not _RATIONAL_ARGUMENT.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            "expected a bounded integer, decimal, or fraction"
+        )
+    try:
+        return _limited(Fraction(value))
+    except (ValueError, ZeroDivisionError) as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m ldp.policy_return_distribution", description=__doc__
+    )
+    parser.add_argument("policy", type=Path, help="policy graph or neural checkpoint")
+    parser.add_argument("environment", type=Path, help="local environment or domain")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument(
+        "--neural", action="store_true", help="read a neural checkpoint"
+    )
+    formats.add_argument(
+        "--neural-domain",
+        action="store_true",
+        help="read a neural checkpoint and masked domain",
+    )
+    parser.add_argument("--max-atoms", type=int, default=_MAX_ATOMS)
+    parser.add_argument("--max-expansions", type=int, default=_MAX_EXPANSIONS)
+    parser.add_argument(
+        "--at-or-below",
+        type=_rational_argument,
+        help="probability at or below a return",
+    )
+    parser.add_argument(
+        "--lower-tail",
+        type=_rational_argument,
+        help="lower quantile and mean for a probability mass such as 1/20",
+    )
+    options = parser.parse_args(argv)
+    try:
+        policy = _load_policy(
+            options.policy,
+            options.environment,
+            neural=options.neural,
+            use_domain=options.neural_domain,
+        )
+        report = policy_return_distribution(
+            policy, max_atoms=options.max_atoms, max_expansions=options.max_expansions
+        )
+        document = report.to_dict()
+        if options.at_or_below is not None:
+            document["probability_at_or_below"] = {
+                "threshold": str(options.at_or_below),
+                "probability": str(report.probability_at_or_below(options.at_or_below)),
+            }
+        if options.lower_tail is not None:
+            document["lower_tail"] = report.lower_tail(options.lower_tail).to_dict()
+        print(encode(document))
+    except (OSError, ValueError) as error:
+        print(f"ldp policy return distribution: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

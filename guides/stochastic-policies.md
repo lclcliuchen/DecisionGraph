@@ -221,12 +221,27 @@ actual number of evaluated terms.
 
 ### Inspect exact return probabilities
 
+```sh
+python -m ldp.policy_return_distribution examples/service.policy.graph.json \
+  examples/service.policy.environment.json --at-or-below 0 --lower-tail 1/4
+```
+
 Use `policy_return_distribution(policy)` from
 `ldp.policy_return_distribution` when individual return probabilities
 matter. The report's ordered `atoms` pair each possible discounted return
 with its probability. Python exposes both as `Fraction` values.
 `report.to_dict()` uses rational strings such as `"3/4"` and `"1"`
 so another process can reconstruct them exactly.
+
+`--at-or-below` measures the cumulative probability through the given
+return. `--lower-tail` gives the return quantile and the mean of the
+requested lowest probability mass. The quantile is the first return
+that reaches that mass. If the boundary atom straddles the requested
+mass, the mean includes only the required fraction of the atom.
+For example, a 10% lower tail takes half of a 20% atom at the lowest
+return. The Python methods `probability_at_or_below` and `lower_tail`
+perform the same calculations. CLI arguments accept integers, decimals,
+and fractions. Use `--neural` or `--neural-domain` for frozen actors.
 
 The calculation uses the stored binary64 rewards, discount, and
 probabilities as exact ratios. Action and outcome rows are normalized
