@@ -134,6 +134,7 @@ from .tooling.prompt_repair import (
 )
 from .tooling.prompt_search_checkpoint import (
     ToolPromptSearchCheckpoint,
+    extend_prompt_search_cache,
     iter_tool_prompt_optimization,
     iter_tool_prompt_search,
     verify_tool_prompt_optimization_checkpoint,
@@ -1020,6 +1021,22 @@ def _prompt_search_stage_parsers(
         parser.add_argument(
             "--report", type=Path, help="export a completed search report"
         )
+    extend = add_parser(
+        "prompt-search-extend-cache",
+        help="verify a saved search against an expanded reply cache",
+    )
+    for name in (
+        "settings",
+        "training",
+        "holdout",
+        "fixtures",
+        "expanded",
+        "checkpoint",
+        "output",
+    ):
+        extend.add_argument(name, type=Path)
+    extend.add_argument("--graph", type=Path, help="objective bound to the checkpoint")
+    extend.set_defaults(handler=_extend_prompt_search_cache)
 
 
 def _run(graph: DecisionGraph, cases: Path) -> Iterator[Trace]:
@@ -1841,6 +1858,35 @@ def _tool_prompt_search_stage(command: argparse.Namespace) -> dict[str, object]:
             if report is None:
                 raise FormatError("prompt search checkpoint is incomplete")
             write_traces(command.report, (report,))
+    return checkpoint.summary()
+
+
+def _extend_prompt_search_cache(command: argparse.Namespace) -> dict[str, object]:
+    paths: tuple[Path, ...] = (
+        command.settings,
+        command.training,
+        command.holdout,
+        command.fixtures,
+        command.expanded,
+        command.checkpoint,
+    )
+    objective = None
+    if command.graph is not None:
+        paths += (command.graph,)
+        objective = DecisionGraph.from_dict(_read_tool_json(command.graph))
+    _protect_inputs(command.output, *paths)
+    checkpoint = extend_prompt_search_cache(
+        PromptSearchSettings.from_dict(_read_tool_json(command.settings)),
+        ToolSuite.from_dict(_read_tool_json(command.training)),
+        ToolSuite.from_dict(_read_tool_json(command.holdout)),
+        ToolReplyCache.from_dict(_read_tool_json(command.fixtures)),
+        ToolPromptSearchCheckpoint.from_dict(_read_tool_json(command.checkpoint)),
+        expanded=ToolReplyCache.from_dict(_read_tool_json(command.expanded)),
+        objective=objective,
+    )
+    _write_tool_document(
+        command.output, checkpoint.to_dict(), "prompt search checkpoint"
+    )
     return checkpoint.summary()
 
 

@@ -293,3 +293,54 @@ def test_cache_extension_preserves_even_tapes_the_search_has_not_read(
         extend_prompt_search_cache(
             settings, training, holdout, fixtures, chosen, expanded=modified
         )
+
+
+def test_cli_extends_checkpoint_and_preserves_original_inputs(
+    search_inputs, tmp_path, capsys
+):
+    _, _, holdout, fixtures = search_inputs
+    settings, training, heldout_file, full = _cli_inputs()
+    limited = tmp_path / "limited.json"
+    raw = fixtures.to_dict()
+    del raw["episodes"][holdout.cases[0].episode.fingerprint]
+    limited.write_text(encode(raw), encoding="utf-8")
+    checkpoint = tmp_path / "old.checkpoint.json"
+    extended = tmp_path / "extended.checkpoint.json"
+    common = [settings, training, heldout_file]
+    assert (
+        main([
+            "prompt-search-stage",
+            *common,
+            str(limited),
+            str(checkpoint),
+            "--max-new-cases",
+            "6",
+        ])
+        == 0
+    )
+    extend = [
+        "prompt-search-extend-cache",
+        *common,
+        str(limited),
+        full,
+        str(checkpoint),
+    ]
+    old = checkpoint.read_bytes()
+    assert main([*extend, str(checkpoint)]) == 1
+    assert "would overwrite input" in capsys.readouterr().err
+    assert checkpoint.read_bytes() == old
+    assert main([*extend, str(extended)]) == 0
+    assert checkpoint.read_bytes() == old
+    assert (
+        main([
+            "prompt-search-stage",
+            *common,
+            full,
+            str(extended),
+            "--resume",
+            "--max-new-cases",
+            "4",
+        ])
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["complete"]
