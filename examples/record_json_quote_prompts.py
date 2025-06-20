@@ -82,7 +82,7 @@ def _quote_case(case_id: str, quantity: int, amount: float) -> ToolCase:
     })
 
 
-def record_quotes(output: Path) -> None:
+def record_quotes(output: Path, split: str = "all") -> None:
     settings = PromptSearchSettings.from_dict({
         "schema": "ldp.tool-prompt-search.v2",
         "candidates": [
@@ -97,15 +97,22 @@ def record_quotes(output: Path) -> None:
     training = _quote_case("training-quote", 3, 0.3)
     holdout = _quote_case("holdout-quote", 7, 0.7)
     [candidate] = settings.candidates
-    recordings = (
+    training_recordings = (
         (training.episode, _QuoteReplies(3, structured=False)),
         (candidate.apply(training.episode), _QuoteReplies(3, structured=True)),
+    )
+    holdout_recordings = (
         (holdout.episode, _QuoteReplies(7, structured=True)),
         (
             candidate.apply(holdout.episode),
             _QuoteReplies(7, structured=True, eligible=1),
         ),
     )
+    recordings = {
+        "all": training_recordings + holdout_recordings,
+        "training": training_recordings,
+        "holdout": holdout_recordings,
+    }[split]
     cache = ToolReplyCache.capture(
         (episode, run_tool_episode(episode, transport))
         for episode, transport in recordings
@@ -124,4 +131,8 @@ def record_quotes(output: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    record_quotes(parser.parse_args().output)
+    parser.add_argument(
+        "--split", choices=("all", "training", "holdout"), default="all"
+    )
+    command = parser.parse_args()
+    record_quotes(command.output, split=command.split)
