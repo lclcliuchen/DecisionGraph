@@ -1050,6 +1050,33 @@ prompt's held-out answer uses a numeric `1` for `eligible` and the review
 diagnoses a field type mismatch. Both held-out tool calls return the same
 observed total. Replay checks the recorded text and its score.
 
+### Add recorded holdout replies to a saved search
+
+When training and holdout replies are recorded separately, search the
+training cases first. Merge the reply caches and use
+`prompt-search-extend-cache` to bind the saved progress to the larger cache.
+The command verifies every old reply tape and the checkpoint before writing
+the new checkpoint. Provide the original `--graph` for graph-scored progress.
+
+```sh
+python examples/record_json_quote_prompts.py quote-train --split training
+python examples/record_json_quote_prompts.py quote-holdout --split holdout
+settings=quote-train/settings.json
+train=quote-train/training.json
+holdout=quote-train/holdout.json
+ldp prompt-search-stage "$settings" "$train" "$holdout" quote-train/replies.json \
+  quote.training.json --max-new-cases 2
+ldp tool-reply-cache-merge quote.expanded-cache.json \
+  quote-train/replies.json quote-holdout/replies.json
+ldp prompt-search-extend-cache "$settings" "$train" "$holdout" quote-train/replies.json \
+  quote.expanded-cache.json quote.training.json quote.extended.json
+ldp prompt-search-stage "$settings" "$train" "$holdout" quote.expanded-cache.json \
+  quote.extended.json --resume --max-new-cases 2
+ldp replay-prompt-search-stage "$settings" "$train" "$holdout" quote.expanded-cache.json \
+  quote.extended.json --report quote.expanded-report.json
+cmp quote-demo/search.json quote.expanded-report.json
+```
+
 ### Propose and verify prompt repairs offline
 
 Use `prompt-propose` when the baseline has verified failures and candidate
