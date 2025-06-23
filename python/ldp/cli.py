@@ -32,6 +32,7 @@ from .policy_batch import PolicyBatchManifest, run_policy_batch, verify_policy_b
 from .policy_batch_checkpoint import MAX_BATCH_EPISODES
 from .policy_optimizer import optimize_policy
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode
+from .policy_trace_source import read_trace_episodes
 from .policy_training import (
     PolicyTrainingManifest,
     run_policy_training,
@@ -1230,17 +1231,24 @@ def _policy_solve(command: argparse.Namespace) -> dict[str, object]:
     return verify_adaptive_policy(environment, settings, document).summary()
 
 
-def _logged_policies(command: argparse.Namespace):
+def _logged_episodes(path: Path) -> Iterator[PolicyEpisode]:
+    identities: set[str] = set()
+    for line, episode in read_trace_episodes(
+        path, max_bytes=None, label="behavior traces"
+    ):
+        if episode.id in identities:
+            raise FormatError(f"{path}:{line}: duplicate episode ID {episode.id!r}")
+        identities.add(episode.id)
+        yield episode
+
+
+def _logged_policies(
+    command: argparse.Namespace,
+) -> tuple[CategoricalPolicy, CategoricalPolicy, Iterator[PolicyEpisode]]:
     environment = PolicyEnvironment.from_dict(_read_json(command.environment))
     behavior = CategoricalPolicy(DecisionGraph.load(command.behavior), environment)
     target = CategoricalPolicy(DecisionGraph.load(command.target), environment)
-    episodes = (
-        episode
-        for _, episode in read_records(
-            command.trace, PolicyEpisode.from_dict, id_label="episode"
-        )
-    )
-    return behavior, target, episodes
+    return behavior, target, _logged_episodes(command.trace)
 
 
 def _off_policy(command: argparse.Namespace) -> dict[str, object]:

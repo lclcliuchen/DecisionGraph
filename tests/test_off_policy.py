@@ -7,10 +7,12 @@ from dataclasses import replace
 from decimal import localcontext
 from fractions import Fraction
 from math import prod
+from os import utime
 from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.decision import DecisionGraph
 from ldp.experiment import ReplayMismatchError
 from ldp.off_policy import OffPolicySettings, evaluate_off_policy, verify_off_policy
@@ -22,6 +24,92 @@ _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 def _read(name):
     return json.loads((_EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def off_policy_files(tmp_path, capsys):
+    behavior = _EXAMPLES / "service.policy.graph.json"
+    target = _EXAMPLES / "service.off-policy.target.graph.json"
+    environment = _EXAMPLES / "service.neural.uncertain.json"
+    settings = _EXAMPLES / "service.off-policy.json"
+    trace = tmp_path / "behavior.jsonl"
+    report = tmp_path / "evaluation.json"
+    assert (
+        main([
+            "policy-sample",
+            str(behavior),
+            str(environment),
+            str(trace),
+            "--count",
+            "8",
+        ])
+        == 0
+    )
+    options = list(map(str, (behavior, target, environment, trace, settings, report)))
+    assert main(["policy-off-policy", *options]) == 0
+    capsys.readouterr()
+    return trace, report, options
+
+
+def test_off_policy_cli_reports_same_seal_after_bounded_raw_reformat(
+    off_policy_files,
+    monkeypatch,
+    capsys,
+):
+    trace, report, options = off_policy_files
+    expected = report.read_bytes()
+    rows = trace.read_bytes().splitlines()
+    budget = max(map(len, rows)) + 16
+    monkeypatch.setattr("ldp.policy_trace_source._MAX_TRACE_RECORD_BYTES", budget)
+    trace.write_bytes(b"".join(row.ljust(budget) + b"\r\n" for row in rows))
+    assert trace.stat().st_size > budget
+    assert main(["policy-off-policy", *options]) == 0
+    assert report.read_bytes() == expected
+    assert main(["replay-policy-off-policy", *options]) == 0
+    capsys.readouterr()
+
+    trace.write_bytes(rows[0].ljust(budget + 1) + b"\r\n")
+    assert main(["policy-off-policy", *options]) == 1
+    assert "policy trace record exceeds" in capsys.readouterr().err
+    assert report.read_bytes() == expected
+
+    trace.write_bytes(b"\n".join((rows[0], rows[0])) + b"\n")
+    assert main(["policy-off-policy", *options]) == 1
+    error = capsys.readouterr().err
+    assert f"{trace}:2: duplicate episode ID 'episode-1'" in error
+    assert report.read_bytes() == expected
+
+
+def test_off_policy_cli_rejects_same_size_rewrite_during_behavior_validation(
+    off_policy_files,
+    monkeypatch,
+    capsys,
+):
+    trace, report, options = off_policy_files
+    stable_report = report.read_bytes()
+    initial = trace.stat()
+    original = trace.read_bytes()
+    replacement = original.replace(b'"id":"episode-1"', b'"id":"updated-1"')
+    assert original != replacement
+    assert len(original) == len(replacement)
+    sample = CategoricalPolicy.sample
+    changed = False
+
+    def replay(policy, episode_id, *, seed):
+        nonlocal changed
+        episode = sample(policy, episode_id, seed=seed)
+        if not changed:
+            trace.write_bytes(replacement)
+            utime(trace, ns=(initial.st_atime_ns, initial.st_mtime_ns))
+            changed = True
+        return episode
+
+    monkeypatch.setattr(CategoricalPolicy, "sample", replay)
+    assert main(["policy-off-policy", *options]) == 1
+    assert "policy trace source changed during replay" in capsys.readouterr().err
+    assert trace.stat().st_size == initial.st_size
+    assert trace.stat().st_mtime_ns == initial.st_mtime_ns
+    assert report.read_bytes() == stable_report
 
 
 def _graph(logits):

@@ -475,6 +475,13 @@ prefix weight for normalization. A structural support gap makes the estimates
 unavailable. An empty empirical weight makes the normalized estimate undefined.
 Enable `model_reference` for a separately computed exact-return reference.
 
+Both scalar estimators stream the behavior JSONL and check the opened file's
+revision and path identity after replay. A source change during replay stops
+evaluation before replacing the report. Each raw record can occupy up to
+64 MiB excluding its line ending. The 64 MiB aggregate estimator limit
+counts canonical episode encodings, so JSON whitespace does not change the
+seal of a valid report.
+
 ### Correct a working model with observed residuals
 
 ```sh

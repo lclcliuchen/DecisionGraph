@@ -61,6 +61,53 @@ def test_cli_verifies_report_and_protects_the_behavior_log(tmp_path, capsys):
     assert "report seal differs" in capsys.readouterr().err
 
 
+def test_doubly_robust_cli_rejects_retargeted_behavior_trace(
+    tmp_path, monkeypatch, capsys
+):
+    behavior = _EXAMPLES / "service.policy.graph.json"
+    target = _EXAMPLES / "service.off-policy.target.graph.json"
+    environment = _EXAMPLES / "service.neural.uncertain.json"
+    model = _EXAMPLES / "service.doubly-robust.model.json"
+    settings = _EXAMPLES / "service.doubly-robust.json"
+    original = tmp_path / "original.jsonl"
+    substitute = tmp_path / "substitute.jsonl"
+    trace = tmp_path / "behavior.jsonl"
+    pending = tmp_path / "pending.jsonl"
+    report = tmp_path / "evaluation.json"
+    for record, seed in ((original, "50"), (substitute, "100")):
+        sample = list(map(str, (behavior, environment, record)))
+        assert main(["policy-sample", *sample, "--count", "8", "--seed", seed]) == 0
+    try:
+        trace.symlink_to(original)
+        pending.symlink_to(substitute)
+    except OSError:
+        pytest.skip("filesystem does not support trace symlinks")
+    arguments = list(
+        map(str, (behavior, target, environment, model, trace, settings, report))
+    )
+    assert main(["policy-doubly-robust", *arguments]) == 0
+    capsys.readouterr()
+    current = report.read_bytes()
+    original_revision = original.stat()
+    replay_sample = CategoricalPolicy.sample
+    changed = False
+
+    def replay(policy, episode_id, *, seed):
+        nonlocal changed
+        episode = replay_sample(policy, episode_id, seed=seed)
+        if not changed:
+            pending.replace(trace)
+            changed = True
+        return episode
+
+    monkeypatch.setattr(CategoricalPolicy, "sample", replay)
+    assert main(["policy-doubly-robust", *arguments]) == 1
+    assert "policy trace source changed during replay" in capsys.readouterr().err
+    assert original.stat().st_ctime_ns == original_revision.st_ctime_ns
+    assert trace.resolve() == substitute.resolve()
+    assert report.read_bytes() == current
+
+
 def _graph(logits):
     return DecisionGraph.from_dict({
         "schema": "ldp.graph.v2",
