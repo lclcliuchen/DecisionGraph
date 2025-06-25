@@ -14,8 +14,10 @@ from .protocol import MAX_CALLS_PER_REPLY
 from .workflow_data import (
     ToolWorkflow,
     _Answer,
+    _BranchStep,
     _Call,
     _CallGroup,
+    _CallStep,
     _Invoke,
     _Reference,
     _Step,
@@ -41,6 +43,12 @@ class WorkflowBatchProposal:
 def _redirect(step: _Step, earlier: str, grouped: str) -> _Step:
     if isinstance(step, _Answer):
         return step
+    if isinstance(step, _BranchStep):
+        return replace(
+            step,
+            when_true=grouped if step.when_true == earlier else step.when_true,
+            when_false=grouped if step.when_false == earlier else step.when_false,
+        )
     target = grouped if step.next == earlier else step.next
     failure = grouped if step.on_error == earlier else step.on_error
     if isinstance(step, _Invoke):
@@ -142,7 +150,7 @@ def propose_tool_workflow_batches(
     identities.update(
         call.id
         for step in workflow.steps.values()
-        if not isinstance(step, _Answer)
+        if isinstance(step, _CallStep)
         for call in step.calls
     )
     group_id = next(

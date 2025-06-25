@@ -33,6 +33,7 @@ from .workflow_data import (
     ToolWorkflow,
     _Answer,
     _Binding,
+    _BranchStep,
     _Call,
     _CallGroup,
     _CallStep,
@@ -57,6 +58,18 @@ def _result_kinds(tool: ToolSpec) -> frozenset[Kind]:
     return frozenset({Kind.NUMBER})
 
 
+def _binding_kinds(
+    value: _Binding,
+    inputs: Mapping[str, Kind],
+    results: Mapping[str, frozenset[Kind]],
+) -> frozenset[Kind]:
+    if isinstance(value, _Reference):
+        if value.source == "result":
+            return results[value.name]
+        return frozenset({inputs[value.name]})
+    return frozenset({kind_of(value)})
+
+
 def _validate_call(
     step: _Call,
     tool: ToolSpec,
@@ -72,12 +85,7 @@ def _validate_call(
         )
     for name, value in step.arguments.items():
         expected = _PARAMETER_TYPES[parameters[name]["type"]]
-        if isinstance(value, _Reference) and value.source == "result":
-            allowed = results[value.name]
-        elif isinstance(value, _Reference):
-            allowed = frozenset({inputs[value.name]})
-        else:
-            allowed = frozenset({kind_of(value)})
+        allowed = _binding_kinds(value, inputs, results)
         if expected not in allowed:
             raise FormatError(
                 f"workflow argument {step.id!r}.{name} requires {expected}"
@@ -143,21 +151,11 @@ class BoundToolWorkflow:
         return _WorkflowTransport(self)
 
 
-def bind_tool_workflow(
-    episode: ToolEpisode, workflow: ToolWorkflow, inputs: object
-) -> BoundToolWorkflow:
-    """Validate typed inputs and bind each configured call to a declared tool."""
-    values = scalar_fields(
-        fields(inputs, "workflow inputs", required=set(workflow.inputs)),
-        "workflow inputs",
-    )
-    for name, kind in workflow.inputs.items():
-        if kind_of(values[name]) is not kind:
-            raise FormatError(f"workflow input {name!r} requires {kind}")
+def _validate_workflow_tools(episode: ToolEpisode, workflow: ToolWorkflow) -> None:
     registry = {tool.name: tool for tool in episode.tools}
     calls: list[tuple[_Call, ToolSpec]] = []
     for step in workflow.steps.values():
-        if isinstance(step, _Answer):
+        if not isinstance(step, _CallStep):
             continue
         for call in step.calls:
             tool = registry.get(call.tool)
@@ -171,6 +169,27 @@ def bind_tool_workflow(
         _validate_call(call, tool, workflow.inputs, results)
         if isinstance(call, _Invoke):
             _validate_branches(call, results[call.id])
+    for step in workflow.steps.values():
+        if isinstance(step, _BranchStep) and _binding_kinds(
+            step.condition, workflow.inputs, results
+        ) != {Kind.BOOLEAN}:
+            raise FormatError(
+                f"workflow branch {step.id!r} requires a boolean condition"
+            )
+
+
+def bind_tool_workflow(
+    episode: ToolEpisode, workflow: ToolWorkflow, inputs: object
+) -> BoundToolWorkflow:
+    """Validate typed inputs and bind each configured call to a declared tool."""
+    values = scalar_fields(
+        fields(inputs, "workflow inputs", required=set(workflow.inputs)),
+        "workflow inputs",
+    )
+    for name, kind in workflow.inputs.items():
+        if kind_of(values[name]) is not kind:
+            raise FormatError(f"workflow input {name!r} requires {kind}")
+    _validate_workflow_tools(episode, workflow)
     return BoundToolWorkflow(
         _bound_episode(episode, workflow, values), workflow, values
     )
@@ -275,6 +294,20 @@ class _WorkflowTransport:
             "message": {"role": "assistant", "content": text},
         }
 
+    def _next_action(self) -> _CallStep | _Answer:
+        steps = self._bound.workflow.steps
+        for _ in steps:
+            step = steps[self._current]
+            if not isinstance(step, _BranchStep):
+                return step
+            condition = self._resolve(step.condition)
+            if not isinstance(condition, bool):
+                raise ReplayMismatchError(
+                    f"workflow branch {step.id!r} observed a nonboolean value"
+                )
+            self._current = step.when_true if condition else step.when_false
+        raise ReplayMismatchError("workflow branch traversal exceeded the program size")
+
     def complete(self, request: ModelRequest) -> object:
         if self._finished:
             raise ReplayMismatchError(
@@ -282,7 +315,7 @@ class _WorkflowTransport:
             )
         if self._waiting is not None:
             self._transition(request, self._waiting)
-        step = self._bound.workflow.steps[self._current]
+        step = self._next_action()
         if isinstance(step, _Answer):
             return self._answer(step)
 

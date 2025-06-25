@@ -296,8 +296,44 @@ class _Answer:
         return document
 
 
+@dataclass(frozen=True, slots=True)
+class _BranchStep:
+    id: str
+    condition: _Binding
+    when_true: str
+    when_false: str
+
+    @classmethod
+    def from_dict(cls, raw: object) -> _BranchStep:
+        document = fields(
+            raw,
+            "workflow branch step",
+            required={"id", "condition", "when_true", "when_false"},
+        )
+        return cls(
+            _name(document["id"], "workflow branch ID"),
+            _binding(document["condition"]),
+            _name(document["when_true"], "workflow true branch target"),
+            _name(document["when_false"], "workflow false branch target"),
+        )
+
+    def successors(self) -> tuple[tuple[str, bool], ...]:
+        return (self.when_true, False), (self.when_false, False)
+
+    def bindings(self) -> Iterable[_Binding]:
+        return (self.condition,)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "condition": _serialize(self.condition),
+            "when_true": self.when_true,
+            "when_false": self.when_false,
+        }
+
+
 _CallStep = _Invoke | _CallGroup
-_Step = _CallStep | _Answer
+_Step = _CallStep | _Answer | _BranchStep
 
 
 def _step(raw: object) -> _Step:
@@ -306,6 +342,8 @@ def _step(raw: object) -> _Step:
             return _Answer.from_dict(raw)
         if "calls" in raw:
             return _CallGroup.from_dict(raw)
+        if "condition" in raw:
+            return _BranchStep.from_dict(raw)
     return _Invoke.from_dict(raw)
 
 
@@ -349,7 +387,7 @@ def _verify_references(
                         f"workflow step {name!r} cannot read {reference.source} {reference.name!r}"
                     )
         results = (
-            {call.id for call in step.calls} if not isinstance(step, _Answer) else set()
+            {call.id for call in step.calls} if isinstance(step, _CallStep) else set()
         )
         for target, success in step.successors():
             outgoing = known | (results if success else set())

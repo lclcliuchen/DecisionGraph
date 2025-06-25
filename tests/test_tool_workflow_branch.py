@@ -1,0 +1,150 @@
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from ldp.tooling import (
+    ToolEpisode,
+    ToolWorkflow,
+    bind_tool_workflow,
+    propose_tool_workflow_batches,
+    run_tool_workflow,
+    run_tool_workflow_async,
+    verify_tool_workflow,
+)
+from ldp.values import FormatError
+
+_EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+def _episode(name):
+    return ToolEpisode.from_dict(json.loads((_EXAMPLES / name).read_bytes()))
+
+
+def _delivery():
+    return {
+        "schema": "ldp.tool-workflow.v2",
+        "start": "route",
+        "inputs": {"delivery": "boolean", "price": "number", "fee": "number"},
+        "steps": [
+            {
+                "id": "route",
+                "condition": {"input": "delivery"},
+                "when_true": "add_fee",
+                "when_false": "pickup",
+            },
+            {
+                "id": "add_fee",
+                "tool": "add",
+                "arguments": {"left": {"input": "price"}, "right": {"input": "fee"}},
+                "next": "delivery_total",
+                "on_error": "unavailable",
+            },
+            {"id": "pickup", "answer_json": {"total": {"input": "price"}}},
+            {"id": "delivery_total", "answer_json": {"total": {"result": "add_fee"}}},
+            {"id": "unavailable", "answer_json": {"available": False}},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("delivery", "total", "calls"), [(False, 10, 0), (True, 12, 1)]
+)
+def test_pure_branch_consumes_no_tool_calls_or_model_turns(delivery, total, calls):
+    workflow = ToolWorkflow.from_dict(_delivery())
+    bound = bind_tool_workflow(
+        _episode("delivery.workflow-episode.json"),
+        workflow,
+        {"delivery": delivery, "price": 10, "fee": 2},
+    )
+    trace = run_tool_workflow(bound)
+    assert trace.outputs["total"] == total
+    assert trace.transcript.summary()["tool_calls"] == calls
+    assert trace.transcript.summary()["model_turns"] == 1 + calls
+    assert asyncio.run(run_tool_workflow_async(bound)) == trace
+    verify_tool_workflow(bound, trace)
+    assert ToolWorkflow.from_dict(workflow.to_dict()) == workflow
+
+
+def test_branch_can_read_a_boolean_tool_result_after_success():
+    episode = _episode("inventory.workflow-episode.json")
+    workflow = ToolWorkflow.from_dict({
+        "schema": "ldp.tool-workflow.v2",
+        "start": "eligible",
+        "inputs": {"quantity": "number"},
+        "steps": [
+            {
+                "id": "eligible",
+                "tool": "eligible",
+                "arguments": {"quantity": {"input": "quantity"}, "stock": 12},
+                "next": "choose",
+                "on_error": "error",
+            },
+            {
+                "id": "choose",
+                "condition": {"result": "eligible"},
+                "when_true": "available",
+                "when_false": "reject",
+            },
+            {"id": "available", "answer_json": {"available": True}},
+            {"id": "reject", "answer_json": {"available": False}},
+            {"id": "error", "answer": ["Unknown."]},
+        ],
+    })
+    for quantity, expected in ((6, True), (13, False)):
+        bound = bind_tool_workflow(episode, workflow, {"quantity": quantity})
+        trace = run_tool_workflow(bound)
+        assert trace.outputs["available"] is expected
+        assert trace.transcript.summary()["model_turns"] == 2
+        verify_tool_workflow(bound, trace)
+
+
+def test_branch_types_cycles_and_inputs_are_checked_before_execution():
+    raw = _delivery()
+    raw["steps"][0]["condition"] = {"input": "price"}
+    workflow = ToolWorkflow.from_dict(raw)
+    with pytest.raises(FormatError, match="requires a boolean condition"):
+        bind_tool_workflow(
+            _episode("delivery.workflow-episode.json"),
+            workflow,
+            {"delivery": True, "price": 10, "fee": 2},
+        )
+    raw["steps"][0]["condition"] = {"result": "add_fee"}
+    with pytest.raises(FormatError, match="cannot read result"):
+        ToolWorkflow.from_dict(raw)
+    raw["steps"][0]["condition"] = {"input": "delivery"}
+    raw["steps"][0]["when_false"] = "route"
+    with pytest.raises(FormatError, match="contains a cycle"):
+        ToolWorkflow.from_dict(raw)
+
+
+def test_batching_redirects_a_branch_to_the_replacement_group():
+    raw = _delivery()
+    raw["steps"][1]["next"] = "second"
+    raw["steps"].insert(
+        2,
+        {
+            "id": "second",
+            "tool": "add",
+            "arguments": {"left": 3, "right": {"input": "fee"}},
+            "next": "delivery_total",
+            "on_error": "unavailable",
+        },
+    )
+    raw["steps"][4]["answer_json"]["adjustment"] = {"result": "second"}
+    workflow = ToolWorkflow.from_dict(raw)
+    [candidate] = propose_tool_workflow_batches(workflow)
+    assert candidate.call_ids == ("add_fee", "second")
+    assert candidate.workflow.to_dict()["steps"][0]["when_true"] == candidate.group_id
+    episode = _episode("delivery.workflow-episode.json")
+    for delivery in (False, True):
+        args = {"delivery": delivery, "price": 10, "fee": 2}
+        before = run_tool_workflow(bind_tool_workflow(episode, workflow, args))
+        after = run_tool_workflow(bind_tool_workflow(episode, candidate.workflow, args))
+        assert before.outputs == after.outputs
+        assert before.transcript.summary()["tool_calls"] == 2 * int(delivery)
+        assert after.transcript.summary()["tool_calls"] == 2 * int(delivery)
+        assert before.transcript.summary()["model_turns"] - after.transcript.summary()[
+            "model_turns"
+        ] == int(delivery)
