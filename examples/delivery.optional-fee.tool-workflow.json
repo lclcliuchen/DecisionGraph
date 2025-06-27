@@ -1,0 +1,30 @@
+{
+  "schema": "ldp.tool-workflow.v2",
+  "start": "route",
+  "inputs": {"delivery": "boolean", "price": "number", "fee": "number"},
+  "input_message": [
+    "Quote an order at ",
+    {"input": "price"},
+    " with delivery selected as ",
+    {"input": "delivery"},
+    "."
+  ],
+  "steps": [
+    {
+      "id": "route",
+      "condition": {"input": "delivery"},
+      "when_true": "add_fee",
+      "when_false": "pickup"
+    },
+    {
+      "id": "add_fee",
+      "tool": "add",
+      "arguments": {"left": {"input": "price"}, "right": {"input": "fee"}},
+      "next": "delivery_total",
+      "on_error": "unavailable"
+    },
+    {"id": "pickup", "answer_json": {"delivery": false, "total": {"input": "price"}}},
+    {"id": "delivery_total", "answer_json": {"delivery": true, "total": {"result": "add_fee"}}},
+    {"id": "unavailable", "answer_json": {"available": false}}
+  ]
+}
