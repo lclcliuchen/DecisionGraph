@@ -64,10 +64,10 @@ ldp replay-tool-stage examples/catalog.tool-episode.json catalog.checkpoint.json
 ### Run from actual local tool observations
 
 An `ldp.tool-workflow.v2` program supplies a local controller for a tool
-episode. It declares typed inputs, a starting step, and an acyclic sequence of
-tool calls and final answers. A step can read a successful earlier result,
-branch on a scalar value, or follow its `on_error` destination. Tool names and
-arguments are validated against the episode's declarations. The controller
+episode. It declares typed inputs, a starting step, and an acyclic graph of
+tool calls, conditions, and final answers. A step can read a successful
+earlier result, branch on a scalar value, or follow its `on_error` destination.
+Tool names and arguments are validated against the episode's declarations. The controller
 uses local tool results directly and applies the episode's usual turn, call,
 and error limits.
 
@@ -98,6 +98,25 @@ Workflow replay binds the episode, program, and input values and reconstructs
 the choices from actual local tool observations. Staged runs atomically save
 each verified attempt. Resume replays the saved prefix to recover controller
 state. All tools in these workflows are local, deterministic operations.
+
+#### Route on a boolean input or result
+
+A step with `condition`, `when_true`, and `when_false` selects a successor
+using a boolean input, literal, or previously successful tool result. The
+runtime resolves these steps before producing the next reply. Selecting a
+successor consumes zero model turns and zero tool calls.
+
+```sh
+episode=examples/delivery.workflow-episode.json
+workflow=examples/delivery.optional-fee.tool-workflow.json
+suite=examples/delivery.optional-fee.tool-workflow-suite.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" routing.report.json
+ldp replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" routing.report.json
+```
+
+The pickup case returns a total of 35 in one turn with zero tool calls. The
+delivery cases use one local addition each and return totals of 41 and 35.
+The suite checks the selected outcome and the dispatched call arguments.
 
 #### Group independent tool calls
 
