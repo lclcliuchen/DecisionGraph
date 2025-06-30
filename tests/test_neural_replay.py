@@ -1,7 +1,7 @@
 import json
 import math
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -155,6 +155,111 @@ def test_replay_append_file_retains_fifo_and_checks_path_and_byte_limit(
         buffer.append_file(checkpoint, environment, destination)
     with pytest.raises(FormatError, match="replay traces exceed 16 bytes"):
         buffer.append_file(checkpoint, environment, trace, max_bytes=16)
+    assert buffer.summary() == before
+
+
+@pytest.mark.parametrize(
+    ("limit", "value"),
+    [("_TRACE_ID_MEMORY_LIMIT", 4), ("_TRACE_ID_MEMORY_BYTES", 16)],
+)
+def test_replay_append_file_keeps_evicted_ids_in_the_temporary_index(
+    tmp_path,
+    replay_data,
+    monkeypatch,
+    limit,
+    value,
+):
+    _, environment, checkpoint, source = replay_data
+    buffer = ReplayBuffer.create(tmp_path / "replay.sqlite3", capacity=4)
+    buffer.append(checkpoint, environment, [source.sample("preserved", seed=91)])
+    before = buffer.summary()
+    trace = tmp_path / "episodes.jsonl"
+    special_id = "\ud800-identifier\x00"
+    originals = [
+        source.sample(special_id if seed == 0 else f"source-{seed}", seed=seed)
+        for seed in range(40)
+    ]
+    duplicate = source.sample(special_id, seed=40)
+    write_traces(trace, (*originals, duplicate))
+    index = replay_storage._trace_id_table
+    append = replay_storage._append_batch
+    directories = []
+    writes = []
+
+    @contextmanager
+    def record_index(initial):
+        with index(initial) as connection:
+            _, _, index_path = connection.execute("PRAGMA database_list").fetchone()
+            directories.append(Path(index_path).parent)
+            yield connection
+
+    def record_append(*args):
+        inserted = append(*args)
+        writes.append(inserted)
+        if inserted == replay_storage._APPEND_BATCH_SIZE:
+            assert directories[-1].is_dir()
+        return inserted
+
+    monkeypatch.setattr(replay_storage, limit, value)
+    monkeypatch.setattr(replay_storage, "_trace_id_table", record_index)
+    monkeypatch.setattr(replay_storage, "_append_batch", record_append)
+    with pytest.raises(FormatError, match=":41: duplicate episode ID"):
+        buffer.append_file(checkpoint, environment, trace)
+    assert writes == [32]
+    assert len(directories) == 1
+    assert not directories[-1].exists()
+    assert buffer.summary() == before
+
+    write_traces(trace, (*originals, source.sample("\ud800-retry\x00", seed=40)))
+    assert buffer.append_file(checkpoint, environment, trace) == 41
+    assert len(directories) == 2
+    assert not directories[-1].exists()
+    assert [item.episode.seed for item in buffer.snapshot().experiences] == [
+        37,
+        38,
+        39,
+        40,
+    ]
+
+
+def test_replay_append_file_closes_live_index_on_destination_error(
+    tmp_path,
+    replay_data,
+    monkeypatch,
+):
+    _, environment, checkpoint, source = replay_data
+    buffer = ReplayBuffer.create(tmp_path / "replay.sqlite3", capacity=4)
+    buffer.append(checkpoint, environment, [source.sample("preserved", seed=91)])
+    before = buffer.summary()
+    trace = tmp_path / "episodes.jsonl"
+    write_traces(
+        trace, (source.sample(f"source-{seed}", seed=seed) for seed in range(40))
+    )
+    index = replay_storage._trace_id_table
+    append = replay_storage._append_batch
+    opened = []
+
+    @contextmanager
+    def record_index(initial):
+        with index(initial) as connection:
+            _, _, index_path = connection.execute("PRAGMA database_list").fetchone()
+            opened.append((connection, Path(index_path)))
+            yield connection
+
+    def fail_after_writing(*args):
+        assert append(*args) == 32
+        assert opened[-1][1].is_file()
+        raise OSError("destination write failed")
+
+    monkeypatch.setattr(replay_storage, "_TRACE_ID_MEMORY_LIMIT", 4)
+    monkeypatch.setattr(replay_storage, "_trace_id_table", record_index)
+    monkeypatch.setattr(replay_storage, "_append_batch", fail_after_writing)
+    with pytest.raises(OSError, match="destination write failed"):
+        buffer.append_file(checkpoint, environment, trace)
+    connection, index_path = opened[0]
+    assert not index_path.parent.exists()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        connection.execute("SELECT 1")
     assert buffer.summary() == before
 
 

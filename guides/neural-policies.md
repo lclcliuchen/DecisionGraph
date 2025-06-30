@@ -258,6 +258,11 @@ Both check the final source revision within the append transaction.
 Late parser, replay, or source changes roll back the inserts and evictions
 made by that append.
 
+An append checks episode ID uniqueness across the entire source, including
+records already evicted from the buffer during that transaction. It keeps
+up to 4,096 entries or 1 MiB of encoded ID bytes in memory. Larger imports
+use a temporary SQLite index removed after successful or failed ingestion.
+
 Replay updates maximize a discounted return estimate. Each logged reward
 is weighted by the product of the target-to-behavior action probabilities
 through that step. With a positive `--priority-alpha`, a partial batch favors

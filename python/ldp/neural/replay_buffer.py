@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import closing, contextmanager
+from collections.abc import Generator, Iterable, Iterator, Mapping
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from itertools import chain, islice
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import MappingProxyType
 
 from ldp.formats import decode, encode
@@ -24,6 +25,9 @@ MAX_BUFFER_EPISODES = 4096
 _MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 _MAX_APPEND_TRACE_BYTES = 64 * 1024 * 1024
 _APPEND_BATCH_SIZE = 32
+_TRACE_ID_MEMORY_LIMIT = 4_096
+_TRACE_ID_MEMORY_BYTES = 1 << 20
+_TRACE_ID_CACHE_KIB = 256
 _APPLICATION_ID = 0x4C445242
 _VERSION = 1
 
@@ -201,15 +205,61 @@ def _verified_rows(
         yield ReplayExperience(fingerprint, verified).identity, fingerprint, payload
 
 
-def _file_episodes(path: Path, max_bytes: int | None) -> Iterator[PolicyEpisode]:
-    identities: set[str] = set()
-    for line, episode in read_trace_episodes(
-        path, max_bytes=max_bytes, label="replay traces"
+@contextmanager
+def _trace_id_table(initial: set[bytes]) -> Iterator[sqlite3.Connection]:
+    with (
+        TemporaryDirectory(prefix="ldp-replay-ids-") as directory,
+        closing(sqlite3.connect(Path(directory) / "ids.sqlite3")) as connection,
     ):
-        if episode.id in identities:
-            raise FormatError(f"{path}:{line}: duplicate episode ID {episode.id!r}")
-        identities.add(episode.id)
-        yield episode
+        # This index is recreated for every append and discarded on close.
+        connection.execute("PRAGMA journal_mode = OFF")
+        connection.execute("PRAGMA synchronous = OFF")
+        connection.execute(f"PRAGMA cache_size = -{_TRACE_ID_CACHE_KIB}")
+        connection.execute(
+            "CREATE TABLE episode_ids (id BLOB PRIMARY KEY) WITHOUT ROWID"
+        )
+        connection.executemany(
+            "INSERT INTO episode_ids VALUES (?)", ((identity,) for identity in initial)
+        )
+        yield connection
+
+
+def _file_episodes(
+    path: Path, max_bytes: int | None
+) -> Generator[PolicyEpisode, None, None]:
+    identities: set[bytes] = set()
+    retained_bytes = 0
+    database = None
+    with ExitStack() as scratch:
+        try:
+            for line, episode in read_trace_episodes(
+                path, max_bytes=max_bytes, label="replay traces"
+            ):
+                identity = episode.id.encode("utf-8", "surrogatepass")
+                if database is None:
+                    duplicate = identity in identities
+                    identities.add(identity)
+                    retained_bytes += len(identity)
+                    if not duplicate and (
+                        len(identities) > _TRACE_ID_MEMORY_LIMIT
+                        or retained_bytes > _TRACE_ID_MEMORY_BYTES
+                    ):
+                        database = scratch.enter_context(_trace_id_table(identities))
+                        identities.clear()
+                else:
+                    inserted = database.execute(
+                        "INSERT OR IGNORE INTO episode_ids VALUES (?)", (identity,)
+                    ).rowcount
+                    duplicate = inserted == 0
+                if duplicate:
+                    raise FormatError(
+                        f"{path}:{line}: duplicate episode ID {episode.id!r}"
+                    )
+                yield episode
+        except sqlite3.Error as error:
+            raise FormatError(
+                f"{path}: cannot check replay trace episode IDs: {error}"
+            ) from error
 
 
 def _append_batch(
@@ -332,7 +382,8 @@ class ReplayBuffer:
             overlaps = False
         if overlaps:
             raise FormatError("replay trace file refers to the destination buffer")
-        return self.append(behavior, environment, _file_episodes(source, max_bytes))
+        with closing(_file_episodes(source, max_bytes)) as episodes:
+            return self.append(behavior, environment, episodes)
 
     def snapshot(self) -> ReplaySnapshot:
         """Read one ordered, content-checked set of evidence."""
