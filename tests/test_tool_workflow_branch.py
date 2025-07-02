@@ -1,9 +1,11 @@
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from ldp.experiment import ReplayMismatchError
 from ldp.tooling import (
     ToolEpisode,
     ToolWorkflow,
@@ -12,6 +14,10 @@ from ldp.tooling import (
     run_tool_workflow,
     run_tool_workflow_async,
     verify_tool_workflow,
+)
+from ldp.tooling.workflow_branches import (
+    review_tool_workflow_branches,
+    verify_tool_workflow_branch_review,
 )
 from ldp.values import FormatError
 
@@ -148,3 +154,47 @@ def test_batching_redirects_a_branch_to_the_replacement_group():
         assert before.transcript.summary()["model_turns"] - after.transcript.summary()[
             "model_turns"
         ] == int(delivery)
+
+
+def test_review_binds_each_boolean_choice_to_the_request_before_dispatch():
+    raw = _delivery()
+    raw["steps"][0]["when_true"] = "confirm"
+    raw["steps"].insert(
+        1,
+        {
+            "id": "confirm",
+            "condition": True,
+            "when_true": "add_fee",
+            "when_false": "pickup",
+        },
+    )
+    workflow = ToolWorkflow.from_dict(raw)
+    episode = _episode("delivery.workflow-episode.json")
+    bound = bind_tool_workflow(
+        episode, workflow, {"delivery": True, "price": 10, "fee": 2}
+    )
+    trace = run_tool_workflow(bound)
+    review = review_tool_workflow_branches(bound, trace)
+    first, second = review.decisions
+    assert [first.step_id, second.step_id] == ["route", "confirm"]
+    assert [first.destination, second.destination] == ["confirm", "add_fee"]
+    assert first.condition is second.condition is True
+    assert first.request_fingerprint == second.request_fingerprint
+    assert first.request_fingerprint == trace.transcript.attempts[0].request_fingerprint
+    assert verify_tool_workflow_branch_review(bound, trace, review.to_dict()) == review
+
+    altered = review.to_dict()
+    altered["decisions"][1]["condition"] = False
+    with pytest.raises(ReplayMismatchError, match="differs from verified replay"):
+        verify_tool_workflow_branch_review(bound, trace, altered)
+    with pytest.raises(ReplayMismatchError, match="trace differs"):
+        review_tool_workflow_branches(bound, replace(trace, outputs={"total": 13.0}))
+
+
+def test_review_accepts_verified_workflows_without_boolean_conditions():
+    episode = _episode("delivery.workflow-episode.json")
+    path = _EXAMPLES / "delivery.fee.tool-workflow.json"
+    workflow = ToolWorkflow.from_dict(json.loads(path.read_bytes()))
+    bound = bind_tool_workflow(episode, workflow, {"zone": "city"})
+    trace = run_tool_workflow(bound)
+    assert review_tool_workflow_branches(bound, trace).decisions == ()

@@ -151,6 +151,24 @@ class BoundToolWorkflow:
         return _WorkflowTransport(self)
 
 
+@dataclass(frozen=True, slots=True)
+class WorkflowBranchDecision:
+    """A boolean branch resolved while serving a specific model request."""
+
+    step_id: str
+    condition: bool
+    destination: str
+    request_fingerprint: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "step": self.step_id,
+            "condition": self.condition,
+            "destination": self.destination,
+            "request_sha256": self.request_fingerprint,
+        }
+
+
 def _validate_workflow_tools(episode: ToolEpisode, workflow: ToolWorkflow) -> None:
     registry = {tool.name: tool for tool in episode.tools}
     calls: list[tuple[_Call, ToolSpec]] = []
@@ -225,12 +243,18 @@ def _observed_result(raw: object, call_id: str) -> ToolResult:
 
 
 class _WorkflowTransport:
-    def __init__(self, bound: BoundToolWorkflow):
+    def __init__(
+        self,
+        bound: BoundToolWorkflow,
+        *,
+        branch_decisions: list[WorkflowBranchDecision] | None = None,
+    ):
         self._bound = bound
         self._current = bound.workflow.start
         self._waiting: _CallStep | None = None
         self._finished = False
         self._values: dict[str, Value] = {}
+        self._branch_decisions = branch_decisions
         self.outputs: Mapping[str, Value] | None = None
 
     def _resolve(self, value: _Binding) -> Value:
@@ -294,7 +318,7 @@ class _WorkflowTransport:
             "message": {"role": "assistant", "content": text},
         }
 
-    def _next_action(self) -> _CallStep | _Answer:
+    def _next_action(self, request: ModelRequest) -> _CallStep | _Answer:
         steps = self._bound.workflow.steps
         for _ in steps:
             step = steps[self._current]
@@ -306,6 +330,12 @@ class _WorkflowTransport:
                     f"workflow branch {step.id!r} observed a nonboolean value"
                 )
             self._current = step.when_true if condition else step.when_false
+            if self._branch_decisions is not None:
+                self._branch_decisions.append(
+                    WorkflowBranchDecision(
+                        step.id, condition, self._current, request.fingerprint
+                    )
+                )
         raise ReplayMismatchError("workflow branch traversal exceeded the program size")
 
     def complete(self, request: ModelRequest) -> object:
@@ -315,7 +345,7 @@ class _WorkflowTransport:
             )
         if self._waiting is not None:
             self._transition(request, self._waiting)
-        step = self._next_action()
+        step = self._next_action(request)
         if isinstance(step, _Answer):
             return self._answer(step)
 
@@ -394,7 +424,12 @@ class ToolWorkflowTrace:
 
 def run_tool_workflow(bound: BoundToolWorkflow) -> ToolWorkflowTrace:
     """Run the bound controller through the normal tool episode state machine."""
-    controller = bound.transport()
+    return _run_with_controller(bound, bound.transport())
+
+
+def _run_with_controller(
+    bound: BoundToolWorkflow, controller: _WorkflowTransport
+) -> ToolWorkflowTrace:
     transcript = run_tool_episode(bound.episode, controller)
     return ToolWorkflowTrace(
         bound.workflow.fingerprint, bound.fingerprint, transcript, controller.outputs
@@ -424,12 +459,26 @@ async def run_tool_workflow_async(
 
 def verify_tool_workflow(bound: BoundToolWorkflow, recorded: ToolWorkflowTrace) -> None:
     """Recompute the actual choices and tool results from the bound inputs."""
+    _verify_with_controller(bound, recorded)
+
+
+def _verify_with_controller(
+    bound: BoundToolWorkflow,
+    recorded: ToolWorkflowTrace,
+    *,
+    controller: _WorkflowTransport | None = None,
+) -> None:
     if (
         recorded.workflow_fingerprint != bound.workflow.fingerprint
         or recorded.binding_fingerprint != bound.fingerprint
     ):
         raise ReplayMismatchError("tool workflow trace binding differs")
-    if encode(recorded.to_dict()) != encode(run_tool_workflow(bound).to_dict()):
+    replayed = (
+        run_tool_workflow(bound)
+        if controller is None
+        else _run_with_controller(bound, controller)
+    )
+    if encode(recorded.to_dict()) != encode(replayed.to_dict()):
         raise ReplayMismatchError("tool workflow trace differs from local replay")
 
 
