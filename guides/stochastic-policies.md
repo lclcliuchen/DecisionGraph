@@ -115,6 +115,16 @@ Exports use canonical JSONL. Replay accepts up to 4,096 records and 32 MiB
 of source bytes. If the opened file changes during replay, the command stops
 before publishing a selection.
 
+Pass the previously recorded `source_trace_sha256` to
+`--expected-source-sha256` to require the same raw bytes on a later run.
+Changing LF to CRLF or adding JSON whitespace changes this hash, even when
+the selected canonical episodes are identical. A mismatch stops the
+command before emitting a report or replacing an existing selection.
+`compare` applies this option to the baseline and accepts
+`--expected-candidate-source-sha256` for the candidate. Python's
+`PolicyTraceCorpus.from_file` and `from_payload` take the matching
+`expected_source_sha256` keyword.
+
 ### Explain one sampled decision
 
 ```sh

@@ -135,14 +135,33 @@ def test_streaming_file_keeps_source_bytes_and_canonical_export_distinct(
     source = tmp_path / "formatted.jsonl"
     source.write_bytes(raw)
     monkeypatch.setattr(policy_trace_corpus, "_MAX_TRACE_BYTES", len(raw))
-    streamed = PolicyTraceCorpus.from_file(graph, environment, source)
-    batch = PolicyTraceCorpus.from_payload(graph, environment, raw)
+    expected = sha256(raw).hexdigest()
+    streamed = PolicyTraceCorpus.from_file(
+        graph, environment, source, expected_source_sha256=expected
+    )
+    batch = PolicyTraceCorpus.from_payload(
+        graph, environment, raw, expected_source_sha256=expected
+    )
     assert streamed == batch
     assert streamed.source_trace_sha256 == sha256(raw).hexdigest()
     output = tmp_path / "canonical.jsonl"
     receipt = streamed.export(PolicyCorpusFilter(), output)
     assert receipt["selected_trace_sha256"] == sha256(canonical).hexdigest()
     assert output.read_bytes() == canonical
+    with pytest.raises(ReplayMismatch, match="source SHA-256 differs"):
+        PolicyTraceCorpus.from_payload(
+            graph,
+            environment,
+            raw,
+            expected_source_sha256=sha256(canonical).hexdigest(),
+        )
+    with pytest.raises(FormatError, match="must be a lowercase SHA-256 digest"):
+        PolicyTraceCorpus.from_file(
+            graph,
+            environment,
+            tmp_path / "missing.jsonl",
+            expected_source_sha256="A" * 64,
+        )
 
 
 def test_streaming_file_rechecks_utf8_identity_and_limits(
@@ -238,3 +257,138 @@ def test_cli_checks_excluded_source_and_preserves_files(sample, tmp_path, capsys
     )
     assert "line 5" in capsys.readouterr().err
     assert output.read_bytes() == before
+
+
+def test_cli_source_digest_pin_preserves_selection_after_valid_crlf_rewrite(
+    sample,
+    tmp_path,
+    capsys,
+):
+    raw_graph, raw_environment, _, _, episodes = sample
+    graph, environment, source, output = (
+        tmp_path / name
+        for name in ("graph.json", "environment.json", "source.jsonl", "selected.jsonl")
+    )
+    graph.write_text(encode(raw_graph), encoding="utf-8")
+    environment.write_text(encode(raw_environment), encoding="utf-8")
+    recorded = _recorded(episodes)
+    source.write_bytes(recorded)
+    inputs = tuple(map(str, (graph, environment, source)))
+    assert main(("inspect", *inputs)) == 0
+    audit = decode(capsys.readouterr().out.encode())
+    pinned = ("--expected-source-sha256", audit["source_trace_sha256"])
+    assert main(("select", *inputs, str(output), *pinned)) == 0
+    assert decode(capsys.readouterr().out.encode())["written"] == 5
+    output.write_bytes(b"previous published selection\n")
+
+    formatted = recorded.replace(b"\n", b"\r\n").removesuffix(b"\r\n")
+    source.write_bytes(formatted)
+    assert main(("select", *inputs, str(output), *pinned)) == 1
+    failed = capsys.readouterr()
+    assert "source SHA-256 differs from expected digest" in failed.err
+    assert not failed.out
+    assert output.read_bytes() == b"previous published selection\n"
+
+    assert (
+        main((
+            "select",
+            *inputs,
+            str(output),
+            "--expected-source-sha256",
+            sha256(formatted).hexdigest(),
+        ))
+        == 0
+    )
+    updated = decode(capsys.readouterr().out.encode())
+    assert updated["source_trace_sha256"] == sha256(formatted).hexdigest()
+    assert updated["selected_trace_sha256"] == audit["selected_trace_sha256"]
+    assert output.read_bytes() == recorded
+
+
+def test_cli_compare_pins_baseline_and_candidate_sources_separately(
+    sample,
+    tmp_path,
+    capsys,
+):
+    raw_graph, raw_environment, _, _, episodes = sample
+    graph, environment, baseline, candidate = (
+        tmp_path / name
+        for name in ("graph.json", "environment.json", "before.jsonl", "after.jsonl")
+    )
+    graph.write_text(encode(raw_graph), encoding="utf-8")
+    environment.write_text(encode(raw_environment), encoding="utf-8")
+    baseline_raw = _recorded(episodes)
+    candidate_raw = _recorded(episodes[1:])
+    baseline.write_bytes(baseline_raw)
+    candidate.write_bytes(candidate_raw)
+    args = tuple(map(str, (graph, environment, baseline, graph, candidate)))
+    left_digest = sha256(baseline_raw).hexdigest()
+    right_digest = sha256(candidate_raw).hexdigest()
+    pins = (
+        "--expected-source-sha256",
+        left_digest,
+        "--expected-candidate-source-sha256",
+        right_digest,
+    )
+    assert main(("compare", *args, *pins)) == 0
+    report = decode(capsys.readouterr().out.encode())
+    assert report["paired_episodes"] == 3
+    assert report["baseline"]["source_trace_sha256"] == left_digest
+    assert report["candidate"]["source_trace_sha256"] == right_digest
+
+    assert (
+        main((
+            "compare",
+            *args,
+            "--expected-source-sha256",
+            left_digest,
+            "--expected-candidate-source-sha256",
+            left_digest,
+        ))
+        == 1
+    )
+    failure = capsys.readouterr()
+    assert f"{candidate}: policy trace source SHA-256 differs" in failure.err
+    assert not failure.out
+
+
+@pytest.mark.parametrize("use_domain", [False, True])
+def test_cli_source_digest_pin_applies_to_neural_trace_bindings(
+    sample,
+    tmp_path,
+    capsys,
+    use_domain,
+):
+    pytest.importorskip("torch")
+    from ldp.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
+
+    _, raw_environment, _, environment, _ = sample
+    settings = _MANIFEST.with_name("service.neural.trainer.json")
+    spec = TrainerSpec.from_dict(decode(settings.read_bytes()))
+    checkpoint = PolicyTrainer(spec, (environment,)).checkpoint()
+    actor = checkpoint.actor()
+    actor_path = tmp_path / "actor.json"
+    environment_path = tmp_path / "environment.json"
+    trace_path = tmp_path / "trace.jsonl"
+    checkpoint.save(actor_path)
+    if use_domain:
+        raw_environment = {
+            "environment": raw_environment,
+            "available_actions": {environment.initial: ["defer"]},
+        }
+        policy = NeuralRolloutDomain.from_dict(raw_environment).bind(actor)
+        flag = "--neural-domain"
+    else:
+        policy = actor.bind(environment)
+        flag = "--neural"
+    environment_path.write_text(encode(raw_environment), encoding="utf-8")
+    record = _recorded((policy.sample("expected", seed=2),))
+    trace_path.write_bytes(record)
+    expected = sha256(record).hexdigest()
+    args = tuple(map(str, (actor_path, environment_path, trace_path)))
+    assert main(("inspect", *args, flag, "--expected-source-sha256", expected)) == 0
+    assert decode(capsys.readouterr().out.encode())["source_trace_sha256"] == expected
+    assert main(("inspect", *args, flag, "--expected-source-sha256", "0" * 64)) == 1
+    failure = capsys.readouterr()
+    assert "source SHA-256 differs" in failure.err
+    assert not failure.out

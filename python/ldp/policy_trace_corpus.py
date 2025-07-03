@@ -22,7 +22,7 @@ from .policy_corpus import (
     _filter_arguments,
     _trace_filter_arguments,
 )
-from .policy_records import PolicyEpisode
+from .policy_records import PolicyEpisode, _digest
 from .policy_trace_compare import compare_policy_traces
 from .policy_trace_coverage import _coverage
 from .policy_trace_diagnostics import _explain_policy_episode
@@ -104,19 +104,33 @@ class PolicyTraceCorpus:
 
     @classmethod
     def from_payload(
-        cls, graph: DecisionGraph, environment: PolicyEnvironment, payload: bytes
+        cls,
+        graph: DecisionGraph,
+        environment: PolicyEnvironment,
+        payload: bytes,
+        *,
+        expected_source_sha256: str | None = None,
     ) -> PolicyTraceCorpus:
         return cls._from_distribution(
-            CategoricalPolicy(graph, environment)._distribution, payload
+            CategoricalPolicy(graph, environment)._distribution,
+            payload,
+            expected_source_sha256=expected_source_sha256,
         )
 
     @classmethod
     def from_file(
-        cls, graph: DecisionGraph, environment: PolicyEnvironment, path: str | Path
+        cls,
+        graph: DecisionGraph,
+        environment: PolicyEnvironment,
+        path: str | Path,
+        *,
+        expected_source_sha256: str | None = None,
     ) -> PolicyTraceCorpus:
         """Stream and verify a local trace file against its declared policy."""
         return cls._from_distribution(
-            CategoricalPolicy(graph, environment)._distribution, Path(path)
+            CategoricalPolicy(graph, environment)._distribution,
+            Path(path),
+            expected_source_sha256=expected_source_sha256,
         )
 
     @classmethod
@@ -127,7 +141,10 @@ class PolicyTraceCorpus:
         *,
         masks: tuple[tuple[str, tuple[str, ...]], ...] = (),
         domain_sha256: str | None = None,
+        expected_source_sha256: str | None = None,
     ) -> PolicyTraceCorpus:
+        if expected_source_sha256 is not None:
+            _digest(expected_source_sha256, "expected source SHA-256")
         if isinstance(source, Path):
             episodes, digest = _read_file(source, policy)
         else:
@@ -136,6 +153,11 @@ class PolicyTraceCorpus:
                     f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes"
                 )
             episodes, digest = _read_episodes(BytesIO(source), policy)
+        if expected_source_sha256 is not None and digest != expected_source_sha256:
+            path = f"{source}: " if isinstance(source, Path) else ""
+            raise ReplayMismatch(
+                f"{path}policy trace source SHA-256 differs from expected digest"
+            )
         return cls(
             policy.fingerprint,
             policy.environment.fingerprint,
@@ -294,6 +316,10 @@ def _commands() -> argparse.ArgumentParser:
             metavar="baseline-trace" if command is compare else "trace",
             type=Path,
         )
+        command.add_argument(
+            "--expected-source-sha256",
+            help="require this SHA-256 of the raw trace bytes (baseline trace for compare)",
+        )
         policy = command.add_mutually_exclusive_group()
         policy.add_argument(
             "--neural",
@@ -323,11 +349,20 @@ def _commands() -> argparse.ArgumentParser:
     )
     compare.add_argument("candidate_policy", metavar="candidate-policy", type=Path)
     compare.add_argument("candidate_trace", metavar="candidate-trace", type=Path)
+    compare.add_argument(
+        "--expected-candidate-source-sha256",
+        help="require this SHA-256 of the raw candidate trace bytes",
+    )
     return parser
 
 
 def _neural_corpus(
-    checkpoint: Path, environment: object, trace: Path, *, use_domain: bool
+    checkpoint: Path,
+    environment: object,
+    trace: Path,
+    *,
+    use_domain: bool,
+    expected_source_sha256: str | None = None,
 ) -> PolicyTraceCorpus:
     try:
         from .neural import NeuralCheckpoint, NeuralRolloutDomain
@@ -345,9 +380,12 @@ def _neural_corpus(
             trace,
             masks=domain.masks,
             domain_sha256=domain.fingerprint,
+            expected_source_sha256=expected_source_sha256,
         )
     policy = actor.bind(PolicyEnvironment.from_dict(environment))
-    return PolicyTraceCorpus._from_distribution(policy, trace)
+    return PolicyTraceCorpus._from_distribution(
+        policy, trace, expected_source_sha256=expected_source_sha256
+    )
 
 
 def _load_corpus(
@@ -357,16 +395,26 @@ def _load_corpus(
     *,
     neural: bool,
     use_domain: bool,
+    expected_source_sha256: str | None = None,
 ) -> PolicyTraceCorpus:
     from .cli import _read_bounded_json
 
     if neural or use_domain:
-        return _neural_corpus(policy_path, environment, trace, use_domain=use_domain)
+        return _neural_corpus(
+            policy_path,
+            environment,
+            trace,
+            use_domain=use_domain,
+            expected_source_sha256=expected_source_sha256,
+        )
     graph = DecisionGraph.from_dict(
         _read_bounded_json(policy_path, label="policy graph")
     )
     return PolicyTraceCorpus.from_file(
-        graph, PolicyEnvironment.from_dict(environment), trace
+        graph,
+        PolicyEnvironment.from_dict(environment),
+        trace,
+        expected_source_sha256=expected_source_sha256,
     )
 
 
@@ -381,6 +429,7 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
         options.trace,
         neural=options.neural,
         use_domain=options.neural_domain,
+        expected_source_sha256=options.expected_source_sha256,
     )
     if options.command == "compare":
         candidate = _load_corpus(
@@ -389,6 +438,7 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
             options.candidate_trace,
             neural=options.neural,
             use_domain=options.neural_domain,
+            expected_source_sha256=options.expected_candidate_source_sha256,
         )
         return compare_policy_traces(corpus, candidate)
     if options.command == "explain":
