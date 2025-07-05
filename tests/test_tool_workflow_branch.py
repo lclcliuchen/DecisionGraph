@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.experiment import ReplayMismatchError
 from ldp.tooling import (
     ToolEpisode,
@@ -198,3 +199,34 @@ def test_review_accepts_verified_workflows_without_boolean_conditions():
     bound = bind_tool_workflow(episode, workflow, {"zone": "city"})
     trace = run_tool_workflow(bound)
     assert review_tool_workflow_branches(bound, trace).decisions == ()
+
+
+def test_cli_reviews_and_replays_the_pickup_branch(tmp_path, capsys):
+    episode = _EXAMPLES / "delivery.workflow-episode.json"
+    workflow = _EXAMPLES / "delivery.optional-fee.tool-workflow.json"
+    inputs = tmp_path / "pickup.json"
+    inputs.write_text(
+        json.dumps({"delivery": False, "price": 35, "fee": 6}), encoding="utf-8"
+    )
+    trace = tmp_path / "trace.json"
+    review = tmp_path / "review.json"
+    paths = list(map(str, (episode, workflow, inputs, trace)))
+    assert main(["tool-workflow-run", *paths]) == 0
+    assert main(["tool-workflow-review-branches", *paths, str(review)]) == 0
+    assert main(["replay-tool-workflow-branch-review", *paths, str(review)]) == 0
+    source = trace.read_bytes()
+    assert main(["tool-workflow-review-branches", *paths, str(trace)]) == 1
+    assert "would overwrite input" in capsys.readouterr().err
+    assert trace.read_bytes() == source
+    raw = json.loads(review.read_bytes())
+    [decision] = raw["decisions"]
+    assert decision["destination"] == "pickup"
+    assert decision["condition"] is False
+    assert (
+        decision["request_sha256"]
+        == json.loads(source)["trace"]["attempts"][0]["request_sha256"]
+    )
+    decision["destination"] = "delivery_total"
+    review.write_text(json.dumps(raw), encoding="utf-8")
+    assert main(["replay-tool-workflow-branch-review", *paths, str(review)]) == 1
+    assert "differs from verified replay" in capsys.readouterr().err

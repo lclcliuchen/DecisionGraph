@@ -144,6 +144,10 @@ from .tooling.prompt_search_checkpoint import (
 from .tooling.search import search_tool_episode, verify_tool_search
 from .tooling.search_data import ToolSearchFixtures, ToolSearchSettings
 from .tooling.workflow_batching import _DEFAULT_GROUP_SIZE
+from .tooling.workflow_branches import (
+    review_tool_workflow_branches,
+    verify_tool_workflow_branch_review,
+)
 from .tooling.workflow_selection import MAX_SELECTION_CALLS, MAX_SELECTION_TURNS
 from .trust_region import optimize_trust_region, verify_trust_region
 from .tuning import tune_literals
@@ -168,6 +172,7 @@ def _parser() -> argparse.ArgumentParser:
     _tool_parsers(commands.add_parser)
     _tool_stage_parsers(commands.add_parser)
     _tool_workflow_parsers(commands.add_parser)
+    _workflow_branch_review_parsers(commands.add_parser)
     _workflow_export_parsers(commands.add_parser)
     _workflow_suite_export_parsers(commands.add_parser)
     _tool_workflow_suite_parsers(commands.add_parser)
@@ -620,6 +625,23 @@ def _tool_workflow_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -
     )
 
 
+def _workflow_branch_review_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    review = add_parser(
+        "tool-workflow-review-branches",
+        help="show boolean decisions from a verified workflow trace",
+    )
+    replay = add_parser(
+        "replay-tool-workflow-branch-review",
+        help="verify a saved boolean workflow branch review",
+    )
+    for parser in (review, replay):
+        for name in ("episode", "workflow", "inputs", "trace", "review"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_tool_workflow_branch_review)
+
+
 def _workflow_export_parsers(
     add_parser: Callable[..., argparse.ArgumentParser],
 ) -> None:
@@ -645,7 +667,7 @@ def _workflow_suite_export_parsers(
 ) -> None:
     bind = add_parser(
         "tool-workflow-suite-bind",
-        help="export a native text and tool evaluation suite",
+        help="export native answer and tool contracts from a workflow suite",
     )
     capture = add_parser(
         "tool-workflow-evaluation-capture",
@@ -2157,6 +2179,28 @@ def _tool_workflow(command: argparse.Namespace) -> dict[str, object]:
     trace = ToolWorkflowTrace.from_dict(_read_tool_json(command.trace))
     verify_tool_workflow(bound, trace)
     return {"verified": 1, **trace.summary()}
+
+
+def _tool_workflow_branch_review(command: argparse.Namespace) -> dict[str, object]:
+    bound = _bound_workflow(command)
+    trace = ToolWorkflowTrace.from_dict(_read_tool_json(command.trace))
+    if command.command == "tool-workflow-review-branches":
+        _protect_inputs(
+            command.review,
+            command.episode,
+            command.workflow,
+            command.inputs,
+            command.trace,
+        )
+        review = review_tool_workflow_branches(bound, trace)
+        _write_tool_document(
+            command.review, review.to_dict(), "tool workflow branch review"
+        )
+    else:
+        review = verify_tool_workflow_branch_review(
+            bound, trace, _read_tool_json(command.review)
+        )
+    return review.summary()
 
 
 def _tool_workflow_bind(command: argparse.Namespace) -> dict[str, object]:
