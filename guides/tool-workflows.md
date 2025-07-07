@@ -118,6 +118,22 @@ The pickup case returns a total of 35 in one turn with zero tool calls. The
 delivery cases use one local addition each and return totals of 41 and 35.
 The suite checks the selected outcome and the dispatched call arguments.
 
+Review a recorded route to see each condition value and chosen destination.
+Each decision carries the fingerprint of the request at which the controller
+resolved it. The review verifies the source trace before reconstructing the
+decisions.
+
+```sh
+episode=examples/delivery.workflow-episode.json
+workflow=examples/delivery.optional-fee.tool-workflow.json
+printf '%s\n' '{"delivery":false,"price":35,"fee":6}' > pickup.inputs.json
+ldp tool-workflow-run "$episode" "$workflow" pickup.inputs.json pickup.trace.json
+ldp tool-workflow-review-branches "$episode" "$workflow" pickup.inputs.json \
+  pickup.trace.json pickup.route.json
+ldp replay-tool-workflow-branch-review "$episode" "$workflow" pickup.inputs.json \
+  pickup.trace.json pickup.route.json
+```
+
 #### Group independent tool calls
 
 A step can contain `calls` with 2 to 32 distinct call IDs. The calls share
