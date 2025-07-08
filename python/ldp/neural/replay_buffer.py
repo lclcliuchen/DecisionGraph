@@ -225,7 +225,10 @@ def _trace_id_table(initial: set[bytes]) -> Iterator[sqlite3.Connection]:
 
 
 def _file_episodes(
-    path: Path, max_bytes: int | None
+    path: Path,
+    max_bytes: int | None,
+    *,
+    expected_source_sha256: str | None = None,
 ) -> Generator[PolicyEpisode, None, None]:
     identities: set[bytes] = set()
     retained_bytes = 0
@@ -233,7 +236,10 @@ def _file_episodes(
     with ExitStack() as scratch:
         try:
             for line, episode in read_trace_episodes(
-                path, max_bytes=max_bytes, label="replay traces"
+                path,
+                max_bytes=max_bytes,
+                label="replay traces",
+                expected_source_sha256=expected_source_sha256,
             ):
                 identity = episode.id.encode("utf-8", "surrogatepass")
                 if database is None:
@@ -367,6 +373,7 @@ class ReplayBuffer:
         path: str | Path,
         *,
         max_bytes: int | None = _MAX_APPEND_TRACE_BYTES,
+        expected_source_sha256: str | None = None,
     ) -> int:
         """Stream a checked JSONL file into one all-or-nothing append."""
         if max_bytes is not None and (
@@ -382,7 +389,11 @@ class ReplayBuffer:
             overlaps = False
         if overlaps:
             raise FormatError("replay trace file refers to the destination buffer")
-        with closing(_file_episodes(source, max_bytes)) as episodes:
+        with closing(
+            _file_episodes(
+                source, max_bytes, expected_source_sha256=expected_source_sha256
+            )
+        ) as episodes:
             return self.append(behavior, environment, episodes)
 
     def snapshot(self) -> ReplaySnapshot:

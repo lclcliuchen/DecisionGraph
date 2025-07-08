@@ -3,6 +3,7 @@ import math
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -156,6 +157,65 @@ def test_replay_append_file_retains_fifo_and_checks_path_and_byte_limit(
     with pytest.raises(FormatError, match="replay traces exceed 16 bytes"):
         buffer.append_file(checkpoint, environment, trace, max_bytes=16)
     assert buffer.summary() == before
+
+
+def test_replay_append_file_checks_raw_digest_before_committing(
+    tmp_path,
+    replay_data,
+    monkeypatch,
+):
+    _, environment, checkpoint, source = replay_data
+    trace = tmp_path / "episodes.jsonl"
+    buffer = ReplayBuffer.create(tmp_path / "replay.sqlite3", capacity=4)
+    prior = source.sample("preserved", seed=91)
+    buffer.append(checkpoint, environment, [prior])
+    before = buffer.summary()
+    write_traces(
+        trace, (source.sample(f"entry-{seed}", seed=seed) for seed in range(40))
+    )
+    canonical = trace.read_bytes()
+    recorded = canonical.replace(b"\n", b"\r\n").removesuffix(b"\r\n")
+    trace.write_bytes(recorded)
+    old_digest = sha256(canonical).hexdigest()
+    current_digest = sha256(recorded).hexdigest()
+    append = replay_storage._append_batch
+    completed = []
+
+    def record(*args):
+        inserted = append(*args)
+        completed.append(inserted)
+        return inserted
+
+    monkeypatch.setattr(replay_storage, "_append_batch", record)
+    with pytest.raises(
+        ReplayMismatch, match="source SHA-256 differs from expected digest"
+    ):
+        buffer.append_file(
+            checkpoint, environment, trace, expected_source_sha256=old_digest
+        )
+    assert completed == [32]
+    assert buffer.summary() == before
+
+    with pytest.raises(FormatError, match="must be a lowercase SHA-256 digest"):
+        buffer.append_file(
+            checkpoint,
+            environment,
+            trace,
+            expected_source_sha256=current_digest.upper(),
+        )
+    assert completed == [32]
+    assert buffer.summary() == before
+
+    assert (
+        buffer.append_file(
+            checkpoint, environment, trace, expected_source_sha256=current_digest
+        )
+        == 40
+    )
+    reference = ReplayBuffer.create(tmp_path / "reference.sqlite3", capacity=4)
+    reference.append(checkpoint, environment, [prior])
+    assert reference.append_file(checkpoint, environment, trace) == 40
+    assert buffer.summary() == reference.summary()
 
 
 @pytest.mark.parametrize(

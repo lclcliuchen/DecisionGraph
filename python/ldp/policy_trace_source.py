@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 from typing import BinaryIO
 
 from .experiment import ReplayMismatch
 from .formats import decode
-from .policy_records import PolicyEpisode
+from .policy_records import PolicyEpisode, _digest
 from .values import FormatError
 
 _MAX_TRACE_RECORD_BYTES = 64 * 1024 * 1024
@@ -43,29 +44,34 @@ def open_trace_source(
 
 
 def read_trace_episodes(
-    path: Path, *, max_bytes: int | None, label: str
+    path: Path,
+    *,
+    max_bytes: int | None,
+    label: str,
+    expected_source_sha256: str | None = None,
 ) -> Iterator[tuple[int, PolicyEpisode]]:
     """Yield numbered policy episodes from one checked JSONL source."""
+    digest = None
+    if expected_source_sha256 is not None:
+        _digest(expected_source_sha256, "expected source SHA-256")
+        digest = sha256()
     remaining = max_bytes
     line_number = 0
+    record_limit = _MAX_TRACE_RECORD_BYTES + 2
+    read_limit = record_limit if remaining is None else min(record_limit, remaining)
     limit_error = (
         f"{path}: {label} exceed {max_bytes:,} bytes" if max_bytes is not None else None
     )
     with open_trace_source(
         path, max_bytes=max_bytes, limit_error=limit_error
     ) as source:
-        while True:
-            limit = _MAX_TRACE_RECORD_BYTES + 2
-            if remaining is not None:
-                limit = min(limit, remaining)
-            line = source.readline(limit + 1)
-            if not line:
-                break
+        while line := source.readline(read_limit + 1):
             line_number += 1
             if remaining is not None:
                 remaining -= len(line)
                 if remaining < 0:
                     raise FormatError(limit_error)
+                read_limit = min(record_limit, remaining)
             ending = 2 if line.endswith(b"\r\n") else int(line.endswith(b"\n"))
             if len(line) - ending > _MAX_TRACE_RECORD_BYTES:
                 raise FormatError(
@@ -76,4 +82,10 @@ def read_trace_episodes(
                 episode = PolicyEpisode.from_dict(decode(line))
             except FormatError as error:
                 raise FormatError(f"{path}:{line_number}: {error}") from error
+            if digest is not None:
+                digest.update(line)
             yield line_number, episode
+    if digest is not None and digest.hexdigest() != expected_source_sha256:
+        raise ReplayMismatch(
+            f"{path}: policy trace source SHA-256 differs from expected digest"
+        )
