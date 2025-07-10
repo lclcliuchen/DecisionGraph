@@ -440,6 +440,9 @@ def _replay_buffer_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -
     append.add_argument("behavior", type=Path)
     append.add_argument("environment", type=Path)
     append.add_argument("trace", type=Path)
+    append.add_argument(
+        "--expected-source-sha256", help="require this SHA-256 of the raw trace bytes"
+    )
     status = add_parser(
         "replay-buffer-status", help="verify and summarize an experience buffer"
     )
@@ -1471,7 +1474,11 @@ def _replay_buffer(command: argparse.Namespace) -> dict[str, object]:
     checkpoint = NeuralCheckpoint.load(command.behavior)
     environment = PolicyEnvironment.from_dict(_read_json(command.environment))
     inserted = buffer.append_file(
-        checkpoint, environment, command.trace, max_bytes=None
+        checkpoint,
+        environment,
+        command.trace,
+        max_bytes=None,
+        expected_source_sha256=command.expected_source_sha256,
     )
     return {**buffer.summary(), "inserted": inserted}
 

@@ -263,7 +263,8 @@ records already evicted from the buffer during that transaction. It keeps
 up to 4,096 entries or 1 MiB of encoded ID bytes in memory. Larger imports
 use a temporary SQLite index removed after successful or failed ingestion.
 
-Pass `expected_source_sha256=...` to `append_file` when importing an exact
+Pass `--expected-source-sha256` to `replay-buffer-add` or
+`expected_source_sha256=...` to `append_file` when importing an exact
 source revision. The comparison uses the raw JSONL bytes, including
 whitespace and line endings. A SHA-256 mismatch rolls back the same
 transaction, including inserts that were already verified and written.

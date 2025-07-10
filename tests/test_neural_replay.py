@@ -494,6 +494,50 @@ def test_cli_replay_append_rolls_back_replaced_file_after_insert(
     assert buffer.summary() == before
 
 
+def test_cli_replay_append_enforces_the_raw_source_digest(
+    tmp_path,
+    replay_data,
+    capsys,
+):
+    _, environment, checkpoint, source = replay_data
+    buffer = ReplayBuffer.create(tmp_path / "buffer.sqlite3", capacity=4)
+    prior = source.sample("preserved", seed=91)
+    buffer.append(checkpoint, environment, [prior])
+    before = buffer.path.read_bytes()
+    report = buffer.summary()
+    actor, trace = tmp_path / "actor.json", tmp_path / "trace.jsonl"
+    checkpoint.save(actor)
+    write_traces(
+        trace, (source.sample(f"entry-{seed}", seed=seed) for seed in range(40))
+    )
+    canonical = trace.read_bytes()
+    formatted = canonical.replace(b"\n", b"\r\n")
+    trace.write_bytes(formatted)
+    inputs = tuple(
+        map(str, (actor, _EXAMPLES / "service.replay.environment.json", trace))
+    )
+    command = (
+        "replay-buffer-add",
+        str(buffer.path),
+        *inputs,
+        "--expected-source-sha256",
+    )
+    assert main((*command, sha256(canonical).hexdigest())) == 1
+    rejection = capsys.readouterr()
+    assert "source SHA-256 differs from expected digest" in rejection.err
+    assert not rejection.out
+    assert buffer.path.read_bytes() == before
+    assert buffer.summary() == report
+
+    assert main((*command, sha256(formatted).hexdigest())) == 0
+    pinned_output = capsys.readouterr().out
+    assert json.loads(pinned_output)["inserted"] == 40
+    reference = ReplayBuffer.create(tmp_path / "reference.sqlite3", capacity=4)
+    reference.append(checkpoint, environment, [prior])
+    assert main(("replay-buffer-add", str(reference.path), *inputs)) == 0
+    assert capsys.readouterr().out == pinned_output
+
+
 def test_wrong_behavior_and_modified_stored_episode_are_rejected(tmp_path, replay_data):
     spec, environment, checkpoint, source = replay_data
     path = tmp_path / "replay.sqlite3"
