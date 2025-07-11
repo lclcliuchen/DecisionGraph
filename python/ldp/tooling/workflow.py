@@ -37,6 +37,7 @@ from .workflow_data import (
     _Call,
     _CallGroup,
     _CallStep,
+    _GraphCondition,
     _Invoke,
     _output_values,
     _Reference,
@@ -101,6 +102,22 @@ def _validate_branches(step: _Invoke, kinds: frozenset[Kind]) -> None:
             )
 
 
+def _validate_condition(
+    step: _BranchStep,
+    inputs: Mapping[str, Kind],
+    results: Mapping[str, frozenset[Kind]],
+) -> None:
+    condition = step.condition
+    if isinstance(condition, _GraphCondition):
+        for name, expected in condition.predicate.graph.input_kinds.items():
+            if _binding_kinds(condition.arguments[name], inputs, results) != {expected}:
+                raise FormatError(
+                    f"workflow graph condition {step.id!r}.{name} requires {expected}"
+                )
+    elif _binding_kinds(condition, inputs, results) != {Kind.BOOLEAN}:
+        raise FormatError(f"workflow branch {step.id!r} requires a boolean condition")
+
+
 def _render_message(values: Iterable[Value]) -> str:
     return "".join(
         value if isinstance(value, str) else encode(value) for value in values
@@ -159,14 +176,18 @@ class WorkflowBranchDecision:
     condition: bool
     destination: str
     request_fingerprint: str
+    graph_fingerprint: str | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "step": self.step_id,
             "condition": self.condition,
             "destination": self.destination,
             "request_sha256": self.request_fingerprint,
         }
+        if self.graph_fingerprint is not None:
+            document["graph_sha256"] = self.graph_fingerprint
+        return document
 
 
 def _validate_workflow_tools(episode: ToolEpisode, workflow: ToolWorkflow) -> None:
@@ -188,12 +209,8 @@ def _validate_workflow_tools(episode: ToolEpisode, workflow: ToolWorkflow) -> No
         if isinstance(call, _Invoke):
             _validate_branches(call, results[call.id])
     for step in workflow.steps.values():
-        if isinstance(step, _BranchStep) and _binding_kinds(
-            step.condition, workflow.inputs, results
-        ) != {Kind.BOOLEAN}:
-            raise FormatError(
-                f"workflow branch {step.id!r} requires a boolean condition"
-            )
+        if isinstance(step, _BranchStep):
+            _validate_condition(step, workflow.inputs, results)
 
 
 def bind_tool_workflow(
@@ -324,7 +341,16 @@ class _WorkflowTransport:
             step = steps[self._current]
             if not isinstance(step, _BranchStep):
                 return step
-            condition = self._resolve(step.condition)
+            binding = step.condition
+            graph = None
+            if isinstance(binding, _GraphCondition):
+                condition = binding.predicate.evaluate({
+                    name: self._resolve(value)
+                    for name, value in binding.arguments.items()
+                })
+                graph = binding.predicate.graph.fingerprint
+            else:
+                condition = self._resolve(binding)
             if not isinstance(condition, bool):
                 raise ReplayMismatchError(
                     f"workflow branch {step.id!r} observed a nonboolean value"
@@ -333,7 +359,7 @@ class _WorkflowTransport:
             if self._branch_decisions is not None:
                 self._branch_decisions.append(
                     WorkflowBranchDecision(
-                        step.id, condition, self._current, request.fingerprint
+                        step.id, condition, self._current, request.fingerprint, graph
                     )
                 )
         raise ReplayMismatchError("workflow branch traversal exceeded the program size")

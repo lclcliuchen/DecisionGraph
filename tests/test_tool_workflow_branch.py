@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from ldp.cli import main
+from ldp.decision import EvaluationError
 from ldp.experiment import ReplayMismatchError
 from ldp.tooling import (
     ToolEpisode,
@@ -230,3 +231,102 @@ def test_cli_reviews_and_replays_the_pickup_branch(tmp_path, capsys):
     review.write_text(json.dumps(raw), encoding="utf-8")
     assert main(["replay-tool-workflow-branch-review", *paths, str(review)]) == 1
     assert "differs from verified replay" in capsys.readouterr().err
+
+
+def _graph_delivery():
+    raw = _delivery()
+    raw["steps"][0]["condition"] = {
+        "graph": {
+            "schema": "ldp.graph.v2",
+            "nodes": [
+                {
+                    "id": "shipping",
+                    "op": "input",
+                    "name": "shipping",
+                    "type": "boolean",
+                },
+                {"id": "fee", "op": "input", "name": "fee", "type": "number"},
+                {"id": "zero", "op": "literal", "value": 0},
+                {"id": "waived", "op": "equals", "args": ["fee", "zero"]},
+                {"id": "nonzero_fee", "op": "negate", "args": ["waived"]},
+                {"id": "apply", "op": "both", "args": ["shipping", "nonzero_fee"]},
+            ],
+            "outputs": {"apply_fee": "apply", "quoted_fee": "fee"},
+        },
+        "arguments": {"shipping": {"input": "delivery"}, "fee": {"input": "fee"}},
+        "output": "apply_fee",
+    }
+    return raw
+
+
+@pytest.mark.parametrize(
+    ("delivery", "fee", "destination"),
+    [
+        (True, 2, "add_fee"),
+        (True, -2, "add_fee"),
+        (True, 0, "pickup"),
+        (False, 4, "pickup"),
+    ],
+)
+def test_graph_condition_binds_scalar_inputs_and_routes_without_a_dispatch(
+    delivery,
+    fee,
+    destination,
+):
+    workflow = ToolWorkflow.from_dict(_graph_delivery())
+    bound = bind_tool_workflow(
+        _episode("delivery.workflow-episode.json"),
+        workflow,
+        {"delivery": delivery, "price": 10, "fee": fee},
+    )
+    trace = run_tool_workflow(bound)
+    [decision] = review_tool_workflow_branches(bound, trace).decisions
+    condition = workflow.steps["route"].condition
+    assert decision.graph_fingerprint == condition.predicate.graph.fingerprint
+    assert decision.destination == destination
+    assert decision.condition is (destination == "add_fee")
+    assert trace.transcript.summary()["tool_calls"] == int(destination == "add_fee")
+    assert trace.outputs["total"] == (10 + fee if destination == "add_fee" else 10)
+    assert ToolWorkflow.from_dict(workflow.to_dict()) == workflow
+    verify_tool_workflow(bound, trace)
+
+
+def test_graph_condition_rejects_a_numeric_output_and_a_wrongly_typed_source():
+    raw = _graph_delivery()
+    predicate = raw["steps"][0]["condition"]
+    predicate["output"] = "quoted_fee"
+    with pytest.raises(FormatError, match="must select a boolean output"):
+        ToolWorkflow.from_dict(raw)
+    predicate["output"] = "apply_fee"
+    predicate["arguments"]["fee"] = {"result": "add_fee"}
+    with pytest.raises(FormatError, match="cannot read result"):
+        ToolWorkflow.from_dict(raw)
+    predicate["arguments"]["fee"] = {"input": "delivery"}
+    workflow = ToolWorkflow.from_dict(raw)
+    with pytest.raises(FormatError, match=r"condition 'route'.fee requires number"):
+        bind_tool_workflow(
+            _episode("delivery.workflow-episode.json"),
+            workflow,
+            {"delivery": True, "price": 10, "fee": 2},
+        )
+
+
+def test_graph_condition_evaluation_error_does_not_choose_the_false_route():
+    raw = _graph_delivery()
+    graph = raw["steps"][0]["condition"]["graph"]
+    graph["nodes"].extend([
+        {"id": "scale", "op": "literal", "value": 1e308},
+        {"id": "scaled", "op": "multiply", "args": ["fee", "scale"]},
+    ])
+    next(node for node in graph["nodes"] if node["id"] == "waived")["args"] = [
+        "scaled",
+        "zero",
+    ]
+    workflow = ToolWorkflow.from_dict(raw)
+    bound = bind_tool_workflow(
+        _episode("delivery.workflow-episode.json"),
+        workflow,
+        {"delivery": True, "price": 10, "fee": 2},
+    )
+    with pytest.raises(EvaluationError, match="scaled"):
+        run_tool_workflow(bound)

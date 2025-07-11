@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from ldp.formats import document_hash, encode, fields
+from ldp.formats import decode, document_hash, encode, fields
 from ldp.values import (
     FormatError,
     Kind,
@@ -18,6 +18,7 @@ from ldp.values import (
 )
 
 from .episode import MAX_MODEL_TURNS
+from .graph_tool import GraphTool
 from .protocol import (
     MAX_CALLS_PER_REPLY,
     MAX_MESSAGE_BYTES,
@@ -297,9 +298,46 @@ class _Answer:
 
 
 @dataclass(frozen=True, slots=True)
+class _GraphCondition:
+    predicate: GraphTool
+    arguments: Mapping[str, _Binding]
+
+    @classmethod
+    def from_dict(cls, raw: object) -> _GraphCondition:
+        document = fields(
+            raw, "workflow graph condition", required={"graph", "output", "arguments"}
+        )
+        predicate = GraphTool.compile(
+            document["graph"], document["output"], "Workflow branch condition."
+        )
+        if predicate.graph.output_kinds[predicate.output] is not Kind.BOOLEAN:
+            raise FormatError("workflow graph condition must select a boolean output")
+        arguments = fields(
+            document["arguments"],
+            "workflow graph condition arguments",
+            required=set(predicate.graph.input_kinds),
+        )
+        return cls(
+            predicate,
+            MappingProxyType({
+                name: _binding(value) for name, value in arguments.items()
+            }),
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "graph": decode(self.predicate.source),
+            "output": self.predicate.output,
+            "arguments": {
+                name: _serialize(value) for name, value in self.arguments.items()
+            },
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class _BranchStep:
     id: str
-    condition: _Binding
+    condition: _Binding | _GraphCondition
     when_true: str
     when_false: str
 
@@ -310,9 +348,15 @@ class _BranchStep:
             "workflow branch step",
             required={"id", "condition", "when_true", "when_false"},
         )
+        raw_condition = document["condition"]
+        condition = (
+            _GraphCondition.from_dict(raw_condition)
+            if isinstance(raw_condition, dict) and "graph" in raw_condition
+            else _binding(raw_condition)
+        )
         return cls(
             _name(document["id"], "workflow branch ID"),
-            _binding(document["condition"]),
+            condition,
             _name(document["when_true"], "workflow true branch target"),
             _name(document["when_false"], "workflow false branch target"),
         )
@@ -321,12 +365,19 @@ class _BranchStep:
         return (self.when_true, False), (self.when_false, False)
 
     def bindings(self) -> Iterable[_Binding]:
+        if isinstance(self.condition, _GraphCondition):
+            return self.condition.arguments.values()
         return (self.condition,)
 
     def to_dict(self) -> dict[str, object]:
+        condition = (
+            self.condition.to_dict()
+            if isinstance(self.condition, _GraphCondition)
+            else _serialize(self.condition)
+        )
         return {
             "id": self.id,
-            "condition": _serialize(self.condition),
+            "condition": condition,
             "when_true": self.when_true,
             "when_false": self.when_false,
         }
