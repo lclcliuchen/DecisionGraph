@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 
+from ldp.decision import EvaluationError
 from ldp.experiment import ReplayMismatchError
 from ldp.formats import decode, document_hash, encode, fields
 from ldp.values import FormatError, Kind, Value, kind_of, scalar_fields
@@ -173,10 +174,11 @@ class WorkflowBranchDecision:
     """A boolean branch resolved while serving a specific model request."""
 
     step_id: str
-    condition: bool
+    condition: bool | None
     destination: str
     request_fingerprint: str
     graph_fingerprint: str | None = None
+    error: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         document: dict[str, object] = {
@@ -187,6 +189,8 @@ class WorkflowBranchDecision:
         }
         if self.graph_fingerprint is not None:
             document["graph_sha256"] = self.graph_fingerprint
+        if self.error is not None:
+            document["error"] = self.error
         return document
 
 
@@ -335,33 +339,48 @@ class _WorkflowTransport:
             "message": {"role": "assistant", "content": text},
         }
 
+    def _branch_destination(self, step: _BranchStep, request: ModelRequest) -> str:
+        binding = step.condition
+        graph = None
+        error = None
+        condition: bool | None
+        try:
+            if isinstance(binding, _GraphCondition):
+                graph = binding.predicate.graph.fingerprint
+                value = binding.predicate.evaluate({
+                    name: self._resolve(argument)
+                    for name, argument in binding.arguments.items()
+                })
+            else:
+                value = self._resolve(binding)
+        except EvaluationError as failure:
+            if step.on_error is None:
+                raise
+            destination = step.on_error
+            condition = None
+            error = str(failure)
+        else:
+            if not isinstance(value, bool):
+                raise ReplayMismatchError(
+                    f"workflow branch {step.id!r} observed a nonboolean value"
+                )
+            condition = value
+            destination = step.when_true if condition else step.when_false
+        if self._branch_decisions is not None:
+            self._branch_decisions.append(
+                WorkflowBranchDecision(
+                    step.id, condition, destination, request.fingerprint, graph, error
+                )
+            )
+        return destination
+
     def _next_action(self, request: ModelRequest) -> _CallStep | _Answer:
         steps = self._bound.workflow.steps
         for _ in steps:
             step = steps[self._current]
             if not isinstance(step, _BranchStep):
                 return step
-            binding = step.condition
-            graph = None
-            if isinstance(binding, _GraphCondition):
-                condition = binding.predicate.evaluate({
-                    name: self._resolve(value)
-                    for name, value in binding.arguments.items()
-                })
-                graph = binding.predicate.graph.fingerprint
-            else:
-                condition = self._resolve(binding)
-            if not isinstance(condition, bool):
-                raise ReplayMismatchError(
-                    f"workflow branch {step.id!r} observed a nonboolean value"
-                )
-            self._current = step.when_true if condition else step.when_false
-            if self._branch_decisions is not None:
-                self._branch_decisions.append(
-                    WorkflowBranchDecision(
-                        step.id, condition, self._current, request.fingerprint, graph
-                    )
-                )
+            self._current = self._branch_destination(step, request)
         raise ReplayMismatchError("workflow branch traversal exceeded the program size")
 
     def complete(self, request: ModelRequest) -> object:

@@ -48,6 +48,7 @@ def _redirect(step: _Step, earlier: str, grouped: str) -> _Step:
             step,
             when_true=grouped if step.when_true == earlier else step.when_true,
             when_false=grouped if step.when_false == earlier else step.when_false,
+            on_error=grouped if step.on_error == earlier else step.on_error,
         )
     target = grouped if step.next == earlier else step.next
     failure = grouped if step.on_error == earlier else step.on_error

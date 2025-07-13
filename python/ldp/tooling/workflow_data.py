@@ -340,6 +340,7 @@ class _BranchStep:
     condition: _Binding | _GraphCondition
     when_true: str
     when_false: str
+    on_error: str | None = None
 
     @classmethod
     def from_dict(cls, raw: object) -> _BranchStep:
@@ -347,6 +348,7 @@ class _BranchStep:
             raw,
             "workflow branch step",
             required={"id", "condition", "when_true", "when_false"},
+            optional={"on_error"},
         )
         raw_condition = document["condition"]
         condition = (
@@ -354,15 +356,24 @@ class _BranchStep:
             if isinstance(raw_condition, dict) and "graph" in raw_condition
             else _binding(raw_condition)
         )
+        on_error = None
+        if "on_error" in document:
+            if not isinstance(condition, _GraphCondition):
+                raise FormatError("workflow branch on_error requires a graph condition")
+            on_error = _name(document["on_error"], "workflow branch error target")
         return cls(
             _name(document["id"], "workflow branch ID"),
             condition,
             _name(document["when_true"], "workflow true branch target"),
             _name(document["when_false"], "workflow false branch target"),
+            on_error,
         )
 
     def successors(self) -> tuple[tuple[str, bool], ...]:
-        return (self.when_true, False), (self.when_false, False)
+        targets = ((self.when_true, False), (self.when_false, False))
+        return (
+            (*targets, (self.on_error, False)) if self.on_error is not None else targets
+        )
 
     def bindings(self) -> Iterable[_Binding]:
         if isinstance(self.condition, _GraphCondition):
@@ -375,12 +386,15 @@ class _BranchStep:
             if isinstance(self.condition, _GraphCondition)
             else _serialize(self.condition)
         )
-        return {
+        document = {
             "id": self.id,
             "condition": condition,
             "when_true": self.when_true,
             "when_false": self.when_false,
         }
+        if self.on_error is not None:
+            document["on_error"] = self.on_error
+        return document
 
 
 _CallStep = _Invoke | _CallGroup

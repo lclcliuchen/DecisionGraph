@@ -311,7 +311,7 @@ def test_graph_condition_rejects_a_numeric_output_and_a_wrongly_typed_source():
         )
 
 
-def test_graph_condition_evaluation_error_does_not_choose_the_false_route():
+def _overflow_delivery():
     raw = _graph_delivery()
     graph = raw["steps"][0]["condition"]["graph"]
     graph["nodes"].extend([
@@ -322,7 +322,11 @@ def test_graph_condition_evaluation_error_does_not_choose_the_false_route():
         "scaled",
         "zero",
     ]
-    workflow = ToolWorkflow.from_dict(raw)
+    return raw
+
+
+def test_graph_condition_evaluation_error_does_not_choose_the_false_route():
+    workflow = ToolWorkflow.from_dict(_overflow_delivery())
     bound = bind_tool_workflow(
         _episode("delivery.workflow-episode.json"),
         workflow,
@@ -330,3 +334,54 @@ def test_graph_condition_evaluation_error_does_not_choose_the_false_route():
     )
     with pytest.raises(EvaluationError, match="scaled"):
         run_tool_workflow(bound)
+
+
+def test_graph_error_fallback_is_distinct_from_a_false_condition():
+    raw = _overflow_delivery()
+    raw["steps"][0]["on_error"] = "unavailable"
+    workflow = ToolWorkflow.from_dict(raw)
+    bound = bind_tool_workflow(
+        _episode("delivery.workflow-episode.json"),
+        workflow,
+        {"delivery": True, "price": 10, "fee": 2},
+    )
+    trace = run_tool_workflow(bound)
+    assert trace.outputs == {"available": False}
+    assert trace.transcript.summary()["model_turns"] == 1
+    assert trace.transcript.summary()["tool_calls"] == 0
+    review = review_tool_workflow_branches(bound, trace)
+    [choice] = review.decisions
+    assert choice.condition is None
+    assert choice.destination == "unavailable"
+    assert "scaled" in choice.error
+    assert verify_tool_workflow_branch_review(bound, trace, review.to_dict()) == review
+
+
+def test_branch_graph_fallback_redirects_to_a_batched_tool_group():
+    raw = _overflow_delivery()
+    raw["steps"][0]["on_error"] = "add_fee"
+    raw["steps"][1]["next"] = "apply_surcharge"
+    raw["steps"].insert(
+        2,
+        {
+            "id": "apply_surcharge",
+            "tool": "add",
+            "arguments": {"left": {"input": "price"}, "right": 1},
+            "next": "delivery_total",
+            "on_error": "unavailable",
+        },
+    )
+    raw["steps"][4]["answer_json"]["surcharge"] = {"result": "apply_surcharge"}
+    workflow = ToolWorkflow.from_dict(raw)
+    [candidate] = propose_tool_workflow_batches(workflow)
+    assert candidate.workflow.to_dict()["steps"][0]["on_error"] == candidate.group_id
+    args = {"delivery": True, "price": 10, "fee": 2}
+    episode = _episode("delivery.workflow-episode.json")
+    bound = bind_tool_workflow(episode, candidate.workflow, args)
+    trace = run_tool_workflow(bound)
+    assert trace.outputs == {"total": 12.0, "surcharge": 11.0}
+    assert trace.transcript.summary()["tool_calls"] == 2
+    assert trace.transcript.summary()["model_turns"] == 2
+    [choice] = review_tool_workflow_branches(bound, trace).decisions
+    assert choice.condition is None
+    assert choice.destination == candidate.group_id
