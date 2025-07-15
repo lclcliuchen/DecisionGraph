@@ -1,0 +1,47 @@
+{
+  "schema": "ldp.tool-workflow.v2",
+  "start": "route",
+  "inputs": {"delivery": "boolean", "price": "number", "fee": "number"},
+  "input_message": [
+    "Quote an order at ", {"input": "price"},
+    " with delivery selected as ", {"input": "delivery"},
+    " and a fee of ", {"input": "fee"}, "."
+  ],
+  "steps": [
+    {
+      "id": "route",
+      "condition": {
+        "graph": {
+          "schema": "ldp.graph.v2",
+          "nodes": [
+            {"id": "delivery", "op": "input", "name": "delivery", "type": "boolean"},
+            {"id": "fee", "op": "input", "name": "fee", "type": "number"},
+            {"id": "zero", "op": "literal", "value": 0},
+            {"id": "waived", "op": "equals", "args": ["fee", "zero"]},
+            {"id": "nonzero", "op": "negate", "args": ["waived"]},
+            {"id": "apply", "op": "both", "args": ["delivery", "nonzero"]}
+          ],
+          "outputs": {"apply_fee": "apply"}
+        },
+        "arguments": {"delivery": {"input": "delivery"}, "fee": {"input": "fee"}},
+        "output": "apply_fee"
+      },
+      "when_true": "add_fee",
+      "when_false": "base_total",
+      "on_error": "unavailable"
+    },
+    {
+      "id": "add_fee",
+      "tool": "add",
+      "arguments": {"left": {"input": "price"}, "right": {"input": "fee"}},
+      "next": "delivery_total",
+      "on_error": "unavailable"
+    },
+    {
+      "id": "base_total",
+      "answer_json": {"delivery": {"input": "delivery"}, "total": {"input": "price"}}
+    },
+    {"id": "delivery_total", "answer_json": {"delivery": true, "total": {"result": "add_fee"}}},
+    {"id": "unavailable", "answer_json": {"available": false}}
+  ]
+}

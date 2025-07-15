@@ -1,0 +1,24 @@
+{
+  "schema": "ldp.tool-workflow-suite.v2",
+  "id": "delivery-nonzero-fee",
+  "cases": [
+    {
+      "id": "courier",
+      "inputs": {"delivery": true, "price": 35, "fee": 6},
+      "expected_outputs": {"delivery": true, "total": 41},
+      "expected_calls": [{"tool": "add", "arguments": {"left": 35, "right": 6}}]
+    },
+    {
+      "id": "pickup",
+      "inputs": {"delivery": false, "price": 35, "fee": 6},
+      "expected_outputs": {"delivery": false, "total": 35},
+      "expected_calls": []
+    },
+    {
+      "id": "waived-fee",
+      "inputs": {"delivery": true, "price": 35, "fee": 0},
+      "expected_outputs": {"delivery": true, "total": 35},
+      "expected_calls": []
+    }
+  ]
+}
