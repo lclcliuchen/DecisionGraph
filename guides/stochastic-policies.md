@@ -266,6 +266,32 @@ outcomes across those pairs, up to 262,144. A numerator or denominator
 larger than 4,096 bits also raises a format error. Use the moments API for
 models whose exact support exceeds these limits.
 
+### Bound a return probability on a grid
+
+```python
+from fractions import Fraction
+
+from ldp.policy_risk_bounds import bound_return_cdf
+
+report = bound_return_cdf(policy, 0, grid_step=Fraction(1, 4))
+print(report.to_dict())
+```
+
+The grid produces lower and upper bounds on the probability of a return
+at or below the threshold. Each discounted reward rounds down for the
+lower endpoint and up for the upper endpoint. Equal interval endpoints at
+the same state share a frontier entry. The bounds keep exact path weights
+and count a trajectory when its upper endpoint is at or below
+the threshold. A lower endpoint strictly above
+the threshold counts as known above. The remaining probability is unresolved
+because its interval spans the threshold.
+
+Use a finer grid to shrink the rounding intervals. Halving the step gives
+nested intervals, although the finer grid may need more frontier entries.
+`max_atoms` limits the active state-and-interval pairs in one layer, and
+`max_expansions` limits the evaluated outcomes. The returned numbers
+describe the supplied finite model and its discount and horizon.
+
 ### Compare two standalone trace files
 
 Sample the original graph over the seeds used above for `service.trace.jsonl`.

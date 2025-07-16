@@ -1,0 +1,197 @@
+"""Bound modeled return probabilities with directed grid rounding."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import TypeAlias
+
+from .policy import CategoricalPolicy, PolicyDistribution
+from .policy_moments import _action_weights
+from .policy_return_distribution import (
+    _MAX_ATOMS,
+    _MAX_EXPANSIONS,
+    _MAX_RATIONAL_BITS,
+    _ONE,
+    _ZERO,
+    _Budget,
+    _limited,
+    _rational,
+    _weighted_edges,
+)
+from .values import FormatError, integer
+
+_Interval: TypeAlias = tuple[int, int]
+_Intervals: TypeAlias = dict[_Interval, Fraction]
+_Frontier: TypeAlias = dict[str, _Intervals]
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnCDFBounds:
+    """Probability bounds for a discounted return at or below a threshold."""
+
+    policy_fingerprint: str
+    environment_fingerprint: str
+    horizon: int
+    threshold: Fraction
+    grid_step: Fraction
+    lower_probability: Fraction
+    upper_probability: Fraction
+    known_above_probability: Fraction
+    unresolved_probability: Fraction
+    outcome_expansions: int
+    peak_atoms: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema": "ldp.policy-return-cdf-bounds.v2",
+            "policy_sha256": self.policy_fingerprint,
+            "environment_sha256": self.environment_fingerprint,
+            "horizon": self.horizon,
+            "threshold": str(self.threshold),
+            "grid_step": str(self.grid_step),
+            "lower_probability": str(self.lower_probability),
+            "upper_probability": str(self.upper_probability),
+            "known_above_probability": str(self.known_above_probability),
+            "unresolved_probability": str(self.unresolved_probability),
+            "outcome_expansions": self.outcome_expansions,
+            "peak_atoms": self.peak_atoms,
+        }
+
+
+@dataclass(slots=True)
+class _ThresholdMass:
+    cutoff: int
+    at_or_below: Fraction = _ZERO
+    above: Fraction = _ZERO
+    unresolved: Fraction = _ZERO
+
+    def record(self, interval: _Interval, weight: Fraction) -> None:
+        lower, upper = interval
+        if upper <= self.cutoff:
+            self.at_or_below = _limited(self.at_or_below + weight)
+        elif lower > self.cutoff:
+            self.above = _limited(self.above + weight)
+        else:
+            self.unresolved = _limited(self.unresolved + weight)
+
+
+def _round_shift(scaled_reward: Fraction) -> _Interval:
+    quotient, remainder = divmod(scaled_reward.numerator, scaled_reward.denominator)
+    return quotient, quotient + bool(remainder)
+
+
+def _move_mass(
+    current: _Intervals,
+    target: _Intervals | None,
+    shift: _Interval,
+    transition_weight: Fraction,
+    cutoff: _ThresholdMass,
+    budget: _Budget,
+) -> None:
+    for (lower, upper), probability in current.items():
+        interval = lower + shift[0], upper + shift[1]
+        if max(interval[0].bit_length(), interval[1].bit_length()) > _MAX_RATIONAL_BITS:
+            raise FormatError(
+                "return CDF interval exceeds the rational precision limit"
+            )
+        weight = _limited(probability * transition_weight)
+        if target is None:
+            cutoff.record(interval, weight)
+            continue
+        existing = target.get(interval)
+        if existing is None:
+            if budget.remaining_atoms == 0:
+                raise FormatError("return CDF bounds exceed the atom limit")
+            budget.remaining_atoms -= 1
+            existing = _ZERO
+        target[interval] = _limited(existing + weight)
+
+
+def _advance(
+    policy: PolicyDistribution,
+    active: _Frontier,
+    cutoff: _ThresholdMass,
+    budget: _Budget,
+    *,
+    grid_factor: Fraction,
+    final: bool,
+) -> _Frontier:
+    following: _Frontier = {}
+    for state, intervals in active.items():
+        probabilities = _action_weights(policy, state)
+        actions = policy.environment.states[state].actions
+        budget.remaining_expansions -= len(intervals) * sum(
+            len(actions[action]) for action in probabilities
+        )
+        if budget.remaining_expansions < 0:
+            raise FormatError("return CDF bounds exceed the expansion limit")
+        for edge, weight in _weighted_edges(actions, probabilities):
+            target = (
+                None
+                if final or edge.next_state is None
+                else following.setdefault(edge.next_state, {})
+            )
+            shift = _round_shift(_limited(grid_factor * Fraction(edge.reward)))
+            _move_mass(intervals, target, shift, weight, cutoff, budget)
+    return following
+
+
+def bound_return_cdf(
+    policy: CategoricalPolicy | PolicyDistribution,
+    threshold: Fraction | float,
+    *,
+    grid_step: Fraction | float,
+    max_atoms: int = _MAX_ATOMS,
+    max_expansions: int = _MAX_EXPANSIONS,
+) -> ReturnCDFBounds:
+    """Bound the inclusive modeled return probability using exact path masses."""
+    boundary = _rational(threshold, "return threshold")
+    width = _rational(grid_step, "return grid step")
+    if width <= 0:
+        raise FormatError("return grid step must be positive")
+    capacity = integer(max_atoms, "return CDF atom limit", 1, _MAX_ATOMS)
+    expansions = integer(
+        max_expansions, "return CDF expansion limit", 1, _MAX_EXPANSIONS
+    )
+    threshold_grid_units = _limited(boundary / width)
+    cutoff = _ThresholdMass(
+        threshold_grid_units.numerator // threshold_grid_units.denominator
+    )
+    distribution = (
+        policy._distribution if isinstance(policy, CategoricalPolicy) else policy
+    )
+    environment = distribution.environment
+    discount = Fraction(environment.discount)
+    horizon = environment.horizon if discount else 1
+    factor = _ONE
+    active: _Frontier = {environment.initial: {(0, 0): _ONE}}
+    budget = _Budget(capacity, expansions)
+    peak_atoms = 1
+    for step in range(horizon):
+        budget.remaining_atoms = capacity
+        active = _advance(
+            distribution,
+            active,
+            cutoff,
+            budget,
+            grid_factor=_limited(factor / width),
+            final=step == horizon - 1,
+        )
+        peak_atoms = max(peak_atoms, capacity - budget.remaining_atoms)
+        if not active:
+            break
+        factor = _limited(factor * discount)
+    return ReturnCDFBounds(
+        distribution.fingerprint,
+        environment.fingerprint,
+        environment.horizon,
+        boundary,
+        width,
+        cutoff.at_or_below,
+        _limited(cutoff.at_or_below + cutoff.unresolved),
+        cutoff.above,
+        cutoff.unresolved,
+        expansions - budget.remaining_expansions,
+        peak_atoms,
+    )
