@@ -134,6 +134,28 @@ ldp replay-tool-workflow-branch-review "$episode" "$workflow" pickup.inputs.json
   pickup.trace.json pickup.route.json
 ```
 
+#### Bind a decision graph to a condition
+
+A `condition` can contain a decision `graph`, its input `arguments`, and
+the selected boolean `output`. Bind each graph input to a typed literal,
+workflow input, or successful tool result. The controller evaluates the
+graph before producing the next reply. If the graph fails and the step
+declares `on_error`, the controller follows that destination. The branch
+review records the graph fingerprint and the evaluation error for that
+route.
+
+```sh
+episode=examples/delivery.workflow-episode.json
+workflow=examples/delivery.graph-fee.tool-workflow.json
+suite=examples/delivery.graph-fee.tool-workflow-suite.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" graph-routing.report.json
+ldp replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" graph-routing.report.json
+```
+
+The graph tests whether delivery is selected and the fee is nonzero. The
+waived-fee case returns the original price in one turn with zero tool calls.
+All three cases match their expected totals and call sequences.
+
 #### Group independent tool calls
 
 A step can contain `calls` with 2 to 32 distinct call IDs. The calls share
