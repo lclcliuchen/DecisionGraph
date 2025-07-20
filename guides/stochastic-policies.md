@@ -292,6 +292,11 @@ nested intervals, although the finer grid may need more frontier entries.
 `max_expansions` limits the evaluated outcomes. The returned numbers
 describe the supplied finite model and its discount and horizon.
 
+`bound_return_cdf_many(policy, thresholds, grid_step=...)` computes the
+same bounds for up to 256 thresholds in one traversal. Results follow
+the supplied order, including repeated thresholds. Each result reports
+the same count of shared outcome expansions.
+
 ### Compare two standalone trace files
 
 Sample the original graph over the seeds used above for `service.trace.jsonl`.

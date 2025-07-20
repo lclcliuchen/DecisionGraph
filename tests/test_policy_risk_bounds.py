@@ -4,11 +4,12 @@ from pathlib import Path
 
 import pytest
 
+from ldp import policy_risk_bounds
 from ldp.decision import DecisionGraph
-from ldp.formats import decode
+from ldp.formats import decode, encode
 from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
 from ldp.policy_return_distribution import policy_return_distribution
-from ldp.policy_risk_bounds import bound_return_cdf
+from ldp.policy_risk_bounds import bound_return_cdf, bound_return_cdf_many
 from ldp.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -172,3 +173,58 @@ def test_cdf_checks_grid_and_runtime_limits():
         bound_return_cdf(policy, 0, grid_step=1, max_expansions=1)
     with pytest.raises(FormatError, match="rational limit"):
         bound_return_cdf(policy, 1, grid_step=Fraction(1, 2**4096))
+
+
+def test_multi_cdf_shares_frontier_across_unsorted_and_duplicate_cutoffs(monkeypatch):
+    policy = _cycle(7)
+    width = Fraction(1, 8)
+    requested = (
+        Fraction(5, 8),
+        Fraction(-3, 4),
+        Fraction(1, 8),
+        Fraction(1, 8),
+        Fraction(3, 16),
+        Fraction(20),
+        Fraction(-20),
+    )
+    expected = [
+        bound_return_cdf(policy, threshold, grid_step=width) for threshold in requested
+    ]
+    traverse = policy_risk_bounds._traverse
+    traversals = []
+
+    def record(*args):
+        result = traverse(*args)
+        traversals.append(result)
+        return result
+
+    monkeypatch.setattr(policy_risk_bounds, "_traverse", record)
+    reports = bound_return_cdf_many(
+        policy,
+        iter(requested),
+        grid_step=width,
+        max_expansions=expected[0].outcome_expansions,
+    )
+    assert tuple(item.threshold for item in reports) == requested
+    assert traversals == [(expected[0].outcome_expansions, expected[0].peak_atoms)]
+    assert [encode(item.to_dict()) for item in reports] == [
+        encode(item.to_dict()) for item in expected
+    ]
+    for item in reports:
+        actual = _enumerated_cdf(7, Fraction(1, 2), item.threshold)
+        assert item.lower_probability <= actual <= item.upper_probability
+    assert reports[2] == reports[3]
+    assert reports[2].lower_probability == reports[4].lower_probability
+    assert reports[2].upper_probability == reports[4].upper_probability
+    assert reports[-2].lower_probability == reports[-2].upper_probability == 1
+    assert reports[-1].lower_probability == reports[-1].upper_probability == 0
+
+
+def test_multi_cdf_bounds_threshold_iterator_consumption():
+    policy = _cycle(1)
+    with pytest.raises(FormatError, match="between 1 and 256 thresholds"):
+        bound_return_cdf_many(policy, (), grid_step=1)
+    requested = iter(range(1_000_000))
+    with pytest.raises(FormatError, match="between 1 and 256 thresholds"):
+        bound_return_cdf_many(policy, requested, grid_step=1)
+    assert next(requested) == 257

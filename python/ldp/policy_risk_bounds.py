@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
+from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import islice
 from typing import TypeAlias
 
 from .policy import CategoricalPolicy, PolicyDistribution
@@ -24,6 +27,7 @@ from .values import FormatError, integer
 _Interval: TypeAlias = tuple[int, int]
 _Intervals: TypeAlias = dict[_Interval, Fraction]
 _Frontier: TypeAlias = dict[str, _Intervals]
+_MAX_THRESHOLDS = 256
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +80,39 @@ class _ThresholdMass:
             self.unresolved = _limited(self.unresolved + weight)
 
 
+@dataclass(slots=True)
+class _CutoffTotals:
+    cutoffs: tuple[int, ...]
+    certain_starts: list[Fraction]
+    possible_starts: list[Fraction]
+
+    def record(self, interval: _Interval, weight: Fraction) -> None:
+        lower, upper = interval
+        certain = bisect_left(self.cutoffs, upper)
+        possible = bisect_left(self.cutoffs, lower)
+        if certain < len(self.cutoffs):
+            self.certain_starts[certain] = _limited(
+                self.certain_starts[certain] + weight
+            )
+        if possible < len(self.cutoffs):
+            self.possible_starts[possible] = _limited(
+                self.possible_starts[possible] + weight
+            )
+
+    def totals(self) -> dict[int, _ThresholdMass]:
+        results = {}
+        lower = upper = _ZERO
+        for cutoff, certain, possible in zip(
+            self.cutoffs, self.certain_starts, self.possible_starts, strict=True
+        ):
+            lower = _limited(lower + certain)
+            upper = _limited(upper + possible)
+            results[cutoff] = _ThresholdMass(
+                cutoff, lower, _limited(_ONE - upper), _limited(upper - lower)
+            )
+        return results
+
+
 def _round_shift(scaled_reward: Fraction) -> _Interval:
     quotient, remainder = divmod(scaled_reward.numerator, scaled_reward.denominator)
     return quotient, quotient + bool(remainder)
@@ -86,7 +123,7 @@ def _move_mass(
     target: _Intervals | None,
     shift: _Interval,
     transition_weight: Fraction,
-    cutoff: _ThresholdMass,
+    cutoff: _ThresholdMass | _CutoffTotals,
     budget: _Budget,
 ) -> None:
     for (lower, upper), probability in current.items():
@@ -111,7 +148,7 @@ def _move_mass(
 def _advance(
     policy: PolicyDistribution,
     active: _Frontier,
-    cutoff: _ThresholdMass,
+    cutoff: _ThresholdMass | _CutoffTotals,
     budget: _Budget,
     *,
     grid_factor: Fraction,
@@ -137,16 +174,9 @@ def _advance(
     return following
 
 
-def bound_return_cdf(
-    policy: CategoricalPolicy | PolicyDistribution,
-    threshold: Fraction | float,
-    *,
-    grid_step: Fraction | float,
-    max_atoms: int = _MAX_ATOMS,
-    max_expansions: int = _MAX_EXPANSIONS,
-) -> ReturnCDFBounds:
-    """Bound the inclusive modeled return probability using exact path masses."""
-    boundary = _rational(threshold, "return threshold")
+def _grid_limits(
+    grid_step: Fraction | float, max_atoms: int, max_expansions: int
+) -> tuple[Fraction, int, int]:
     width = _rational(grid_step, "return grid step")
     if width <= 0:
         raise FormatError("return grid step must be positive")
@@ -154,13 +184,21 @@ def bound_return_cdf(
     expansions = integer(
         max_expansions, "return CDF expansion limit", 1, _MAX_EXPANSIONS
     )
-    threshold_grid_units = _limited(boundary / width)
-    cutoff = _ThresholdMass(
-        threshold_grid_units.numerator // threshold_grid_units.denominator
-    )
-    distribution = (
-        policy._distribution if isinstance(policy, CategoricalPolicy) else policy
-    )
+    return width, capacity, expansions
+
+
+def _grid_cutoff(boundary: Fraction, width: Fraction) -> int:
+    units = _limited(boundary / width)
+    return units.numerator // units.denominator
+
+
+def _traverse(
+    distribution: PolicyDistribution,
+    width: Fraction,
+    capacity: int,
+    expansions: int,
+    cutoff: _ThresholdMass | _CutoffTotals,
+) -> tuple[int, int]:
     environment = distribution.environment
     discount = Fraction(environment.discount)
     horizon = environment.horizon if discount else 1
@@ -182,16 +220,76 @@ def bound_return_cdf(
         if not active:
             break
         factor = _limited(factor * discount)
+    return expansions - budget.remaining_expansions, peak_atoms
+
+
+def _report(
+    distribution: PolicyDistribution,
+    boundary: Fraction,
+    width: Fraction,
+    cutoff: _ThresholdMass,
+    work: tuple[int, int],
+) -> ReturnCDFBounds:
     return ReturnCDFBounds(
         distribution.fingerprint,
-        environment.fingerprint,
-        environment.horizon,
+        distribution.environment.fingerprint,
+        distribution.environment.horizon,
         boundary,
         width,
         cutoff.at_or_below,
         _limited(cutoff.at_or_below + cutoff.unresolved),
         cutoff.above,
         cutoff.unresolved,
-        expansions - budget.remaining_expansions,
-        peak_atoms,
+        *work,
+    )
+
+
+def bound_return_cdf(
+    policy: CategoricalPolicy | PolicyDistribution,
+    threshold: Fraction | float,
+    *,
+    grid_step: Fraction | float,
+    max_atoms: int = _MAX_ATOMS,
+    max_expansions: int = _MAX_EXPANSIONS,
+) -> ReturnCDFBounds:
+    """Bound the inclusive modeled return probability using exact path masses."""
+    boundary = _rational(threshold, "return threshold")
+    width, capacity, expansions = _grid_limits(grid_step, max_atoms, max_expansions)
+    cutoff = _ThresholdMass(_grid_cutoff(boundary, width))
+    distribution = (
+        policy._distribution if isinstance(policy, CategoricalPolicy) else policy
+    )
+    work = _traverse(distribution, width, capacity, expansions, cutoff)
+    return _report(distribution, boundary, width, cutoff, work)
+
+
+def bound_return_cdf_many(
+    policy: CategoricalPolicy | PolicyDistribution,
+    thresholds: Iterable[Fraction | float],
+    *,
+    grid_step: Fraction | float,
+    max_atoms: int = _MAX_ATOMS,
+    max_expansions: int = _MAX_EXPANSIONS,
+) -> tuple[ReturnCDFBounds, ...]:
+    """Bound several inclusive return probabilities in one traversal."""
+    requested = tuple(
+        _rational(threshold, "return threshold")
+        for threshold in islice(thresholds, _MAX_THRESHOLDS + 1)
+    )
+    if not 1 <= len(requested) <= _MAX_THRESHOLDS:
+        raise FormatError(
+            f"return CDF requires between 1 and {_MAX_THRESHOLDS} thresholds"
+        )
+    width, capacity, expansions = _grid_limits(grid_step, max_atoms, max_expansions)
+    units = tuple(_grid_cutoff(boundary, width) for boundary in requested)
+    cutoffs = tuple(sorted(set(units)))
+    recorder = _CutoffTotals(cutoffs, [_ZERO] * len(cutoffs), [_ZERO] * len(cutoffs))
+    distribution = (
+        policy._distribution if isinstance(policy, CategoricalPolicy) else policy
+    )
+    work = _traverse(distribution, width, capacity, expansions, recorder)
+    totals = recorder.totals()
+    return tuple(
+        _report(distribution, boundary, width, totals[cutoff], work)
+        for boundary, cutoff in zip(requested, units, strict=True)
     )
