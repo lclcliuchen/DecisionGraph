@@ -268,6 +268,16 @@ models whose exact support exceeds these limits.
 
 ### Bound a return probability on a grid
 
+```sh
+python -m ldp.policy_risk_bounds examples/service.policy.graph.json \
+  examples/service.policy.environment.json --grid-step 1/8 --threshold 0 --threshold 1/2
+```
+
+Each threshold receives its own report. With a single threshold the command
+emits that report directly. Use `--threshold=-1/2` for a negative fraction.
+Use `--neural` or `--neural-domain` to bind
+the same calculation to a local actor checkpoint and its environment.
+
 ```python
 from fractions import Fraction
 

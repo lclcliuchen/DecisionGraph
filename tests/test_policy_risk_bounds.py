@@ -9,7 +9,8 @@ from ldp.decision import DecisionGraph
 from ldp.formats import decode, encode
 from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
 from ldp.policy_return_distribution import policy_return_distribution
-from ldp.policy_risk_bounds import bound_return_cdf, bound_return_cdf_many
+from ldp.policy_risk_bounds import bound_return_cdf, bound_return_cdf_many, main
+from ldp.records import write_document
 from ldp.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -132,15 +133,16 @@ def test_grid_service_covers_both_graph_actions():
     assert report.environment_fingerprint == environment.fingerprint
 
 
-def test_grid_service_binds_actual_masked_neural_probabilities():
+def test_grid_service_binds_actual_masked_neural_probabilities(tmp_path, capsys):
     pytest.importorskip("torch")
     from ldp.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
 
     environment = decode((_EXAMPLES / "service.policy.environment.json").read_bytes())
-    domain = NeuralRolloutDomain.from_dict({
+    domain_values = {
         "environment": environment,
         "available_actions": {"request": ["defer"], "waiting": ["allocate"]},
-    })
+    }
+    domain = NeuralRolloutDomain.from_dict(domain_values)
     settings = decode((_EXAMPLES / "service.neural.trainer.json").read_bytes())
     checkpoint = PolicyTrainer(
         TrainerSpec.from_dict(settings), (domain.environment,)
@@ -152,6 +154,23 @@ def test_grid_service_binds_actual_masked_neural_probabilities():
     assert report.unresolved_probability == 1
     assert report.outcome_expansions == 2
     assert report.policy_fingerprint == actor.fingerprint
+    actor_path = tmp_path / "actor.json"
+    domain_path = tmp_path / "domain.json"
+    checkpoint.save(actor_path)
+    write_document(domain_path, domain_values)
+    assert (
+        main([
+            str(actor_path),
+            str(domain_path),
+            "--neural-domain",
+            "--grid-step",
+            "1/2",
+            "--threshold",
+            "4/5",
+        ])
+        == 0
+    )
+    assert decode(capsys.readouterr().out.encode()) == report.to_dict()
 
 
 def test_zero_discount_bounds_use_first_reward_and_respect_ties():
@@ -228,3 +247,43 @@ def test_multi_cdf_bounds_threshold_iterator_consumption():
     with pytest.raises(FormatError, match="between 1 and 256 thresholds"):
         bound_return_cdf_many(policy, requested, grid_step=1)
     assert next(requested) == 257
+
+
+def test_risk_cli_orders_thresholds_and_preserves_the_single_report_schema(capsys):
+    graph = _EXAMPLES / "service.policy.graph.json"
+    environment = _EXAMPLES / "service.policy.environment.json"
+    args = [str(graph), str(environment), "--grid-step", "1/8"]
+    assert main([*args, "--threshold=-1/2"]) == 0
+    single = decode(capsys.readouterr().out.encode())
+    assert single["schema"] == "ldp.policy-return-cdf-bounds.v2"
+    assert (
+        main([*args, "--threshold", "1/3", "--threshold=-1/2", "--threshold", "1/3"])
+        == 0
+    )
+    multiple = decode(capsys.readouterr().out.encode())
+    assert multiple["schema"] == "ldp.policy-return-cdf-reports.v2"
+    rows = multiple["reports"]
+    assert [item["threshold"] for item in rows] == ["1/3", "-1/2", "1/3"]
+    assert rows[0] == rows[2]
+    assert rows[1] == single
+
+
+def test_risk_cli_refuses_to_emit_results_on_runtime_limit(capsys):
+    graph = _EXAMPLES / "service.policy.graph.json"
+    environment = _EXAMPLES / "service.policy.environment.json"
+    assert (
+        main([
+            str(graph),
+            str(environment),
+            "--grid-step",
+            "1/8",
+            "--threshold",
+            "0",
+            "--max-expansions",
+            "1",
+        ])
+        == 1
+    )
+    result = capsys.readouterr()
+    assert not result.out
+    assert "CDF bounds exceed the expansion limit" in result.err
