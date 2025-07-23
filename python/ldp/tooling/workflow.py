@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from ldp.decision import EvaluationError
@@ -117,6 +117,24 @@ def _validate_condition(
                 )
     elif _binding_kinds(condition, inputs, results) != {Kind.BOOLEAN}:
         raise FormatError(f"workflow branch {step.id!r} requires a boolean condition")
+
+
+def _evaluate_condition(
+    step: _BranchStep, resolve: Callable[[_Binding], Value]
+) -> bool:
+    condition = step.condition
+    value = (
+        condition.predicate.evaluate({
+            name: resolve(argument) for name, argument in condition.arguments.items()
+        })
+        if isinstance(condition, _GraphCondition)
+        else resolve(condition)
+    )
+    if not isinstance(value, bool):
+        raise ReplayMismatchError(
+            f"workflow branch {step.id!r} observed a nonboolean value"
+        )
+    return value
 
 
 def _render_message(values: Iterable[Value]) -> str:
@@ -341,18 +359,15 @@ class _WorkflowTransport:
 
     def _branch_destination(self, step: _BranchStep, request: ModelRequest) -> str:
         binding = step.condition
-        graph = None
+        graph = (
+            binding.predicate.graph.fingerprint
+            if isinstance(binding, _GraphCondition)
+            else None
+        )
         error = None
         condition: bool | None
         try:
-            if isinstance(binding, _GraphCondition):
-                graph = binding.predicate.graph.fingerprint
-                value = binding.predicate.evaluate({
-                    name: self._resolve(argument)
-                    for name, argument in binding.arguments.items()
-                })
-            else:
-                value = self._resolve(binding)
+            condition = _evaluate_condition(step, self._resolve)
         except EvaluationError as failure:
             if step.on_error is None:
                 raise
@@ -360,11 +375,6 @@ class _WorkflowTransport:
             condition = None
             error = str(failure)
         else:
-            if not isinstance(value, bool):
-                raise ReplayMismatchError(
-                    f"workflow branch {step.id!r} observed a nonboolean value"
-                )
-            condition = value
             destination = step.when_true if condition else step.when_false
         if self._branch_decisions is not None:
             self._branch_decisions.append(
