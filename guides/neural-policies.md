@@ -65,6 +65,8 @@ configuration fixed. [PyTorch reproducibility notes](https://docs.pytorch.org/do
 `neural-sample` and `replay-neural` use the same seeded policy JSONL format as
 scalar policies. The trace's `graph_sha256` identifies the actor architecture
 and weights. Resume state and optimizer settings are kept in the checkpoint.
+Use `replay-neural --expected-source-sha256` with the hash of the
+original JSONL to verify its exact bytes along with the actor replay.
 
 ### Inspect recorded neural policy traces
 

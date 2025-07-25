@@ -4,6 +4,7 @@ import math
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from hashlib import sha256
 from itertools import pairwise
 from pathlib import Path
 
@@ -473,3 +474,64 @@ class TestPolicy:
             status, _, errors = invoke("replay-policy", GRAPH, ENVIRONMENT, output)
             assert status == 1
             assert "no episodes" in errors
+
+
+def test_replay_policy_rechecks_file_revision_without_a_hash_pin(
+    tmp_path, monkeypatch, capsys
+):
+    trace = tmp_path / "policy.jsonl"
+    args = tuple(map(str, (GRAPH, ENVIRONMENT, trace)))
+    assert main(("policy-sample", *args, "--count", "3")) == 0
+    capsys.readouterr()
+    assert main(("replay-policy", *args)) == 0
+    expected = capsys.readouterr().out
+    original = trace.read_bytes()
+    sha = sha256(original).hexdigest()
+    assert main(("replay-policy", *args, "--expected-source-sha256", sha)) == 0
+    assert capsys.readouterr().out == expected
+
+    policy = CategoricalPolicy(
+        DecisionGraph.load(GRAPH),
+        PolicyEnvironment.from_dict(json.loads(ENVIRONMENT.read_bytes())),
+    )
+    appended = json.dumps(policy.sample("added-episode", seed=4).to_dict()).encode(
+        "ascii"
+    )
+    verify = CategoricalPolicy.verify
+    mutated = False
+
+    def check(saved, episode):
+        nonlocal mutated
+        verify(saved, episode)
+        if not mutated:
+            with trace.open("ab") as output:
+                output.write(appended + b"\n")
+            mutated = True
+
+    monkeypatch.setattr(CategoricalPolicy, "verify", check)
+    assert main(("replay-policy", *args)) == 1
+    rejected = capsys.readouterr()
+    assert "policy trace source changed during replay" in rejected.err
+    assert not rejected.out
+    assert trace.read_bytes() == original + appended + b"\n"
+
+
+def test_replay_policy_retains_duplicate_diagnostics_and_record_limit(
+    tmp_path, monkeypatch, capsys
+):
+    trace = tmp_path / "policy.jsonl"
+    args = tuple(map(str, (GRAPH, ENVIRONMENT, trace)))
+    assert main(("policy-sample", *args)) == 0
+    capsys.readouterr()
+    line = trace.read_bytes()
+    trace.write_bytes(line * 2)
+    assert main(("replay-policy", *args)) == 1
+    assert f"{trace}:2: duplicate episode ID 'episode-1'" in capsys.readouterr().err
+
+    record_size = len(line.rstrip(b"\n"))
+    monkeypatch.setattr("ldp.policy_trace_source._MAX_TRACE_RECORD_BYTES", record_size)
+    trace.write_bytes(line.rstrip(b"\n") + b" \r\n")
+    assert main(("replay-policy", *args)) == 1
+    assert (
+        f"policy trace record exceeds {record_size:,} bytes" in capsys.readouterr().err
+    )

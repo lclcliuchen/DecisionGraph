@@ -103,6 +103,33 @@ def test_neural_trace_reuse_matches_real_cli_and_frozen_actor(
     assert decode(capsys.readouterr().out.encode()) == {"verified": 2}
 
 
+def test_replay_neural_uses_exact_raw_trace_pin(neural_sample, capsys):
+    checkpoint, trace = neural_sample
+    args = ("replay-neural", *map(str, (checkpoint, _ENVIRONMENT, trace)))
+    original = trace.read_bytes()
+    source_sha256 = hashlib.sha256(original).hexdigest()
+    assert ldp_main(args) == 0
+    receipt = capsys.readouterr().out
+    assert ldp_main((*args, "--expected-source-sha256", source_sha256)) == 0
+    assert capsys.readouterr().out == receipt
+
+    updated = original.replace(b"\n", b"\r\n").removesuffix(b"\r\n")
+    trace.write_bytes(updated)
+    assert ldp_main((*args, "--expected-source-sha256", source_sha256)) == 1
+    rejection = capsys.readouterr()
+    assert "source SHA-256 differs from expected digest" in rejection.err
+    assert not rejection.out
+    assert (
+        ldp_main((
+            *args,
+            "--expected-source-sha256",
+            hashlib.sha256(updated).hexdigest(),
+        ))
+        == 0
+    )
+    assert capsys.readouterr().out == receipt
+
+
 def test_wrong_frozen_checkpoint_rejected_before_export(
     neural_sample, tmp_path, capsys
 ):

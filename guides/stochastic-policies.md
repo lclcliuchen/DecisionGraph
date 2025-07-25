@@ -82,6 +82,11 @@ return. `replay-policy` recomputes the trajectory and checks each recorded
 value. A sampled return describes one path. Optimization uses the value
 table over the entire model of the environment.
 
+`replay-policy` checks the input file's identity and revision after
+reading all episodes. Supply `--expected-source-sha256` to verify a
+previously recorded hash of the raw JSONL. Each record supports up to
+64 MiB excluding its LF or CRLF line ending.
+
 ### Inspect standalone policy traces
 
 Use the graph and environment that produced a `policy-sample` JSONL file.

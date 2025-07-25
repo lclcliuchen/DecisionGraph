@@ -263,6 +263,9 @@ def _policy_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     policy_sample.add_argument("--count", type=int, default=1)
     policy_sample.add_argument("--seed", type=int, default=0)
     replay_policy.add_argument("trace", type=Path)
+    replay_policy.add_argument(
+        "--expected-source-sha256", help="require this SHA-256 of the raw trace bytes"
+    )
     policy_evaluate.set_defaults(handler=_policy)
     policy_optimize.set_defaults(handler=_policy)
     policy_sample.set_defaults(handler=_policy)
@@ -394,6 +397,9 @@ def _neural_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
         actor.add_argument("trace", type=Path)
     neural_sample.add_argument("--count", type=int, default=1)
     neural_sample.add_argument("--seed", type=int, default=0)
+    replay_neural.add_argument(
+        "--expected-source-sha256", help="require this SHA-256 of the raw trace bytes"
+    )
     neural_train.set_defaults(handler=_neural)
     neural_evaluate.set_defaults(handler=_neural)
     neural_sample.set_defaults(handler=_neural)
@@ -1202,6 +1208,22 @@ class _TrajectoryPolicy(Protocol):
     def verify(self, trace: PolicyEpisode) -> None: ...
 
 
+def _policy_trace_records(
+    path: Path, *, expected_source_sha256: str | None = None
+) -> Iterator[tuple[int, PolicyEpisode]]:
+    identities: set[str] = set()
+    for line, episode in read_trace_episodes(
+        path,
+        max_bytes=None,
+        label="policy traces",
+        expected_source_sha256=expected_source_sha256,
+    ):
+        if episode.id in identities:
+            raise FormatError(f"{path}:{line}: duplicate episode ID {episode.id!r}")
+        identities.add(episode.id)
+        yield line, episode
+
+
 def _policy_records(
     command: argparse.Namespace,
     policy: _TrajectoryPolicy,
@@ -1219,8 +1241,8 @@ def _policy_records(
         )
         return {"written": write_traces(command.trace, traces)}
     verified = 0
-    for line, trace in read_records(
-        command.trace, PolicyEpisode.from_dict, id_label="episode"
+    for line, trace in _policy_trace_records(
+        command.trace, expected_source_sha256=command.expected_source_sha256
     ):
         try:
             policy.verify(trace)
@@ -1256,24 +1278,14 @@ def _policy_solve(command: argparse.Namespace) -> dict[str, object]:
     return verify_adaptive_policy(environment, settings, document).summary()
 
 
-def _logged_episodes(path: Path) -> Iterator[PolicyEpisode]:
-    identities: set[str] = set()
-    for line, episode in read_trace_episodes(
-        path, max_bytes=None, label="behavior traces"
-    ):
-        if episode.id in identities:
-            raise FormatError(f"{path}:{line}: duplicate episode ID {episode.id!r}")
-        identities.add(episode.id)
-        yield episode
-
-
 def _logged_policies(
     command: argparse.Namespace,
 ) -> tuple[CategoricalPolicy, CategoricalPolicy, Iterator[PolicyEpisode]]:
     environment = PolicyEnvironment.from_dict(_read_json(command.environment))
     behavior = CategoricalPolicy(DecisionGraph.load(command.behavior), environment)
     target = CategoricalPolicy(DecisionGraph.load(command.target), environment)
-    return behavior, target, _logged_episodes(command.trace)
+    episodes = (episode for _, episode in _policy_trace_records(command.trace))
+    return behavior, target, episodes
 
 
 def _off_policy(command: argparse.Namespace) -> dict[str, object]:
