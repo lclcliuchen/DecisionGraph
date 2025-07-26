@@ -15,10 +15,12 @@ from .evaluation_data import MAX_CANDIDATES, MAX_CASES
 from .protocol import MAX_EPISODE_TOOL_CALLS
 from .workflow_comparison import ToolWorkflowComparison, compare_tool_workflows
 from .workflow_data import ToolWorkflow
+from .workflow_plan import plan_tool_workflow
 from .workflow_suite import (
     ToolWorkflowEvaluation,
     ToolWorkflowSuite,
     WorkflowCase,
+    _bind_cases,
     evaluate_tool_workflow,
 )
 
@@ -43,6 +45,7 @@ MAX_SELECTION_CALLS = _MAX_EPISODES * MAX_EPISODE_TOOL_CALLS
 class WorkflowSelectionLimits:
     model_turns: int = MAX_SELECTION_TURNS
     tool_calls: int = MAX_SELECTION_CALLS
+    plan_resources: bool = False
 
     def __post_init__(self) -> None:
         integer(
@@ -51,9 +54,17 @@ class WorkflowSelectionLimits:
         integer(
             self.tool_calls, "workflow selection call budget", 0, MAX_SELECTION_CALLS
         )
+        if not isinstance(self.plan_resources, bool):
+            raise FormatError("workflow resource planning flag must be a boolean")
 
-    def to_dict(self) -> dict[str, int]:
-        return {"model_turns": self.model_turns, "tool_calls": self.tool_calls}
+    def to_dict(self) -> dict[str, int | bool]:
+        limits: dict[str, int | bool] = {
+            "model_turns": self.model_turns,
+            "tool_calls": self.tool_calls,
+        }
+        if self.plan_resources:
+            limits["plan_resources"] = True
+        return limits
 
 
 _DEFAULT_SELECTION_LIMITS = WorkflowSelectionLimits()
@@ -123,11 +134,43 @@ def _input_identity(case: WorkflowCase) -> tuple[tuple[str, Kind, Value], ...]:
     )
 
 
+def _suite_reservation(
+    episode: ToolEpisode, workflow: ToolWorkflow, suite: ToolWorkflowSuite
+) -> tuple[int, int]:
+    turns = calls = 0
+    for bound in _bind_cases(episode, workflow, suite):
+        plan = plan_tool_workflow(bound)
+        turns += plan.model_turns
+        calls += plan.tool_calls
+    return turns, calls
+
+
+def _planned_reservation(
+    episode: ToolEpisode,
+    training: ToolWorkflowSuite,
+    holdout: ToolWorkflowSuite,
+    programs: Sequence[ToolWorkflow],
+) -> tuple[int, int]:
+    train = [_suite_reservation(episode, program, training) for program in programs]
+    holdout_turns, holdout_calls = _suite_reservation(episode, programs[0], holdout)
+    alternatives = [
+        _suite_reservation(episode, program, holdout) for program in programs[1:]
+    ]
+    return (
+        sum(turns for turns, _calls in train)
+        + holdout_turns
+        + max((turns for turns, _calls in alternatives), default=0),
+        sum(calls for _turns, calls in train)
+        + holdout_calls
+        + max((calls for _turns, calls in alternatives), default=0),
+    )
+
+
 def _reserve(
     episode: ToolEpisode,
     training: ToolWorkflowSuite,
     holdout: ToolWorkflowSuite,
-    programs: int,
+    programs: Sequence[ToolWorkflow],
     limits: WorkflowSelectionLimits,
 ) -> tuple[int, int]:
     train_count = integer(len(training.cases), "workflow training cases", 1, MAX_CASES)
@@ -141,9 +184,12 @@ def _reserve(
         raise FormatError(
             "workflow training and holdout require distinct case IDs and typed inputs"
         )
-    reserved_episodes = programs * train_count + 2 * holdout_count
-    turns = reserved_episodes * episode.limits.model_turns
-    calls = reserved_episodes * episode.limits.tool_calls
+    if limits.plan_resources:
+        turns, calls = _planned_reservation(episode, training, holdout, programs)
+    else:
+        reserved_episodes = len(programs) * train_count + 2 * holdout_count
+        turns = reserved_episodes * episode.limits.model_turns
+        calls = reserved_episodes * episode.limits.tool_calls
     if turns > limits.model_turns or calls > limits.tool_calls:
         raise FormatError(
             f"workflow selection reserves {turns} turns and {calls} tool calls beyond budget"
@@ -213,7 +259,7 @@ def select_tool_workflow(
 ) -> ToolWorkflowSelection:
     """Rank on training outcomes and evaluate the locked winner on held-out tasks."""
     programs = _selection_programs(baseline, candidates)
-    reservation = _reserve(episode, training, holdout, len(programs), limits)
+    reservation = _reserve(episode, training, holdout, programs, limits)
     measured = tuple(
         _training_trial(episode, workflow, training) for workflow in programs
     )

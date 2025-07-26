@@ -219,7 +219,8 @@ def optimize_tool_workflow_batches(
     proposals = propose_tool_workflow_batches(
         baseline, max_candidates=max_candidates, max_group_size=max_group_size
     )
-    turns, calls = _reserve(episode, training, holdout, len(proposals) + 1, limits)
+    programs = (baseline, *(proposal.workflow for proposal in proposals))
+    turns, calls = _reserve(episode, training, holdout, programs, limits)
     train_baseline = evaluate_tool_workflow(episode, baseline, training)
     measured = tuple(
         _measure(

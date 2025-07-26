@@ -10,8 +10,11 @@ from ldp.tooling import (
     StopReason,
     ToolEpisode,
     ToolWorkflow,
+    ToolWorkflowSuite,
+    WorkflowSelectionLimits,
     bind_tool_workflow,
     run_tool_workflow,
+    select_tool_workflow,
 )
 from ldp.tooling.tools import ToolSpec
 from ldp.tooling.workflow_plan import (
@@ -253,3 +256,76 @@ def test_verification_rejects_a_changed_binding_path_or_schema(episode):
     document["schema"] = "unknown"
     with pytest.raises(FormatError, match="schema must be"):
         verify_tool_workflow_plan(bound, document)
+
+
+def test_selection_reserves_one_alternative_across_the_whole_holdout(episode):
+    done = {"id": "ready", "answer": ["Ready."]}
+    common = {
+        "schema": "ldp.tool-workflow.v2",
+        "inputs": {"request": "number", "group": "boolean"},
+    }
+    baseline = ToolWorkflow.from_dict({**common, "start": "ready", "steps": [done]})
+
+    serial = ToolWorkflow.from_dict({
+        **common,
+        "start": "route",
+        "steps": [
+            {
+                "id": "route",
+                "condition": {"input": "group"},
+                "when_true": "first",
+                "when_false": "ready",
+            },
+            {**_call("first"), "next": "second", "on_error": "ready"},
+            {**_call("second"), "next": "ready", "on_error": "ready"},
+            done,
+        ],
+    })
+    grouped = ToolWorkflow.from_dict({
+        **common,
+        "start": "route",
+        "steps": [
+            {
+                "id": "route",
+                "condition": {"input": "group"},
+                "when_true": "ready",
+                "when_false": "batch",
+            },
+            {
+                "id": "batch",
+                "calls": [_call(name) for name in ("one", "two", "three")],
+                "next": "ready",
+                "on_error": "ready",
+            },
+            done,
+        ],
+    })
+
+    def cases(name, start):
+        return ToolWorkflowSuite.from_dict({
+            "schema": "ldp.tool-workflow-suite.v2",
+            "id": name,
+            "cases": [
+                {
+                    "id": f"{name}-{mode}",
+                    "inputs": {"request": start + mode, "group": bool(mode)},
+                    "expected_final": "Ready.",
+                    "expected_calls": [],
+                }
+                for mode in (0, 1)
+            ],
+        })
+
+    result = select_tool_workflow(
+        episode,
+        baseline,
+        (serial, grouped),
+        cases("train", 1),
+        cases("holdout", 10),
+        limits=WorkflowSelectionLimits(15, 8, plan_resources=True),
+    )
+    assert result.reserved_turns == 15  # 9 training, 2 holdout baseline, 4 one rival
+    assert result.reserved_calls == 8  # 5 training, 0 holdout baseline, 3 one rival
+    assert result.selected_index == 0
+    assert result.summary()["model_turns"] == 11
+    assert result.summary()["tool_calls"] == 5

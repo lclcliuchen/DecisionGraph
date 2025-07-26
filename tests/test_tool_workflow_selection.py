@@ -84,8 +84,13 @@ def inputs(programs):
     return episode, baseline, (candidate,), training, holdout
 
 
-def test_workflow_selection_prefers_fewer_turns_at_equal_task_quality(inputs):
-    limits = WorkflowSelectionLimits(model_turns=40, tool_calls=32)
+@pytest.mark.parametrize(("reserve", "planned"), [(40, False), (36, True)])
+def test_workflow_selection_prefers_fewer_turns_at_equal_task_quality(
+    inputs, reserve, planned
+):
+    limits = WorkflowSelectionLimits(
+        model_turns=reserve, tool_calls=32, plan_resources=planned
+    )
     report = select_tool_workflow(*inputs, limits=limits)
     assert report.selected_index == 1
     assert [row.metrics.matches for row in report.training] == [2, 2]
@@ -94,11 +99,51 @@ def test_workflow_selection_prefers_fewer_turns_at_equal_task_quality(inputs):
     assert report.holdout.summary()["resource_delta"]["model_turns"] == -2
     assert report.summary()["model_turns"] == 36
     assert report.summary()["tool_calls"] == 32
-    assert report.summary()["reserved_model_turns"] == 40
+    assert report.summary()["reserved_model_turns"] == reserve
     assert (
         verify_tool_workflow_selection(*inputs, report.to_dict(), limits=limits)
         == report
     )
+
+
+def test_planned_reservation_is_replayed_and_rejects_an_underfunded_campaign(
+    inputs, monkeypatch
+):
+    planned = WorkflowSelectionLimits(40, 32, plan_resources=True)
+    saved = next(iter_tool_workflow_selection(*inputs, limits=planned))
+    completed = list(
+        iter_tool_workflow_selection(
+            *inputs, limits=planned, resume=saved, max_new_trials=3
+        )
+    )[-1]
+    replayed = complete_tool_workflow_selection(*inputs, completed, limits=planned)
+    direct = select_tool_workflow(*inputs, limits=planned)
+    assert replayed.to_dict() == direct.to_dict()
+    assert replayed.reserved_turns == 36
+    assert direct.to_dict()["limits"]["plan_resources"] is True
+    with pytest.raises(ReplayMismatchError, match="checkpoint inputs differ"):
+        next(
+            iter_tool_workflow_selection(
+                *inputs, limits=WorkflowSelectionLimits(40, 32), resume=saved
+            )
+        )
+    with pytest.raises(ReplayMismatchError, match="selection inputs differ"):
+        verify_tool_workflow_selection(
+            *inputs, direct.to_dict(), limits=WorkflowSelectionLimits(40, 32)
+        )
+
+    def fail(*_args):
+        pytest.fail("training started with insufficient planned budget")
+
+    monkeypatch.setattr(selection_runner, "evaluate_tool_workflow", fail)
+    for short in (
+        WorkflowSelectionLimits(35, 32, plan_resources=True),
+        WorkflowSelectionLimits(36, 31, plan_resources=True),
+    ):
+        with pytest.raises(FormatError, match="reserves 36 turns and 32 tool calls"):
+            select_tool_workflow(*inputs, limits=short)
+    with pytest.raises(FormatError, match="planning flag must be a boolean"):
+        WorkflowSelectionLimits(40, 32, plan_resources=1)
 
 
 def test_holdout_cannot_replace_locked_training_choice(inputs, programs, monkeypatch):

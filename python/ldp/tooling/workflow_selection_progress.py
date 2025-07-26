@@ -265,7 +265,7 @@ def _plan(
     objective: DecisionGraph | None = None,
 ) -> _SelectionPlan:
     programs = _selection_programs(baseline, candidates)
-    reservation = _reserve(episode, training, holdout, len(programs), limits)
+    reservation = _reserve(episode, training, holdout, programs, limits)
     scorer = None if objective is None else _workflow_scorer(objective, episode)
     return _SelectionPlan(
         episode, programs, training, holdout, limits, reservation, scorer

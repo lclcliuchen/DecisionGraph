@@ -199,10 +199,15 @@ def _with_unknown_order(split):
     return ToolWorkflowSuite.from_dict(raw)
 
 
+@pytest.mark.parametrize(("reserve", "planned"), [(40, False), (36, True)])
 def test_selects_and_replays_a_faster_batch_with_identical_dispatch_and_results(
     delivery,
+    reserve,
+    planned,
 ):
-    limits = WorkflowSelectionLimits(model_turns=40, tool_calls=32)
+    limits = WorkflowSelectionLimits(
+        model_turns=reserve, tool_calls=32, plan_resources=planned
+    )
     report = optimize_tool_workflow_batches(*delivery, limits=limits)
     assert report.selected_index == 0
     assert report.workflow == report.proposals[0].workflow
@@ -210,6 +215,7 @@ def test_selects_and_replays_a_faster_batch_with_identical_dispatch_and_results(
     assert report.training[0].differences == report.holdout.differences == ()
     assert report.summary()["model_turns"] == 36
     assert report.summary()["tool_calls"] == 32
+    assert report.summary()["reserved_model_turns"] == reserve
     raw = json.loads(encode(report.to_dict()))
     assert "max_group_size" not in raw
     assert (

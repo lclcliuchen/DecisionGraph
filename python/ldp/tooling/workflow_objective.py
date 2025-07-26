@@ -169,7 +169,7 @@ def optimize_tool_workflows(
     """Maximize eligible mean training utility and measure the frozen holdout pair."""
     scorer = _workflow_scorer(graph, episode)
     programs = _selection_programs(baseline, candidates)
-    reservation = _reserve(episode, training, holdout, len(programs), limits)
+    reservation = _reserve(episode, training, holdout, programs, limits)
     measured = []
     scores = []
     for program in programs:

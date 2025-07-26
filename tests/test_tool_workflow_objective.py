@@ -76,9 +76,14 @@ def inputs():
     )
 
 
-def test_objective_verifies_typed_outcomes_cost_and_each_score_trace(inputs):
+@pytest.mark.parametrize(("reserve", "planned"), [(40, False), (36, True)])
+def test_objective_verifies_typed_outcomes_cost_and_each_score_trace(
+    inputs, reserve, planned
+):
     graph = _graph()
-    limits = WorkflowSelectionLimits(model_turns=40, tool_calls=32)
+    limits = WorkflowSelectionLimits(
+        model_turns=reserve, tool_calls=32, plan_resources=planned
+    )
     result = optimize_tool_workflows(graph, *inputs, limits=limits)
     assert result.selection.selected_index == 1
     assert [score.utility for score in result.training] == [
@@ -88,6 +93,7 @@ def test_objective_verifies_typed_outcomes_cost_and_each_score_trace(inputs):
     assert result.holdout[1].utility == Fraction(5, 4)
     assert result.summary()["model_turns"] == 36
     assert result.summary()["tool_calls"] == 32
+    assert result.summary()["reserved_model_turns"] == reserve
     for trial, turns in zip(result.training, (5, 4), strict=True):
         assert trial.eligible
         for trace in trial.traces:
@@ -244,20 +250,25 @@ def test_invalid_objective_inputs_reject_before_running_training(
             verify_tool_workflow_optimization(graph, *inputs, report)
 
 
+@pytest.mark.parametrize("planned", [False, True])
 def test_graph_checkpoint_locks_utility_winner_before_holdout_and_replays_exactly(
     inputs,
+    planned,
 ):
     graph = _graph(turn_charge=1, eligible=False)
+    limits = WorkflowSelectionLimits(plan_resources=planned)
     episode, baseline, (batch,), training, holdout = inputs
     arguments = (episode, baseline, (batch, _shortcut()), training, holdout)
-    first = next(iter_tool_workflow_selection(*arguments, objective=graph))
+    first = next(
+        iter_tool_workflow_selection(*arguments, objective=graph, limits=limits)
+    )
     assert first.selected_index is None
     assert first.holdout_reports == ()
-    baseline_grade = next(iter_tool_workflow_selection(*arguments))
+    baseline_grade = next(iter_tool_workflow_selection(*arguments, limits=limits))
     assert first.training_reports != baseline_grade.training_reports
     frozen = list(
         iter_tool_workflow_selection(
-            *arguments, objective=graph, resume=first, max_new_trials=2
+            *arguments, objective=graph, limits=limits, resume=first, max_new_trials=2
         )
     )[-1]
     assert frozen.selected_index == 2
@@ -268,14 +279,16 @@ def test_graph_checkpoint_locks_utility_winner_before_holdout_and_replays_exactl
     saved = ToolWorkflowSelectionCheckpoint.from_dict(serialized)
     assert saved == frozen
     with pytest.raises(FormatError, match="checkpoint is incomplete"):
-        complete_tool_workflow_optimization(graph, *arguments, saved)
+        complete_tool_workflow_optimization(graph, *arguments, saved, limits=limits)
     baseline_holdout, final = iter_tool_workflow_selection(
-        *arguments, objective=graph, resume=saved, max_new_trials=2
+        *arguments, objective=graph, limits=limits, resume=saved, max_new_trials=2
     )
     assert len(baseline_holdout.holdout_reports) == 1
     assert final.complete
-    report = complete_tool_workflow_optimization(graph, *arguments, final)
-    direct = optimize_tool_workflows(graph, *arguments)
+    report = complete_tool_workflow_optimization(
+        graph, *arguments, final, limits=limits
+    )
+    direct = optimize_tool_workflows(graph, *arguments, limits=limits)
     assert encode(report.to_dict()) == encode(direct.to_dict())
     assert report.selection.holdout.summary()["task_matches"]["regressed"] == 2
 
