@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
+from stat import S_ISREG
 from typing import BinaryIO
 
 from .experiment import ReplayMismatch
@@ -21,13 +22,23 @@ def _revision(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def _open_trace_descriptor(path: str, flags: int) -> int:
+    flags |= getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
+    return os.open(path, flags)
+
+
 @contextmanager
 def open_trace_source(
     path: Path, *, max_bytes: int | None, limit_error: str | None = None
 ) -> Iterator[BinaryIO]:
     """Open a trace and check its file identity and revision after successful replay."""
-    with path.open("rb") as source:
+    if not S_ISREG(path.stat().st_mode):
+        raise FormatError(f"{path}: policy trace source must be a regular file")
+    # The custom opener avoids blocking if the path was replaced with a FIFO.
+    with open(path, "rb", opener=_open_trace_descriptor) as source:
         before = os.fstat(source.fileno())
+        if not S_ISREG(before.st_mode):
+            raise FormatError(f"{path}: policy trace source must be a regular file")
         if max_bytes is not None and before.st_size > max_bytes:
             raise FormatError(
                 limit_error or f"{path}: trace source exceeds {max_bytes:,} bytes"

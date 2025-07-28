@@ -85,7 +85,8 @@ table over the entire model of the environment.
 `replay-policy` checks the input file's identity and revision after
 reading all episodes. Supply `--expected-source-sha256` to verify a
 previously recorded hash of the raw JSONL. Each record supports up to
-64 MiB excluding its LF or CRLF line ending.
+64 MiB excluding its LF or CRLF line ending. The source must resolve to
+a regular file.
 
 ### Inspect standalone policy traces
 
