@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from ldp.cli import main
 from ldp.decision import EvaluationError
 from ldp.experiment import ReplayMismatchError
 from ldp.tooling import (
@@ -11,17 +12,15 @@ from ldp.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
+    WorkflowPathEnd,
     WorkflowSelectionLimits,
     bind_tool_workflow,
+    plan_tool_workflow,
     run_tool_workflow,
     select_tool_workflow,
-)
-from ldp.tooling.tools import ToolSpec
-from ldp.tooling.workflow_plan import (
-    WorkflowPathEnd,
-    plan_tool_workflow,
     verify_tool_workflow_plan,
 )
+from ldp.tooling.tools import ToolSpec
 from ldp.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -329,3 +328,31 @@ def test_selection_reserves_one_alternative_across_the_whole_holdout(episode):
     assert result.selected_index == 0
     assert result.summary()["model_turns"] == 11
     assert result.summary()["tool_calls"] == 5
+
+
+def test_cli_previews_and_replays_typed_graph_routes(tmp_path, capsys):
+    paths = [
+        str(_EXAMPLES / "delivery.workflow-episode.json"),
+        str(_EXAMPLES / "delivery.graph-fee.tool-workflow.json"),
+    ]
+    inputs = tmp_path / "inputs.json"
+    inputs.write_text(json.dumps({"delivery": True, "price": 35, "fee": 0}))
+    report = tmp_path / "plan.json"
+    args = [*paths, str(inputs), str(report)]
+
+    assert main(["tool-workflow-plan", *args]) == 0
+    value = json.loads(report.read_bytes())
+    assert json.loads(capsys.readouterr().out) == value
+    assert value["tool_calls"] == 0
+    assert value["model_turns"] == 1
+    assert value["most_replies"]["steps"] == ["route", "base_total"]
+    assert main(["replay-tool-workflow-plan", *args]) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 1, **value}
+
+    assert main(["tool-workflow-plan", *args[:-1], str(inputs)]) == 1
+    assert "overwrite input" in capsys.readouterr().err
+    assert json.loads(inputs.read_bytes())["fee"] == 0
+    inputs.write_text(json.dumps({"delivery": True, "price": 35, "fee": 6}))
+    assert main(["replay-tool-workflow-plan", *args]) == 1
+    assert "binding differs" in capsys.readouterr().err
+    assert json.loads(report.read_bytes()) == value

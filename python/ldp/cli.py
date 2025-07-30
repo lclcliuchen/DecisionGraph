@@ -85,6 +85,7 @@ from .tooling import (
     iter_tool_workflow_suite,
     optimize_tool_workflow_batches,
     optimize_tool_workflows,
+    plan_tool_workflow,
     run_tool_episode,
     run_tool_workflow,
     select_tool_workflow,
@@ -96,6 +97,7 @@ from .tooling import (
     verify_tool_workflow_diagnostics,
     verify_tool_workflow_evaluation,
     verify_tool_workflow_optimization,
+    verify_tool_workflow_plan,
     verify_tool_workflow_progress,
     verify_tool_workflow_selection,
     verify_tool_workflow_suite_progress,
@@ -173,6 +175,7 @@ def _parser() -> argparse.ArgumentParser:
     _tool_stage_parsers(commands.add_parser)
     _tool_workflow_parsers(commands.add_parser)
     _workflow_branch_review_parsers(commands.add_parser)
+    _workflow_plan_parsers(commands.add_parser)
     _workflow_export_parsers(commands.add_parser)
     _workflow_suite_export_parsers(commands.add_parser)
     _tool_workflow_suite_parsers(commands.add_parser)
@@ -651,6 +654,19 @@ def _workflow_branch_review_parsers(
         parser.set_defaults(handler=_tool_workflow_branch_review)
 
 
+def _workflow_plan_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    plan = add_parser(
+        "tool-workflow-plan", help="bound local workflow resources before dispatch"
+    )
+    replay = add_parser(
+        "replay-tool-workflow-plan", help="verify a saved workflow resource plan"
+    )
+    for parser in (plan, replay):
+        for name in ("episode", "workflow", "inputs", "report"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_tool_workflow_plan)
+
+
 def _workflow_export_parsers(
     add_parser: Callable[..., argparse.ArgumentParser],
 ) -> None:
@@ -809,6 +825,11 @@ def _workflow_selection_parsers(
             "--model-turn-budget", type=int, default=MAX_SELECTION_TURNS
         )
         parser.add_argument("--tool-call-budget", type=int, default=MAX_SELECTION_CALLS)
+        parser.add_argument(
+            "--plan-resources",
+            action="store_true",
+            help="reserve budgets using bound workflow paths",
+        )
     for parser in (select, replay):
         parser.add_argument("report", type=Path)
         parser.set_defaults(handler=_tool_workflow_selection)
@@ -858,6 +879,11 @@ def _workflow_batch_optimization_parsers(
             "--model-turn-budget", type=int, default=MAX_SELECTION_TURNS
         )
         parser.add_argument("--tool-call-budget", type=int, default=MAX_SELECTION_CALLS)
+        parser.add_argument(
+            "--plan-resources",
+            action="store_true",
+            help="reserve budgets using bound workflow paths",
+        )
         parser.set_defaults(handler=_tool_workflow_batch_optimization)
     replay.add_argument("--selected-out", type=Path, help="write the verified workflow")
 
@@ -2222,6 +2248,21 @@ def _tool_workflow_branch_review(command: argparse.Namespace) -> dict[str, objec
     return review.summary()
 
 
+def _tool_workflow_plan(command: argparse.Namespace) -> dict[str, object]:
+    if command.command == "tool-workflow-plan":
+        _protect_inputs(
+            command.report, command.episode, command.workflow, command.inputs
+        )
+        plan = plan_tool_workflow(_bound_workflow(command))
+        document = plan.to_dict()
+        _write_tool_document(command.report, document, "tool workflow plan")
+        return document
+    plan = verify_tool_workflow_plan(
+        _bound_workflow(command), _read_tool_json(command.report)
+    )
+    return {"verified": 1, **plan.to_dict()}
+
+
 def _tool_workflow_bind(command: argparse.Namespace) -> dict[str, object]:
     _protect_inputs(
         command.bound_episode, command.episode, command.workflow, command.inputs
@@ -2434,7 +2475,9 @@ def _read_workflow_selection(
 ]:
     integer(len(command.candidate), "workflow candidate count", 1, MAX_CANDIDATES)
     limits = WorkflowSelectionLimits(
-        command.model_turn_budget, command.tool_call_budget
+        command.model_turn_budget,
+        command.tool_call_budget,
+        plan_resources=command.plan_resources,
     )
     episode = ToolEpisode.from_dict(_read_tool_json(command.episode))
     baseline = ToolWorkflow.from_dict(_read_tool_json(command.baseline))
@@ -2582,7 +2625,9 @@ def _tool_workflow_batch_optimization(command: argparse.Namespace) -> dict[str, 
         ToolWorkflowSuite.from_dict(_read_tool_json(command.holdout)),
     )
     limits = WorkflowSelectionLimits(
-        command.model_turn_budget, command.tool_call_budget
+        command.model_turn_budget,
+        command.tool_call_budget,
+        plan_resources=command.plan_resources,
     )
     if command.command == "tool-workflow-batch-optimize":
         _protect_inputs(command.report, *sources)

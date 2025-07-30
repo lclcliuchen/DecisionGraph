@@ -77,6 +77,13 @@ from .workflow_objective import (
     optimize_tool_workflows,
     verify_tool_workflow_optimization,
 )
+from .workflow_plan import (
+    ToolWorkflowPlan,
+    WorkflowPathEnd,
+    WorkflowResourcePath,
+    plan_tool_workflow,
+    verify_tool_workflow_plan,
+)
 from .workflow_progress import (
     ToolWorkflowProgress,
     iter_tool_workflow,
@@ -147,6 +154,7 @@ __all__ = [
     "ToolWorkflowDiagnostics",
     "ToolWorkflowEvaluation",
     "ToolWorkflowOptimization",
+    "ToolWorkflowPlan",
     "ToolWorkflowProgress",
     "ToolWorkflowSelection",
     "ToolWorkflowSelectionCheckpoint",
@@ -161,6 +169,8 @@ __all__ = [
     "WorkflowCaseDiagnosis",
     "WorkflowOutcomeIssue",
     "WorkflowOutcomeMismatch",
+    "WorkflowPathEnd",
+    "WorkflowResourcePath",
     "WorkflowSelectionLimits",
     "WorkflowUtility",
     "bind_tool_workflow",
@@ -183,6 +193,7 @@ __all__ = [
     "memory_input_fingerprint",
     "optimize_tool_workflow_batches",
     "optimize_tool_workflows",
+    "plan_tool_workflow",
     "propose_tool_workflow_batches",
     "run_tool_episode",
     "run_tool_episode_async",
@@ -199,6 +210,7 @@ __all__ = [
     "verify_tool_workflow_diagnostics",
     "verify_tool_workflow_evaluation",
     "verify_tool_workflow_optimization",
+    "verify_tool_workflow_plan",
     "verify_tool_workflow_progress",
     "verify_tool_workflow_selection",
     "verify_tool_workflow_suite_progress",

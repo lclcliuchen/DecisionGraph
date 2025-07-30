@@ -237,7 +237,7 @@ def test_workflow_selection_rejects_duplicate_programs_and_forged_winner(inputs)
         verify_tool_workflow_selection(*inputs, report)
 
 
-def _selection_arguments(output):
+def _selection_arguments(output, *, planned=False):
     sources = [
         str(_EXAMPLES / name)
         for name in (
@@ -247,16 +247,19 @@ def _selection_arguments(output):
             "delivery.selection-holdout.tool-workflow-suite.json",
         )
     ]
-    return [
+    args = [
         *sources,
         str(output),
         "--candidate",
         str(_EXAMPLES / "delivery.batch.tool-workflow.json"),
         "--model-turn-budget",
-        "40",
+        "36" if planned else "40",
         "--tool-call-budget",
         "32",
     ]
+    if planned:
+        args.append("--plan-resources")
+    return args
 
 
 def test_cli_verifies_selection_before_exporting_the_selected_workflow(
@@ -380,13 +383,17 @@ def test_selection_checkpoint_rejects_modified_trial_evidence(
         next(iter_tool_workflow_selection(*inputs, resume=checkpoint, max_new_trials=0))
 
 
+@pytest.mark.parametrize("planned", [False, True])
 def test_cli_recovers_a_workflow_selection_after_trial_interruption(
-    tmp_path, capsys, monkeypatch
+    tmp_path,
+    capsys,
+    monkeypatch,
+    planned,
 ):
     checkpoint = tmp_path / "selection.checkpoint.json"
     recovered = tmp_path / "recovered.json"
     direct = tmp_path / "direct.json"
-    args = _selection_arguments(checkpoint)
+    args = _selection_arguments(checkpoint, planned=planned)
     stage = ["tool-workflow-select-stage", *args]
     replay = ["replay-tool-workflow-selection-stage", *args]
     trial = staged_selection._training_trial
@@ -419,5 +426,8 @@ def test_cli_recovers_a_workflow_selection_after_trial_interruption(
     assert main([*stage, "--resume", "--max-new-trials", "2"]) == 0
     assert json.loads(capsys.readouterr().out)["complete"] is True
     assert main([*replay, "--report-out", str(recovered)]) == 0
-    assert main(["tool-workflow-select", *_selection_arguments(direct)]) == 0
+    assert (
+        main(["tool-workflow-select", *_selection_arguments(direct, planned=planned)])
+        == 0
+    )
     assert recovered.read_bytes() == direct.read_bytes()
