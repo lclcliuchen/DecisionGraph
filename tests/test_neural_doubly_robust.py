@@ -1,6 +1,7 @@
 from copy import deepcopy
 from fractions import Fraction
 from functools import cache
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -164,6 +165,35 @@ def test_neural_dr_refuses_model_changes_and_observation_drift(robust_sources, c
         capsys.readouterr().err
     )
     assert paths[-1].read_bytes() == previous
+
+
+def test_neural_dr_requires_raw_digest_before_reusing_a_report(robust_sources, capsys):
+    _, _, paths, _, args = robust_sources
+    trace, report = paths[3], paths[-1]
+    canonical = trace.read_bytes()
+    previous_pin = ("--expected-source-sha256", sha256(canonical).hexdigest())
+    assert main(("estimate", *args, *previous_pin)) == 0
+    expected = capsys.readouterr().out
+    sealed = report.read_bytes()
+    rewritten = b"  " + canonical.removesuffix(b"\n")
+    trace.write_bytes(rewritten)
+    assert main(("verify", *args, *previous_pin)) == 1
+    refused = capsys.readouterr()
+    assert "source SHA-256 differs from expected digest" in refused.err
+    assert not refused.out
+    assert report.read_bytes() == sealed
+
+    assert (
+        main((
+            "verify",
+            *args,
+            "--expected-source-sha256",
+            sha256(rewritten).hexdigest(),
+        ))
+        == 0
+    )
+    assert capsys.readouterr().out == expected
+    assert report.read_bytes() == sealed
 
 
 def test_neural_dr_refuses_changed_mask_replay_and_reports_support_gap(

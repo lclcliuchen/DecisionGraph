@@ -1,5 +1,6 @@
 import math
 from fractions import Fraction
+from hashlib import sha256
 from os import utime
 from pathlib import Path
 
@@ -108,6 +109,40 @@ def _enumerate_returns(policy, state, remaining):
                     Fraction(probability) * Fraction(edge.probability) * mass,
                     Fraction(edge.reward) + Fraction(environment.discount) * value,
                 )
+
+
+def test_neural_importance_commands_pin_the_raw_behavior_source(audited_actors, capsys):
+    _, _, _, _, paths = audited_actors
+    args = (*map(str, paths), "--behavior-domain")
+    trace, report = paths[3], paths[-1]
+    assert main(("estimate", *args)) == 0
+    reference = capsys.readouterr().out
+    original = trace.read_bytes()
+    artifact = report.read_bytes()
+    old_pin = ("--expected-source-sha256", sha256(original).hexdigest())
+    assert main(("verify", *args, *old_pin)) == 0
+    assert capsys.readouterr().out == reference
+
+    rewritten = original.replace(b"\n", b"\r\n")
+    trace.write_bytes(rewritten)
+    for mode in ("estimate", "verify"):
+        assert main((mode, *args, *old_pin)) == 1
+        failed = capsys.readouterr()
+        assert "source SHA-256 differs from expected digest" in failed.err
+        assert not failed.out
+        assert report.read_bytes() == artifact
+
+    assert (
+        main((
+            "estimate",
+            *args,
+            "--expected-source-sha256",
+            sha256(rewritten).hexdigest(),
+        ))
+        == 0
+    )
+    assert capsys.readouterr().out == reference
+    assert report.read_bytes() == artifact
 
 
 def test_neural_off_policy_weights_match_exact_rational_reference(

@@ -317,6 +317,11 @@ end of the read. If either changes while the episode records are verified,
 the command stops before writing an estimate. This applies to importance
 sampling and working-model estimates.
 
+Both `estimate` and `verify` accept `--expected-source-sha256` for the raw
+behavior JSONL. A mismatch stops the command before it prints or replaces
+a report. The raw hash includes whitespace and line endings. The saved
+report's dataset hash binds the canonical replayed episodes.
+
 For masked traces, pass the extracted rollout domain as the environment
 argument with `--behavior-domain`. Both checkpoints use that domain by
 default. Supply a separate `--target-domain` JSON file to evaluate a revised

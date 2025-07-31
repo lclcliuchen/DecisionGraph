@@ -69,6 +69,10 @@ def _commands() -> argparse.ArgumentParser:
             action="store_true",
             help="include a modeled path to the first unsupported target action",
         )
+        command.add_argument(
+            "--expected-source-sha256",
+            help="require this SHA-256 of the raw behavior trace bytes",
+        )
     return parser
 
 
@@ -99,7 +103,10 @@ def _audit(
     episodes = (
         episode
         for _, episode in read_trace_episodes(
-            options.trace, max_bytes=_MAX_TRACE_BYTES, label="behavior traces"
+            options.trace,
+            max_bytes=_MAX_TRACE_BYTES,
+            label="behavior traces",
+            expected_source_sha256=options.expected_source_sha256,
         )
     )
     saved = (
