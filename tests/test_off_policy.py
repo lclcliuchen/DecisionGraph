@@ -58,14 +58,23 @@ def test_off_policy_cli_reports_same_seal_after_bounded_raw_reformat(
 ):
     trace, report, options = off_policy_files
     expected = report.read_bytes()
-    rows = trace.read_bytes().splitlines()
+    original = trace.read_bytes()
+    old_pin = ("--expected-source-sha256", hashlib.sha256(original).hexdigest())
+    rows = original.splitlines()
     budget = max(map(len, rows)) + 16
     monkeypatch.setattr("ldp.policy_trace_source._MAX_TRACE_RECORD_BYTES", budget)
     trace.write_bytes(b"".join(row.ljust(budget) + b"\r\n" for row in rows))
     assert trace.stat().st_size > budget
-    assert main(["policy-off-policy", *options]) == 0
+    for command in ("policy-off-policy", "replay-policy-off-policy"):
+        assert main((command, *options, *old_pin)) == 1
+        failure = capsys.readouterr()
+        assert "source SHA-256 differs from expected digest" in failure.err
+        assert not failure.out
+        assert report.read_bytes() == expected
+    pin = ("--expected-source-sha256", hashlib.sha256(trace.read_bytes()).hexdigest())
+    assert main(["policy-off-policy", *options, *pin]) == 0
     assert report.read_bytes() == expected
-    assert main(["replay-policy-off-policy", *options]) == 0
+    assert main(["replay-policy-off-policy", *options, *pin]) == 0
     capsys.readouterr()
 
     trace.write_bytes(rows[0].ljust(budget + 1) + b"\r\n")

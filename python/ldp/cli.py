@@ -307,6 +307,10 @@ def _policy_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
         command.add_argument("trace", type=Path)
         command.add_argument("settings", type=Path)
         command.add_argument("report", type=Path)
+        command.add_argument(
+            "--expected-source-sha256",
+            help="require this SHA-256 of the raw behavior trace bytes",
+        )
         command.set_defaults(handler=_off_policy)
     doubly_robust = add_parser(
         "policy-doubly-robust",
@@ -326,6 +330,10 @@ def _policy_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
             "report",
         ):
             command.add_argument(field, type=Path)
+        command.add_argument(
+            "--expected-source-sha256",
+            help="require this SHA-256 of the raw behavior trace bytes",
+        )
         command.set_defaults(handler=_doubly_robust)
     trust = add_parser(
         "policy-trust-region",
@@ -1310,7 +1318,12 @@ def _logged_policies(
     environment = PolicyEnvironment.from_dict(_read_json(command.environment))
     behavior = CategoricalPolicy(DecisionGraph.load(command.behavior), environment)
     target = CategoricalPolicy(DecisionGraph.load(command.target), environment)
-    episodes = (episode for _, episode in _policy_trace_records(command.trace))
+    episodes = (
+        episode
+        for _, episode in _policy_trace_records(
+            command.trace, expected_source_sha256=command.expected_source_sha256
+        )
+    )
     return behavior, target, episodes
 
 

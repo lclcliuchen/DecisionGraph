@@ -539,6 +539,10 @@ evaluation before replacing the report. Each raw record can occupy up to
 counts canonical episode encodings, so JSON whitespace does not change the
 seal of a valid report.
 
+All four commands accept `--expected-source-sha256` to require a specific
+raw behavior log. The raw hash includes JSON whitespace and line endings.
+The command checks it before writing a sealed report or confirming replay.
+
 ### Correct a working model with observed residuals
 
 ```sh

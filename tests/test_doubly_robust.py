@@ -55,6 +55,20 @@ def test_cli_verifies_report_and_protects_the_behavior_log(tmp_path, capsys):
     assert main(["replay-policy-doubly-robust", *arguments, str(report)]) == 0
     assert json.loads(capsys.readouterr().out) == summary
 
+    sealed = report.read_bytes()
+    old_pin = ("--expected-source-sha256", hashlib.sha256(original_trace).hexdigest())
+    revised = original_trace.replace(b"\n", b"\r\n").removesuffix(b"\r\n")
+    trace.write_bytes(revised)
+    assert main(["policy-doubly-robust", *arguments, str(report), *old_pin]) == 1
+    refused = capsys.readouterr()
+    assert "source SHA-256 differs from expected digest" in refused.err
+    assert not refused.out
+    assert report.read_bytes() == sealed
+    pin = ("--expected-source-sha256", hashlib.sha256(revised).hexdigest())
+    assert main(["replay-policy-doubly-robust", *arguments, str(report), *pin]) == 0
+    assert json.loads(capsys.readouterr().out) == summary
+    assert report.read_bytes() == sealed
+
     recorded["sha256"] = "0" * 64
     report.write_text(json.dumps(recorded), encoding="utf-8")
     assert main(["replay-policy-doubly-robust", *arguments, str(report)]) == 1
