@@ -487,6 +487,50 @@ Selection fixes the winner before holdout runs. The holdout report pairs the
 baseline and winner observations, including regressions. Replay recomputes the
 training choice and holdout measurements before exporting the selected program.
 
+#### Plan resource bounds before selection
+
+`tool-workflow-plan` takes one typed input and returns separate upper bounds for
+model attempts and dispatched tools. It resolves conditions that depend on
+inputs or literals. It explores all declared routes that depend on tool
+observations without dispatching tools. The two path witnesses include the
+visited controller steps and where each path stops. Model attempts include an
+allowance for retries within the episode cap. If a group exceeds the remaining
+call budget, its proposed model reply counts and the group dispatches zero calls.
+Replay checks the saved plan against the same workflow, episode and inputs.
+
+```sh
+episode=examples/delivery.workflow-episode.json
+workflow=examples/delivery.graph-fee.tool-workflow.json
+printf '{"delivery":true,"price":35,"fee":0}\n' > waived-fee.inputs.json
+ldp tool-workflow-plan "$episode" "$workflow" waived-fee.inputs.json waived-fee.plan.json
+ldp replay-tool-workflow-plan "$episode" "$workflow" waived-fee.inputs.json waived-fee.plan.json
+
+baseline=examples/delivery.sequential.tool-workflow.json
+batch=examples/delivery.batch.tool-workflow.json
+training=examples/delivery.selection-training.tool-workflow-suite.json
+holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
+ldp tool-workflow-select "$episode" "$baseline" "$training" "$holdout" delivery.planned.json \
+  --candidate "$batch" --plan-resources --model-turn-budget 36 --tool-call-budget 32
+ldp replay-tool-workflow-selection "$episode" "$baseline" "$training" "$holdout" \
+  delivery.planned.json --candidate "$batch" --plan-resources \
+  --model-turn-budget 36 --tool-call-budget 32
+```
+
+The waived-fee case has one model turn and zero dispatched tools. The
+selection example reserves 36 model turns and 32 calls. The episode-cap
+reservation uses 40 model turns for that campaign. Path-based selection
+reserves all training runs, the baseline holdout, and the maximum across
+complete candidate holdout runs for each resource. This calculation uses
+the holdout inputs and declared controller paths. Winner selection uses
+training measurements.
+
+Pass `--plan-resources` to selection, graph optimization, or batch optimization
+and their corresponding replay commands. Staged selection and graph
+optimization bind the same setting into their checkpoints. Resume and replay
+verify prior work and may execute those controller paths again. Python callers
+can use `plan_tool_workflow`, `verify_tool_workflow_plan`, and
+`WorkflowSelectionLimits(plan_resources=True)` from `ldp.tooling`.
+
 #### Resume workflow selection between trials
 
 `tool-workflow-select-stage` saves a checkpoint after each completed trial.
