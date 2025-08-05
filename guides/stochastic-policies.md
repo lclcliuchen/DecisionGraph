@@ -638,3 +638,12 @@ an action. A SHA-256 seal binds the policy and its inputs. Replay checks the
 seal and recomputes the decisions. From Python, use `solve_adaptive_policy`
 and `verify_adaptive_policy` in `ldp.adaptive`, then call `policy.action(state,
 step)` with an observed state and zero-based step.
+
+`AdaptiveRolloutPolicy(environment, settings, saved_report)` from
+`ldp.adaptive_rollouts` validates a saved plan before using it.
+`policy.sample("trial-1", seed=18)` then executes the selected actions
+at their observed states and steps, sampling weighted outcomes with the
+seeded trace format. `policy.verify(episode)` recomputes the draws, actions,
+and return. In these traces, `graph_sha256` contains the verified plan's
+seal. The run stops at a terminal outcome or the solved depth, including
+the final reward in either case.

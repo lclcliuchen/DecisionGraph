@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from random import Random
 from types import MappingProxyType
@@ -359,70 +359,102 @@ class PolicyDistribution:
 
     def sample(self, episode_id: str, *, seed: int) -> PolicyEpisode:
         """Sample one reproducible trajectory without altering the policy."""
-        episode_id = record_id(episode_id)
-        seed = integer(seed, "policy seed", 0, MAX_POLICY_SEED)
-        rng = Random(seed)
-        environment = self.environment
-        name = environment.initial
-        steps = []
-        rewards = []
-        discount = 1.0
-        for _ in range(environment.horizon):
-            draw = rng.random()
-            probabilities = self.probabilities[name]
-            action = _choose(probabilities.items(), draw)
-            outcomes = environment.states[name].actions[action]
-            outcome_draw = rng.random() if len(outcomes) > 1 else None
-            outcome = (
-                _choose(enumerate(edge.probability for edge in outcomes), outcome_draw)
-                if outcome_draw is not None
-                else 0
-            )
-            edge = outcomes[outcome]
-            steps.append(
-                PolicyStep(
-                    name,
-                    action,
-                    draw,
-                    probabilities[action],
-                    outcome,
-                    outcome_draw,
-                    edge.probability,
-                    edge.reward,
-                    edge.next_state,
-                )
-            )
-            rewards.append(discount * edge.reward)
-            if edge.next_state is None:
-                break
-            name = edge.next_state
-            discount *= environment.discount
-        return PolicyEpisode(
+        return _sample_trajectory(
+            self.environment,
             episode_id,
-            self.fingerprint,
-            environment.fingerprint,
             seed,
-            tuple(steps),
-            _finite_sum(rewards, "sampled discounted return"),
+            fingerprint=self.fingerprint,
+            horizon=self.environment.horizon,
+            probability_row=lambda state, _step: self.probabilities[state],
         )
 
     def verify(self, trace: PolicyEpisode) -> None:
         """Replay the seed and check every action, transition, and reward."""
-        where = f"policy episode {trace.id!r}"
-        if trace.graph_fingerprint != self.fingerprint:
-            raise ReplayMismatch(f"{where} has a different graph fingerprint")
-        if trace.environment_fingerprint != self.environment.fingerprint:
-            raise ReplayMismatch(f"{where} has a different environment fingerprint")
-        expected = self.sample(trace.id, seed=trace.seed)
-        if len(trace.steps) != len(expected.steps):
-            raise ReplayMismatch(f"{where} has a different number of steps")
-        for index, (saved, actual) in enumerate(
-            zip(trace.steps, expected.steps, strict=True), 1
-        ):
-            if saved != actual:
-                raise ReplayMismatch(f"{where} step {index} differs")
-        if trace.discounted_return != expected.discounted_return:
-            raise ReplayMismatch(f"{where} has a different discounted return")
+        _verify_trajectory(
+            trace,
+            self.fingerprint,
+            self.environment.fingerprint,
+            lambda: self.sample(trace.id, seed=trace.seed),
+        )
+
+
+def _sample_trajectory(
+    environment: PolicyEnvironment,
+    episode_id: str,
+    seed: int,
+    *,
+    fingerprint: str,
+    horizon: int,
+    probability_row: Callable[[str, int], Mapping[str, float]],
+) -> PolicyEpisode:
+    episode_id = record_id(episode_id)
+    seed = integer(seed, "policy seed", 0, MAX_POLICY_SEED)
+    rng = Random(seed)
+    name = environment.initial
+    steps = []
+    rewards = []
+    discount = 1.0
+    for step in range(horizon):
+        draw = rng.random()
+        probabilities = probability_row(name, step)
+        action = _choose(probabilities.items(), draw)
+        outcomes = environment.states[name].actions[action]
+        outcome_draw = rng.random() if len(outcomes) > 1 else None
+        outcome = (
+            _choose(enumerate(edge.probability for edge in outcomes), outcome_draw)
+            if outcome_draw is not None
+            else 0
+        )
+        edge = outcomes[outcome]
+        steps.append(
+            PolicyStep(
+                name,
+                action,
+                draw,
+                probabilities[action],
+                outcome,
+                outcome_draw,
+                edge.probability,
+                edge.reward,
+                edge.next_state,
+            )
+        )
+        rewards.append(discount * edge.reward)
+        if edge.next_state is None:
+            break
+        name = edge.next_state
+        discount *= environment.discount
+    return PolicyEpisode(
+        episode_id,
+        fingerprint,
+        environment.fingerprint,
+        seed,
+        tuple(steps),
+        _finite_sum(rewards, "sampled discounted return"),
+    )
+
+
+def _verify_trajectory(
+    trace: PolicyEpisode,
+    policy_fingerprint: str,
+    environment_fingerprint: str,
+    sample: Callable[[], PolicyEpisode],
+) -> None:
+    where = f"policy episode {trace.id!r}"
+    if trace.graph_fingerprint != policy_fingerprint:
+        raise ReplayMismatch(f"{where} has a different graph fingerprint")
+    if trace.environment_fingerprint != environment_fingerprint:
+        raise ReplayMismatch(f"{where} has a different environment fingerprint")
+    expected = sample()
+    if len(trace.steps) != len(expected.steps):
+        raise ReplayMismatch(f"{where} has a different number of steps")
+    for index, (saved, actual) in enumerate(
+        zip(trace.steps, expected.steps, strict=True), 1
+    ):
+        if saved != actual:
+            raise ReplayMismatch(f"{where} step {index} differs")
+    if trace.discounted_return != expected.discounted_return:
+        raise ReplayMismatch(f"{where} has a different discounted return")
 
 
 _Choice = TypeVar("_Choice", str, int)
