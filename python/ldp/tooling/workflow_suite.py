@@ -27,6 +27,7 @@ from .protocol import (
     token,
 )
 from .tool_expectations import ExpectedToolResult, _first_tool_mismatch
+from .tools import ToolSpec
 from .workflow import (
     BoundToolWorkflow,
     ToolWorkflowTrace,
@@ -34,6 +35,7 @@ from .workflow import (
     run_tool_workflow,
 )
 from .workflow_data import ToolWorkflow, _output_values
+from .workflow_lookups import _apply_lookup_overrides, _parse_lookup_overrides
 
 _SUITE_SCHEMA = "ldp.tool-workflow-suite.v2"
 _REPORT_SCHEMA = "ldp.tool-workflow-suite-report.v2"
@@ -50,6 +52,9 @@ class WorkflowCase:
     output_tolerances: Mapping[str, OutputTolerance] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    lookup_overrides: Mapping[str, ToolSpec] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
     @classmethod
     def from_dict(cls, raw: object) -> WorkflowCase:
@@ -62,6 +67,7 @@ class WorkflowCase:
                 "expected_final",
                 "expected_outputs",
                 "output_tolerances",
+                "lookup_entries",
             },
         )
         try:
@@ -101,6 +107,9 @@ class WorkflowCase:
             parse_output_tolerances(
                 value.get("output_tolerances", {}), outputs, scope="workflow"
             ),
+            _parse_lookup_overrides(value["lookup_entries"])
+            if "lookup_entries" in value
+            else MappingProxyType({}),
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -117,6 +126,10 @@ class WorkflowCase:
         if self.output_tolerances:
             document["output_tolerances"] = {
                 name: limit.to_dict() for name, limit in self.output_tolerances.items()
+            }
+        if self.lookup_overrides:
+            document["lookup_entries"] = {
+                name: dict(tool.entries) for name, tool in self.lookup_overrides.items()
             }
         return document
 
@@ -297,16 +310,26 @@ def _case_result(case: WorkflowCase, trace: ToolWorkflowTrace) -> WorkflowCaseRe
     return WorkflowCaseResult(case.fingerprint, trace, outcome, calls)
 
 
+def _bind_case(
+    episode: ToolEpisode, workflow: ToolWorkflow, case: WorkflowCase
+) -> BoundToolWorkflow:
+    bound = bind_tool_workflow(
+        replace(episode, id=case.id), workflow, dict(case.inputs)
+    )
+    if case.lookup_overrides:
+        bound = replace(
+            bound, episode=_apply_lookup_overrides(bound.episode, case.lookup_overrides)
+        )
+    return bound
+
+
 def _bind_cases(
     episode: ToolEpisode, workflow: ToolWorkflow, suite: ToolWorkflowSuite
 ) -> tuple[BoundToolWorkflow, ...]:
     total = integer(len(suite.cases), "workflow suite cases", 1, MAX_CASES)
     if len({case.id for case in suite.cases}) != total:
         raise FormatError("tool workflow case IDs must be unique")
-    return tuple(
-        bind_tool_workflow(replace(episode, id=case.id), workflow, dict(case.inputs))
-        for case in suite.cases
-    )
+    return tuple(_bind_case(episode, workflow, case) for case in suite.cases)
 
 
 def evaluate_tool_workflow(
