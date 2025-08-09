@@ -1,0 +1,49 @@
+{
+  "schema": "ldp.tool-workflow-suite.v2",
+  "id": "regional-inventory",
+  "cases": [
+    {
+      "id": "central-catalog",
+      "inputs": {"product": "starter", "quantity": 6},
+      "expected_final": "Order total: 72.0.",
+      "expected_calls": [
+        {"tool": "stock", "arguments": {"key": "starter"}, "value": 12},
+        {"tool": "eligible", "arguments": {"stock": 12, "quantity": 6}, "value": true},
+        {"tool": "price", "arguments": {"key": "starter"}, "value": 12},
+        {"tool": "multiply", "arguments": {"left": 12, "right": 6}, "value": 72}
+      ]
+    },
+    {
+      "id": "regional-catalog",
+      "inputs": {"product": "starter", "quantity": 6},
+      "lookup_entries": {"stock": {"starter": 8}, "price": {"starter": 19}},
+      "expected_final": "Order total: 114.0.",
+      "expected_calls": [
+        {"tool": "stock", "arguments": {"key": "starter"}, "value": 8},
+        {"tool": "eligible", "arguments": {"stock": 8, "quantity": 6}, "value": true},
+        {"tool": "price", "arguments": {"key": "starter"}, "value": 19},
+        {"tool": "multiply", "arguments": {"left": 19, "right": 6}, "value": 114}
+      ]
+    },
+    {
+      "id": "missing-region-price",
+      "inputs": {"product": "starter", "quantity": 6},
+      "lookup_entries": {"price": {"sensor": 9.5}},
+      "expected_final": "Price is unavailable.",
+      "expected_calls": [
+        {"tool": "stock", "arguments": {"key": "starter"}, "value": 12},
+        {"tool": "eligible", "arguments": {"stock": 12, "quantity": 6}, "value": true},
+        {"tool": "price", "arguments": {"key": "starter"}, "error": "unknown_key"}
+      ]
+    },
+    {
+      "id": "depleted-region-stock",
+      "inputs": {"product": "starter", "quantity": 6},
+      "lookup_entries": {"stock": {"starter": 0}},
+      "expected_final": "Product is out of stock.",
+      "expected_calls": [
+        {"tool": "stock", "arguments": {"key": "starter"}, "value": 0}
+      ]
+    }
+  ]
+}
