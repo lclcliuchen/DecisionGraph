@@ -647,3 +647,18 @@ seeded trace format. `policy.verify(episode)` recomputes the draws, actions,
 and return. In these traces, `graph_sha256` contains the verified plan's
 seal. The run stops at a terminal outcome or the solved depth, including
 the final reward in either case.
+
+After saving the adaptive report, record or replay trajectories from the
+same environment and settings.
+
+```sh
+python -m ldp.adaptive_rollouts sample examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json service.adaptive.trace.jsonl \
+  --seed 10 --count 8
+python -m ldp.adaptive_rollouts verify examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json service.adaptive.trace.jsonl
+```
+
+The sampler accepts consecutive unsigned 64-bit seeds and writes up to
+4,096 episodes. Verification supports the same episode count and accepts
+`--expected-source-sha256` for the raw JSONL.

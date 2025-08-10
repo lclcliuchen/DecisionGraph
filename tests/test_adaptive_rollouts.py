@@ -1,17 +1,19 @@
 from copy import deepcopy
 from dataclasses import replace
 from fractions import Fraction
+from hashlib import sha256
 from pathlib import Path
 from random import Random
 
 import pytest
 
 from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
+from ldp.adaptive_rollouts import AdaptiveRolloutPolicy, main
 from ldp.experiment import ReplayMismatch
 from ldp.formats import decode, document_hash
 from ldp.policy import PolicyEnvironment
-from ldp.policy_records import PolicyEpisode
+from ldp.policy_records import MAX_POLICY_SEED, PolicyEpisode
+from ldp.records import write_document
 from ldp.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -151,3 +153,78 @@ def test_adaptive_rollouts_execute_the_checked_in_weighted_service_plan():
     assert {trace.steps[0].outcome for trace in traces} == {0, 1}
     for trace in traces:
         policy.verify(trace)
+
+
+@pytest.fixture
+def adaptive_files(tmp_path):
+    environment_path = _EXAMPLES / "service.neural.uncertain.json"
+    settings_path = _EXAMPLES / "service.policy.adaptive.json"
+    environment = PolicyEnvironment.from_dict(decode(environment_path.read_bytes()))
+    settings = AdaptivePolicySettings.from_dict(decode(settings_path.read_bytes()))
+    plan = solve_adaptive_policy(environment, settings)
+    report, trace = tmp_path / "plan.json", tmp_path / "adaptive.jsonl"
+    write_document(report, plan.to_dict())
+    return (
+        report,
+        trace,
+        tuple(map(str, (environment_path, settings_path, report, trace))),
+    )
+
+
+def test_adaptive_cli_sample_and_verify_with_raw_pin(adaptive_files, capsys):
+    report, trace, args = adaptive_files
+    assert main(("sample", *args, "--seed", "0", "--count", "8")) == 0
+    assert decode(capsys.readouterr().out.encode()) == {"written": 8}
+    original = trace.read_bytes()
+    plan = decode(report.read_bytes())
+    assert decode(original.splitlines()[0])["graph_sha256"] == plan["sha256"]
+    pin = ("--expected-source-sha256", sha256(original).hexdigest())
+    assert main(("verify", *args, *pin)) == 0
+    assert decode(capsys.readouterr().out.encode()) == {"verified": 8}
+
+    updated = original.replace(b"\n", b"\r\n").removesuffix(b"\r\n")
+    trace.write_bytes(updated)
+    assert main(("verify", *args, *pin)) == 1
+    failure = capsys.readouterr()
+    assert "source SHA-256 differs" in failure.err
+    assert not failure.out
+    assert (
+        main(("verify", *args, "--expected-source-sha256", sha256(updated).hexdigest()))
+        == 0
+    )
+    assert decode(capsys.readouterr().out.encode()) == {"verified": 8}
+
+
+def test_adaptive_cli_rejects_seed_wrap_and_rechecks_seal_before_writing(
+    adaptive_files, capsys
+):
+    report, trace, args = adaptive_files
+    previous = b"previous trace\n"
+    trace.write_bytes(previous)
+    assert main(("sample", *args, "--seed", str(MAX_POLICY_SEED), "--count", "2")) == 1
+    assert "first policy seed must be an integer" in capsys.readouterr().err
+    assert trace.read_bytes() == previous
+    assert main(("sample", *args[:-1], str(report))) == 1
+    assert "output would overwrite input" in capsys.readouterr().err
+
+    invalid = decode(report.read_bytes())
+    invalid["sha256"] = "0" * 64
+    write_document(report, invalid)
+    assert main(("sample", *args)) == 1
+    failure = capsys.readouterr()
+    assert "adaptive policy seal differs" in failure.err
+    assert not failure.out
+    assert trace.read_bytes() == previous
+
+
+def test_adaptive_cli_bounds_episode_count_for_verification(
+    adaptive_files, monkeypatch, capsys
+):
+    _, _, args = adaptive_files
+    assert main(("sample", *args, "--count", "3")) == 0
+    capsys.readouterr()
+    monkeypatch.setattr("ldp.cli._MAX_SAMPLED_EPISODES", 2)
+    assert main(("verify", *args)) == 1
+    failure = capsys.readouterr()
+    assert "exceeds 2 episodes" in failure.err
+    assert not failure.out
