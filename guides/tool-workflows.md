@@ -221,6 +221,37 @@ skips the required inventory checks. The suite checkpoint saves both completed
 cases and the current case's attempts. A verified complete checkpoint produces
 the same report as a single run.
 
+#### Evaluate the same request against different catalogs
+
+A case can set `lookup_entries` to a mapping from declared lookup tool names
+to replacement tables. Each replacement supplies a complete table for that
+case. Values use the scalar types already declared by the corresponding
+tool. Each case can carry up to 256 KiB of serialized catalog data.
+The inventory example evaluates the same six-unit order at two prices,
+with a missing price, and with zero stock.
+[Case definitions](../examples/inventory.catalogs.tool-workflow-suite.json)
+
+```sh
+episode=examples/inventory.workflow-episode.json
+workflow=examples/inventory.tool-workflow.json
+suite=examples/inventory.catalogs.tool-workflow-suite.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" catalogs.report.json
+ldp replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" catalogs.report.json
+ldp tool-workflow-suite-bind "$episode" "$workflow" "$suite" catalogs.native-suite.json
+ldp tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
+  catalogs.report.json catalogs.reply-cache.json
+ldp tool-evaluate catalogs.native-suite.json catalogs.reply-cache.json catalogs.native-report.json
+ldp replay-tool-evaluation catalogs.native-suite.json catalogs.native-report.json \
+  --fixtures catalogs.reply-cache.json
+```
+
+All four cases match the expected answer and call sequence. The two
+successful orders total 72 and 114. The missing price produces one
+`unknown_key` result, and the zero-stock case stops after the stock
+lookup. Suite replay, concurrent evaluation, and checkpoints use each
+case's bound lookup data. Native export includes those tables in the
+per-case tool episode and binds cached replies to its fingerprint.
+
 #### Evaluate local cases concurrently
 
 The Python API `evaluate_tool_workflow_async` accepts an `AsyncToolExecutor`.
