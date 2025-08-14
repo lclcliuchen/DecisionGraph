@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
+from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
 from ldp.decision import DecisionGraph
 from ldp.formats import decode
 from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
@@ -127,6 +129,59 @@ def test_discounted_loop_matches_independent_ordered_bit_enumeration():
         observed[value] += Fraction(1, 2**steps)
     assert observed == _atoms(report)
     assert len(report.atoms) == 2**steps
+
+
+def test_adaptive_plan_pmf_follows_sealed_step_values_and_weighted_outcomes():
+    environment = PolicyEnvironment.from_dict({
+        "schema": "ldp.policy-environment.v2",
+        "initial": "loop",
+        "discount": 1,
+        "horizon": 4,
+        "states": {
+            "loop": {
+                "inputs": {},
+                "actions": {
+                    "gain": {
+                        "outcomes": [
+                            {"reward": 1, "next": "loop", "weight": 3},
+                            {"reward": 0, "next": None, "weight": 1},
+                        ],
+                    },
+                    "stop": {"reward": 1.5, "next": None},
+                },
+            },
+        },
+    })
+    settings = AdaptivePolicySettings(2, 8, 32)
+    plan = solve_adaptive_policy(environment, settings)
+    policy = AdaptiveRolloutPolicy(environment, settings, plan.to_dict())
+    report = policy_return_distribution(policy, max_atoms=2, max_expansions=3)
+    exact = {Fraction(0): Fraction(1, 4), Fraction(1) + Fraction(3, 2): Fraction(3, 4)}
+    assert _atoms(report) == exact
+    assert report.horizon == 2
+    assert report.policy_fingerprint == plan.fingerprint
+    assert report.environment_fingerprint == environment.fingerprint
+    assert report.outcome_expansions == 3
+    assert sum(value * probability for value, probability in exact.items()) == Fraction(
+        15, 8
+    )
+    assert plan.summary()["expected_return"] == 1.875
+    assert report.lower_tail(Fraction(1, 2)).mean == Fraction(5, 4)
+    with pytest.raises(FormatError, match="exceeds the expansion limit"):
+        policy_return_distribution(policy, max_expansions=2)
+
+
+def test_adaptive_plan_pmf_keeps_reward_at_nonterminal_horizon_cutoff():
+    environment = _loop(4, discount=0.5).environment
+    settings = AdaptivePolicySettings(1, 8, 32)
+    plan = solve_adaptive_policy(environment, settings)
+    report = policy_return_distribution(
+        AdaptiveRolloutPolicy(environment, settings, plan.to_dict())
+    )
+    assert report.horizon == 1
+    assert plan.summary()["truncation_probability"] == 1
+    assert report.outcome_expansions == 2
+    assert _atoms(report) == {Fraction(-1): Fraction(1, 2), Fraction(1): Fraction(1, 2)}
 
 
 def test_zero_discount_and_zero_probability_reduce_work():

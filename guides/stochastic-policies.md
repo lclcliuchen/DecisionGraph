@@ -662,3 +662,8 @@ python -m ldp.adaptive_rollouts verify examples/service.neural.uncertain.json \
 The sampler accepts consecutive unsigned 64-bit seeds and writes up to
 4,096 episodes. Verification supports the same episode count and accepts
 `--expected-source-sha256` for the raw JSONL.
+
+Pass the verified `AdaptiveRolloutPolicy` to
+`policy_return_distribution` to inspect the exact return probabilities
+and lower tail of the plan. The calculation follows its selected action
+at each state and step and uses its solved depth.

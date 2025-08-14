@@ -12,6 +12,7 @@ from itertools import starmap
 from pathlib import Path
 from typing import TypeAlias
 
+from .adaptive_rollouts import AdaptiveRolloutPolicy
 from .formats import encode
 from .policy import CategoricalPolicy, PolicyDistribution, Transition
 from .policy_moments import _action_weights, _load_policy
@@ -27,6 +28,7 @@ _ONE = Fraction(1)
 
 _Mass: TypeAlias = dict[Fraction, Fraction]
 _Frontier: TypeAlias = dict[str, _Mass]
+_ReturnPolicy: TypeAlias = PolicyDistribution | AdaptiveRolloutPolicy
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,17 +165,22 @@ def _advance_mass(
 
 
 def _advance(
-    policy: PolicyDistribution,
+    policy: _ReturnPolicy,
     active: _Frontier,
     completed: _Mass,
     budget: _Budget,
     *,
+    step: int,
     factor: Fraction,
     final: bool,
 ) -> _Frontier:
     following: _Frontier = {}
     for state, mass in active.items():
-        probabilities = _action_weights(policy, state)
+        probabilities = (
+            {policy.plan.action(state, step): 1.0}
+            if isinstance(policy, AdaptiveRolloutPolicy)
+            else _action_weights(policy, state)
+        )
         actions = policy.environment.states[state].actions
         budget.remaining_expansions -= len(mass) * sum(
             len(actions[action]) for action in probabilities
@@ -193,7 +200,7 @@ def _advance(
 
 
 def policy_return_distribution(
-    policy: CategoricalPolicy | PolicyDistribution,
+    policy: CategoricalPolicy | _ReturnPolicy,
     *,
     max_atoms: int = _MAX_ATOMS,
     max_expansions: int = _MAX_EXPANSIONS,
@@ -207,12 +214,17 @@ def policy_return_distribution(
         policy._distribution if isinstance(policy, CategoricalPolicy) else policy
     )
     environment = distribution.environment
+    policy_horizon = (
+        distribution.plan.horizon
+        if isinstance(distribution, AdaptiveRolloutPolicy)
+        else environment.horizon
+    )
     active: _Frontier = {environment.initial: {_ZERO: _ONE}}
     completed: _Mass = {}
     budget = _Budget(capacity, expansions)
     discount = Fraction(environment.discount)
     factor = _ONE
-    horizon = environment.horizon if discount else 1
+    horizon = policy_horizon if discount else 1
     peak_atoms = 1
     for step in range(horizon):
         budget.remaining_atoms = capacity - len(completed)
@@ -221,6 +233,7 @@ def policy_return_distribution(
             active,
             completed,
             budget,
+            step=step,
             factor=factor,
             final=step == horizon - 1,
         )
@@ -231,7 +244,7 @@ def policy_return_distribution(
     return PolicyReturnDistribution(
         distribution.fingerprint,
         environment.fingerprint,
-        environment.horizon,
+        policy_horizon,
         tuple(starmap(ReturnAtom, sorted(completed.items()))),
         expansions - budget.remaining_expansions,
         peak_atoms,
