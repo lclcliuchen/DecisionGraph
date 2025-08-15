@@ -667,3 +667,5 @@ Pass the verified `AdaptiveRolloutPolicy` to
 `policy_return_distribution` to inspect the exact return probabilities
 and lower tail of the plan. The calculation follows its selected action
 at each state and step and uses its solved depth.
+The same adaptive policy can be passed to `bound_return_cdf` or
+`bound_return_cdf_many` to bound probabilities on a grid.

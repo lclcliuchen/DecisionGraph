@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import TypeAlias
 
 from .formats import encode
-from .policy import CategoricalPolicy, PolicyDistribution
-from .policy_moments import _action_weights, _load_policy
+from .policy import CategoricalPolicy
+from .policy_moments import _load_policy
 from .policy_return_distribution import (
     _MAX_ATOMS,
     _MAX_EXPANSIONS,
@@ -23,8 +23,11 @@ from .policy_return_distribution import (
     _ZERO,
     _Budget,
     _limited,
+    _policy_horizon,
     _rational,
     _rational_argument,
+    _return_action_weights,
+    _ReturnPolicy,
     _weighted_edges,
 )
 from .values import FormatError, integer
@@ -151,17 +154,18 @@ def _move_mass(
 
 
 def _advance(
-    policy: PolicyDistribution,
+    policy: _ReturnPolicy,
     active: _Frontier,
     cutoff: _ThresholdMass | _CutoffTotals,
     budget: _Budget,
     *,
+    step: int,
     grid_factor: Fraction,
     final: bool,
 ) -> _Frontier:
     following: _Frontier = {}
     for state, intervals in active.items():
-        probabilities = _action_weights(policy, state)
+        probabilities = _return_action_weights(policy, state, step)
         actions = policy.environment.states[state].actions
         budget.remaining_expansions -= len(intervals) * sum(
             len(actions[action]) for action in probabilities
@@ -198,7 +202,7 @@ def _grid_cutoff(boundary: Fraction, width: Fraction) -> int:
 
 
 def _traverse(
-    distribution: PolicyDistribution,
+    distribution: _ReturnPolicy,
     width: Fraction,
     capacity: int,
     expansions: int,
@@ -206,7 +210,7 @@ def _traverse(
 ) -> tuple[int, int]:
     environment = distribution.environment
     discount = Fraction(environment.discount)
-    horizon = environment.horizon if discount else 1
+    horizon = _policy_horizon(distribution) if discount else 1
     factor = _ONE
     active: _Frontier = {environment.initial: {(0, 0): _ONE}}
     budget = _Budget(capacity, expansions)
@@ -218,6 +222,7 @@ def _traverse(
             active,
             cutoff,
             budget,
+            step=step,
             grid_factor=_limited(factor / width),
             final=step == horizon - 1,
         )
@@ -229,7 +234,7 @@ def _traverse(
 
 
 def _report(
-    distribution: PolicyDistribution,
+    distribution: _ReturnPolicy,
     boundary: Fraction,
     width: Fraction,
     cutoff: _ThresholdMass,
@@ -238,7 +243,7 @@ def _report(
     return ReturnCDFBounds(
         distribution.fingerprint,
         distribution.environment.fingerprint,
-        distribution.environment.horizon,
+        _policy_horizon(distribution),
         boundary,
         width,
         cutoff.at_or_below,
@@ -250,7 +255,7 @@ def _report(
 
 
 def bound_return_cdf(
-    policy: CategoricalPolicy | PolicyDistribution,
+    policy: CategoricalPolicy | _ReturnPolicy,
     threshold: Fraction | float,
     *,
     grid_step: Fraction | float,
@@ -269,7 +274,7 @@ def bound_return_cdf(
 
 
 def bound_return_cdf_many(
-    policy: CategoricalPolicy | PolicyDistribution,
+    policy: CategoricalPolicy | _ReturnPolicy,
     thresholds: Iterable[Fraction | float],
     *,
     grid_step: Fraction | float,

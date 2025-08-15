@@ -31,6 +31,20 @@ _Frontier: TypeAlias = dict[str, _Mass]
 _ReturnPolicy: TypeAlias = PolicyDistribution | AdaptiveRolloutPolicy
 
 
+def _policy_horizon(policy: _ReturnPolicy) -> int:
+    if isinstance(policy, AdaptiveRolloutPolicy):
+        return policy.plan.horizon
+    return policy.environment.horizon
+
+
+def _return_action_weights(
+    policy: _ReturnPolicy, state: str, step: int
+) -> dict[str, float]:
+    if isinstance(policy, AdaptiveRolloutPolicy):
+        return {policy.plan.action(state, step): 1.0}
+    return _action_weights(policy, state)
+
+
 @dataclass(frozen=True, slots=True)
 class ReturnAtom:
     """A possible modeled return and its exact probability."""
@@ -176,11 +190,7 @@ def _advance(
 ) -> _Frontier:
     following: _Frontier = {}
     for state, mass in active.items():
-        probabilities = (
-            {policy.plan.action(state, step): 1.0}
-            if isinstance(policy, AdaptiveRolloutPolicy)
-            else _action_weights(policy, state)
-        )
+        probabilities = _return_action_weights(policy, state, step)
         actions = policy.environment.states[state].actions
         budget.remaining_expansions -= len(mass) * sum(
             len(actions[action]) for action in probabilities
@@ -214,11 +224,7 @@ def policy_return_distribution(
         policy._distribution if isinstance(policy, CategoricalPolicy) else policy
     )
     environment = distribution.environment
-    policy_horizon = (
-        distribution.plan.horizon
-        if isinstance(distribution, AdaptiveRolloutPolicy)
-        else environment.horizon
-    )
+    policy_horizon = _policy_horizon(distribution)
     active: _Frontier = {environment.initial: {_ZERO: _ONE}}
     completed: _Mass = {}
     budget = _Budget(capacity, expansions)

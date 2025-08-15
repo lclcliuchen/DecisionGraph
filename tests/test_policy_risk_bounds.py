@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from ldp import policy_risk_bounds
+from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
+from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
 from ldp.decision import DecisionGraph
 from ldp.formats import decode, encode
 from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
@@ -192,6 +194,50 @@ def test_cdf_checks_grid_and_runtime_limits():
         bound_return_cdf(policy, 0, grid_step=1, max_expansions=1)
     with pytest.raises(FormatError, match="rational limit"):
         bound_return_cdf(policy, 1, grid_step=Fraction(1, 2**4096))
+
+
+def test_adaptive_cdf_uses_the_sealed_action_for_each_state_and_step():
+    environment = PolicyEnvironment.from_dict({
+        "schema": "ldp.policy-environment.v2",
+        "initial": "loop",
+        "discount": 1,
+        "horizon": 4,
+        "states": {
+            "loop": {
+                "inputs": {},
+                "actions": {
+                    "gain": {
+                        "outcomes": [
+                            {"reward": 1, "next": "loop", "weight": 3},
+                            {"reward": 0, "next": None, "weight": 1},
+                        ],
+                    },
+                    "stop": {"reward": 1.5, "next": None},
+                },
+            },
+        },
+    })
+    settings = AdaptivePolicySettings(2, 8, 32)
+    plan = solve_adaptive_policy(environment, settings)
+    policy = AdaptiveRolloutPolicy(environment, settings, plan.to_dict())
+    exact = policy_return_distribution(policy)
+    thresholds = (Fraction(2), Fraction(5, 2))
+    reports = bound_return_cdf_many(
+        policy, thresholds, grid_step=Fraction(1, 2), max_expansions=3
+    )
+    for report in reports:
+        probability = exact.probability_at_or_below(report.threshold)
+        assert report.lower_probability == report.upper_probability == probability
+        assert report.policy_fingerprint == plan.fingerprint
+        assert report.horizon == 2
+        assert report.outcome_expansions == 3
+    assert reports[0].lower_probability == Fraction(1, 4)
+    assert reports[1].lower_probability == 1
+
+    coarse = bound_return_cdf(policy, thresholds[1], grid_step=2)
+    assert coarse.lower_probability == Fraction(1, 4)
+    assert coarse.upper_probability == 1
+    assert coarse.unresolved_probability == Fraction(3, 4)
 
 
 def test_multi_cdf_shares_frontier_across_unsorted_and_duplicate_cutoffs(monkeypatch):
