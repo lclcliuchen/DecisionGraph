@@ -21,6 +21,7 @@ from ldp.tooling import (
     run_tool_episode_async,
     verify_tool_episode,
 )
+from ldp.tooling.async_episode import AsyncToolResultMismatchError
 from ldp.tooling.tools import ToolResult
 from ldp.values import FormatError
 
@@ -195,6 +196,24 @@ def test_async_failure_or_cancellation_drains_other_calls(cancel):
         assert stopped.is_set()
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=2))
+
+
+@pytest.mark.parametrize("payload", [None, ToolResult("first", float("nan"))])
+def test_bad_async_executor_results_identify_the_original_call(payload):
+    episode, fixture = _input([_call("first", "a")])
+
+    class BadExecutor:
+        async def execute(self, _tool, _call):
+            return payload
+
+    with pytest.raises(AsyncToolResultMismatchError) as caught:
+        asyncio.run(
+            run_tool_episode_async(
+                episode, fixture.async_transport(), executor=BadExecutor()
+            )
+        )
+    assert isinstance(caught.value, ReplayMismatch)
+    assert caught.value.call_id == "first"
 
 
 def test_async_fixture_resumes_a_serialized_prefix_without_redispatching_it():

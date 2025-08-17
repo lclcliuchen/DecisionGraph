@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from typing import Protocol, TypeVar
 
-from ldp.experiment import ReplayMismatch
+from ldp.experiment import ReplayMismatchError
 from ldp.formats import encode
 from ldp.values import FormatError, integer, number
 
@@ -47,6 +47,16 @@ class AsyncToolTimeoutError(TimeoutError):
         self.call_id = call_id
         self.seconds = seconds
         super().__init__(f"async tool call {call_id!r} exceeded {seconds:g} seconds")
+
+
+class AsyncToolResultMismatchError(ReplayMismatchError):
+    """The executor returned a result that differs from its local declaration."""
+
+    def __init__(self, call_id: str):
+        self.call_id = call_id
+        super().__init__(
+            f"async result for call {call_id!r} differs from its declaration"
+        )
 
 
 def _executor_limits(
@@ -108,12 +118,14 @@ async def _dispatch(
     if expected.error is not None:
         return expected
     observed = await _await_tool(executor, registry[call.name], call, timeout)
-    if not isinstance(observed, ToolResult) or encode(observed.to_dict()) != encode(
-        expected.to_dict()
-    ):
-        raise ReplayMismatch(
-            f"async result for call {call.id!r} differs from its declaration"
-        )
+    if not isinstance(observed, ToolResult):
+        raise AsyncToolResultMismatchError(call.id)
+    try:
+        recorded = encode(observed.to_dict())
+    except (TypeError, ValueError, RecursionError) as error:
+        raise AsyncToolResultMismatchError(call.id) from error
+    if recorded != encode(expected.to_dict()):
+        raise AsyncToolResultMismatchError(call.id)
     return expected
 
 
