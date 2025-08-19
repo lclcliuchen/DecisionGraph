@@ -2,6 +2,7 @@
 
 from .async_episode import (
     AsyncToolExecutor,
+    AsyncToolResultMismatchError,
     AsyncToolTimeoutError,
     run_tool_episode_async,
 )
@@ -110,7 +111,13 @@ from .workflow_suite import (
     evaluate_tool_workflow,
     verify_tool_workflow_evaluation,
 )
-from .workflow_suite_async import evaluate_tool_workflow_async
+from .workflow_suite_async import (
+    AsyncWorkflowCaseFailure,
+    AsyncWorkflowFailureReason,
+    AsyncWorkflowSuiteCollection,
+    collect_tool_workflow_async,
+    evaluate_tool_workflow_async,
+)
 from .workflow_suite_checkpoint import AsyncWorkflowSuiteCheckpoint
 from .workflow_suite_progress import (
     ToolWorkflowSuiteProgress,
@@ -123,8 +130,12 @@ __all__ = [
     "AsyncFixtureTransport",
     "AsyncModelTransport",
     "AsyncToolExecutor",
+    "AsyncToolResultMismatchError",
     "AsyncToolTimeoutError",
+    "AsyncWorkflowCaseFailure",
+    "AsyncWorkflowFailureReason",
     "AsyncWorkflowSuiteCheckpoint",
+    "AsyncWorkflowSuiteCollection",
     "BoundToolWorkflow",
     "ChatCompletionsTransport",
     "EpisodeLimits",
@@ -177,6 +188,7 @@ __all__ = [
     "bind_tool_workflow_suite",
     "capture_tool_workflow",
     "capture_tool_workflow_evaluation",
+    "collect_tool_workflow_async",
     "compare_tool_workflows",
     "complete_tool_workflow_optimization",
     "complete_tool_workflow_selection",

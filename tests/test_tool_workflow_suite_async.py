@@ -10,10 +10,12 @@ from ldp.formats import decode, encode
 from ldp.records import write_document
 from ldp.tooling import (
     AsyncToolTimeoutError,
+    AsyncWorkflowFailureReason,
     AsyncWorkflowSuiteCheckpoint,
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
+    collect_tool_workflow_async,
     evaluate_tool_workflow,
     evaluate_tool_workflow_async,
     verify_tool_workflow_evaluation,
@@ -197,6 +199,123 @@ def test_async_suite_propagates_tool_deadline_and_drains_its_executor(inputs):
         asyncio.run(exercise())
     assert started
     assert cleaned == started
+
+
+def test_async_collection_isolates_malformed_results_and_deadlines_then_resumes(inputs):
+    snapshots = []
+    timed_out = []
+
+    async def collect():
+        never = asyncio.Event()
+
+        class UnreliableExecutor:
+            async def execute(self, tool, call):
+                arguments = json.loads(call.arguments)
+                if tool.name == "unit_price" and arguments["key"] == "starter":
+                    return ToolResult(call.id, float("nan"))
+                if tool.name == "multiply" and arguments["right"] == 2:
+                    try:
+                        await never.wait()
+                    finally:
+                        timed_out.append(call.id)
+                return tool.execute(call)
+
+        return await asyncio.wait_for(
+            collect_tool_workflow_async(
+                *inputs,
+                case_workers=3,
+                executor=UnreliableExecutor(),
+                tool_concurrency=4,
+                tool_timeout=0.05,
+                on_checkpoint=snapshots.append,
+            ),
+            timeout=2,
+        )
+
+    partial = asyncio.run(collect())
+    assert partial.evaluation is None
+    assert partial.checkpoint == snapshots[0]
+    assert [index for index, _ in partial.checkpoint.cases] == [2]
+    assert timed_out == ["workflow-subtotal"]
+    bad_price, deadline = partial.failures
+    assert bad_price.reason is AsyncWorkflowFailureReason.RESULT_MISMATCH
+    assert deadline.reason is AsyncWorkflowFailureReason.TOOL_TIMEOUT
+    assert len(snapshots) == 1
+    assert partial.summary() == {
+        "suite_sha256": inputs[2].fingerprint,
+        "total_cases": 3,
+        "completed_cases": 1,
+        "complete": False,
+        "failures": [
+            {
+                "index": 0,
+                "case": inputs[2].cases[0].id,
+                "call_id": "workflow-read_price",
+                "reason": "result_mismatch",
+            },
+            {
+                "index": 1,
+                "case": inputs[2].cases[1].id,
+                "call_id": "workflow-subtotal",
+                "reason": "tool_timeout",
+                "timeout_seconds": 0.05,
+            },
+        ],
+    }
+
+    invoked = []
+
+    class WorkingExecutor:
+        async def execute(self, tool, call):
+            invoked.append((tool.name, json.loads(call.arguments)))
+            return tool.execute(call)
+
+    restored = AsyncWorkflowSuiteCheckpoint.from_dict(partial.checkpoint.to_dict())
+    completed = asyncio.run(
+        collect_tool_workflow_async(
+            *inputs, executor=WorkingExecutor(), resume=restored
+        )
+    )
+    assert completed.failures == ()
+    assert completed.checkpoint.complete
+    assert completed.evaluation == evaluate_tool_workflow(*inputs)
+    assert [args["right"] for name, args in invoked if name == "multiply"] == [6, 2]
+    assert len(invoked) == 8
+
+
+def test_async_collection_propagates_unclassified_executor_errors(inputs):
+    async def collect():
+        sibling_started = asyncio.Event()
+        waiting = asyncio.Event()
+        cleaned = []
+
+        class UnavailableExecutor:
+            async def execute(self, tool, call):
+                if tool.name != "unit_price":
+                    return tool.execute(call)
+                if json.loads(call.arguments)["key"] == "starter":
+                    await sibling_started.wait()
+                    raise OSError("executor disconnected")
+                sibling_started.set()
+                try:
+                    await waiting.wait()
+                    return tool.execute(call)
+                finally:
+                    cleaned.append(call.id)
+
+        with pytest.raises(OSError, match="executor disconnected"):
+            await asyncio.wait_for(
+                collect_tool_workflow_async(
+                    *inputs,
+                    case_workers=2,
+                    tool_concurrency=2,
+                    executor=UnavailableExecutor(),
+                ),
+                timeout=2,
+            )
+        return cleaned
+
+    assert asyncio.run(collect()) == ["workflow-read_price"]
 
 
 def test_async_suite_validates_all_cases_before_starting_an_executor(inputs):
