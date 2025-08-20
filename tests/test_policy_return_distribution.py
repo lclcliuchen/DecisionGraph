@@ -348,3 +348,42 @@ def test_risk_cli_binds_neural_action_masks_before_enumerating(tmp_path, capsys)
         "quantile": expected,
         "mean": expected,
     }
+
+
+def test_risk_cli_computes_sealed_adaptive_plan_distribution(tmp_path, capsys):
+    environment_path = _EXAMPLES / "service.neural.uncertain.json"
+    settings_path = _EXAMPLES / "service.policy.adaptive.json"
+    environment = PolicyEnvironment.from_dict(decode(environment_path.read_bytes()))
+    settings = AdaptivePolicySettings.from_dict(decode(settings_path.read_bytes()))
+    raw = solve_adaptive_policy(environment, settings).to_dict()
+    report = tmp_path / "plan.json"
+    write_document(report, raw)
+    policy = AdaptiveRolloutPolicy(environment, settings, raw)
+    expected = policy_return_distribution(policy).to_dict()
+    argv = [
+        str(report),
+        str(environment_path),
+        "--adaptive-settings",
+        str(settings_path),
+    ]
+    assert main(argv) == 0
+    assert decode(capsys.readouterr().out.encode()) == expected
+    raw["sha256"] = "0" * 64
+    write_document(report, raw)
+    assert main(argv) == 1
+    failure = capsys.readouterr()
+    assert "adaptive policy seal differs" in failure.err
+    assert not failure.out
+
+
+def test_risk_cli_rejects_conflicting_adaptive_and_neural_flags_before_loading(capsys):
+    with pytest.raises(SystemExit) as error:
+        main([
+            "missing-plan",
+            "missing-environment",
+            "--adaptive-settings",
+            "missing-settings",
+            "--neural",
+        ])
+    assert error.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err

@@ -14,7 +14,6 @@ from typing import TypeAlias
 
 from .formats import encode
 from .policy import CategoricalPolicy
-from .policy_moments import _load_policy
 from .policy_return_distribution import (
     _MAX_ATOMS,
     _MAX_EXPANSIONS,
@@ -23,6 +22,7 @@ from .policy_return_distribution import (
     _ZERO,
     _Budget,
     _limited,
+    _load_return_policy,
     _policy_horizon,
     _rational,
     _rational_argument,
@@ -309,7 +309,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m ldp.policy_risk_bounds", description=__doc__
     )
-    parser.add_argument("policy", type=Path, help="policy graph or neural checkpoint")
+    parser.add_argument(
+        "policy",
+        type=Path,
+        help="policy graph, neural checkpoint, or sealed adaptive report",
+    )
     parser.add_argument(
         "environment", type=Path, help="local environment or rollout domain"
     )
@@ -321,6 +325,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--neural-domain",
         action="store_true",
         help="read a neural checkpoint and masked domain",
+    )
+    formats.add_argument(
+        "--adaptive-settings",
+        type=Path,
+        help="read a sealed adaptive policy with these settings",
     )
     parser.add_argument(
         "--threshold",
@@ -339,11 +348,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-expansions", type=int, default=_MAX_EXPANSIONS)
     options = parser.parse_args(argv)
     try:
-        policy = _load_policy(
+        policy = _load_return_policy(
             options.policy,
             options.environment,
             neural=options.neural,
             use_domain=options.neural_domain,
+            adaptive_settings=options.adaptive_settings,
         )
         limits = {
             "grid_step": options.grid_step,

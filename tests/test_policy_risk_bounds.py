@@ -333,3 +333,49 @@ def test_risk_cli_refuses_to_emit_results_on_runtime_limit(capsys):
     result = capsys.readouterr()
     assert not result.out
     assert "CDF bounds exceed the expansion limit" in result.err
+
+
+def test_cdf_cli_compares_thresholds_for_a_verified_adaptive_plan(tmp_path, capsys):
+    environment_path = _EXAMPLES / "service.neural.uncertain.json"
+    settings_path = _EXAMPLES / "service.policy.adaptive.json"
+    environment = PolicyEnvironment.from_dict(decode(environment_path.read_bytes()))
+    settings = AdaptivePolicySettings.from_dict(decode(settings_path.read_bytes()))
+    raw = solve_adaptive_policy(environment, settings).to_dict()
+    report = tmp_path / "plan.json"
+    write_document(report, raw)
+    policy = AdaptiveRolloutPolicy(environment, settings, raw)
+    expected = bound_return_cdf_many(policy, (0, 1), grid_step=Fraction(1, 4))
+    assert (
+        main([
+            str(report),
+            str(environment_path),
+            "--adaptive-settings",
+            str(settings_path),
+            "--grid-step",
+            "1/4",
+            "--threshold",
+            "0",
+            "--threshold",
+            "1",
+        ])
+        == 0
+    )
+    saved = decode(capsys.readouterr().out.encode())
+    assert saved["reports"] == [item.to_dict() for item in expected]
+
+
+def test_cdf_cli_rejects_conflicting_adaptive_and_neural_flags_before_loading(capsys):
+    with pytest.raises(SystemExit) as error:
+        main([
+            "missing-plan",
+            "missing-environment",
+            "--grid-step",
+            "1/4",
+            "--threshold",
+            "0",
+            "--adaptive-settings",
+            "missing-settings",
+            "--neural-domain",
+        ])
+    assert error.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err

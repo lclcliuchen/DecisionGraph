@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TypeAlias
 
 from .adaptive_rollouts import AdaptiveRolloutPolicy
+from .adaptive_rollouts import _load_policy as _load_adaptive_policy
 from .formats import encode
 from .policy import CategoricalPolicy, PolicyDistribution, Transition
 from .policy_moments import _action_weights, _load_policy
@@ -270,11 +271,28 @@ def _rational_argument(value: str) -> Fraction:
         raise argparse.ArgumentTypeError(str(error)) from error
 
 
+def _load_return_policy(
+    policy: Path,
+    environment: Path,
+    *,
+    neural: bool,
+    use_domain: bool,
+    adaptive_settings: Path | None,
+) -> CategoricalPolicy | _ReturnPolicy:
+    if adaptive_settings is not None:
+        return _load_adaptive_policy(environment, adaptive_settings, policy)
+    return _load_policy(policy, environment, neural=neural, use_domain=use_domain)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m ldp.policy_return_distribution", description=__doc__
     )
-    parser.add_argument("policy", type=Path, help="policy graph or neural checkpoint")
+    parser.add_argument(
+        "policy",
+        type=Path,
+        help="policy graph, neural checkpoint, or sealed adaptive report",
+    )
     parser.add_argument("environment", type=Path, help="local environment or domain")
     formats = parser.add_mutually_exclusive_group()
     formats.add_argument(
@@ -284,6 +302,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--neural-domain",
         action="store_true",
         help="read a neural checkpoint and masked domain",
+    )
+    formats.add_argument(
+        "--adaptive-settings",
+        type=Path,
+        help="read a sealed adaptive policy with these settings",
     )
     parser.add_argument("--max-atoms", type=int, default=_MAX_ATOMS)
     parser.add_argument("--max-expansions", type=int, default=_MAX_EXPANSIONS)
@@ -299,11 +322,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     options = parser.parse_args(argv)
     try:
-        policy = _load_policy(
+        policy = _load_return_policy(
             options.policy,
             options.environment,
             neural=options.neural,
             use_domain=options.neural_domain,
+            adaptive_settings=options.adaptive_settings,
         )
         report = policy_return_distribution(
             policy, max_atoms=options.max_atoms, max_expansions=options.max_expansions
