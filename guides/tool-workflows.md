@@ -284,6 +284,24 @@ python examples/evaluate_workflows_async.py --checkpoint delivery.async.checkpoi
 python examples/evaluate_workflows_async.py --checkpoint delivery.async.checkpoint.json --resume
 ```
 
+#### Resume after an executor timeout or result mismatch
+
+Use `collect_tool_workflow_async` to continue other cases when an executor
+times out or returns a result that differs from its declared tool. The
+result identifies each failed case and call and carries a checkpoint of
+completed cases. Its `evaluation` is available once every case has
+completed. Pass the checkpoint as `resume` to verify completed cases and
+restart pending cases. Unexpected executor errors and cancellation
+propagate after the active work is cleaned up.
+
+```sh
+python examples/collect_workflows_async.py
+```
+
+The example records one price mismatch and one stock timeout. Two cases
+finish on the first pass. The recovered suite verifies all four cases
+and preserves the expected missing-price result.
+
 #### Inspect failed task requirements
 
 `tool-workflow-diagnose` replays a saved evaluation and writes the exact
