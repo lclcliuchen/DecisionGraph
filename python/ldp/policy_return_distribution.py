@@ -12,11 +12,14 @@ from itertools import starmap
 from pathlib import Path
 from typing import TypeAlias
 
-from .adaptive_rollouts import AdaptiveRolloutPolicy
-from .adaptive_rollouts import _load_policy as _load_adaptive_policy
 from .formats import encode
-from .policy import CategoricalPolicy, PolicyDistribution, Transition
-from .policy_moments import _action_weights, _load_policy
+from .policy import CategoricalPolicy, Transition
+from .policy_moments import (
+    _load_return_policy,
+    _policy_horizon,
+    _return_action_weights,
+    _ReturnPolicy,
+)
 from .values import FormatError, integer
 
 _MAX_ATOMS = 4_096
@@ -29,21 +32,6 @@ _ONE = Fraction(1)
 
 _Mass: TypeAlias = dict[Fraction, Fraction]
 _Frontier: TypeAlias = dict[str, _Mass]
-_ReturnPolicy: TypeAlias = PolicyDistribution | AdaptiveRolloutPolicy
-
-
-def _policy_horizon(policy: _ReturnPolicy) -> int:
-    if isinstance(policy, AdaptiveRolloutPolicy):
-        return policy.plan.horizon
-    return policy.environment.horizon
-
-
-def _return_action_weights(
-    policy: _ReturnPolicy, state: str, step: int
-) -> dict[str, float]:
-    if isinstance(policy, AdaptiveRolloutPolicy):
-        return {policy.plan.action(state, step): 1.0}
-    return _action_weights(policy, state)
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,19 +257,6 @@ def _rational_argument(value: str) -> Fraction:
         return _limited(Fraction(value))
     except (ValueError, ZeroDivisionError) as error:
         raise argparse.ArgumentTypeError(str(error)) from error
-
-
-def _load_return_policy(
-    policy: Path,
-    environment: Path,
-    *,
-    neural: bool,
-    use_domain: bool,
-    adaptive_settings: Path | None,
-) -> CategoricalPolicy | _ReturnPolicy:
-    if adaptive_settings is not None:
-        return _load_adaptive_policy(environment, adaptive_settings, policy)
-    return _load_policy(policy, environment, neural=neural, use_domain=use_domain)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

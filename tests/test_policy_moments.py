@@ -10,10 +10,13 @@ from pathlib import Path
 import pytest
 
 import ldp
+from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
+from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
 from ldp.decision import DecisionGraph, EvaluationError
 from ldp.formats import decode
 from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
 from ldp.policy_moments import main, policy_return_moments
+from ldp.policy_return_distribution import policy_return_distribution
 from ldp.records import write_document
 from ldp.values import FormatError
 
@@ -330,3 +333,62 @@ def test_policy_moments_cli_uses_actual_frozen_neural_checkpoints(tmp_path, caps
     assert result["expected_return"] == 0.8
     assert result["variance"] == 0
     assert result["transition_terms"] == 2
+
+
+def test_adaptive_return_moments_track_action_changes_at_the_same_state():
+    raw = _environment(
+        {
+            "initial": {
+                "gain": _outcomes(("initial", 1, 3), (None, 0, 1)),
+                "stop": _terminal(1.5),
+            }
+        },
+        horizon=4,
+        discount=1,
+    )
+    environment = PolicyEnvironment.from_dict(raw)
+    settings = AdaptivePolicySettings(2, 8, 32)
+    plan = solve_adaptive_policy(environment, settings)
+    policy = AdaptiveRolloutPolicy(environment, settings, plan.to_dict())
+    moments = policy_return_moments(policy, max_transition_terms=3)
+    returns = ((Fraction(0), Fraction(1, 4)), (Fraction(5, 2), Fraction(3, 4)))
+    mean = sum(value * weight for value, weight in returns)
+    variance = sum(weight * (value - mean) ** 2 for value, weight in returns)
+    assert moments.expected_return == float(mean) == plan.summary()["expected_return"]
+    assert moments.variance == float(variance)
+    assert moments.standard_deviation == sqrt(float(variance))
+    assert moments.policy_fingerprint == plan.fingerprint
+    assert moments.horizon == 2
+    assert moments.transition_terms == 3
+    with pytest.raises(FormatError, match="transition term limit"):
+        policy_return_moments(policy, max_transition_terms=2)
+
+
+def test_policy_moments_cli_replays_sealed_adaptive_plan(tmp_path, capsys):
+    environment_path = _EXAMPLES / "service.neural.uncertain.json"
+    settings_path = _EXAMPLES / "service.policy.adaptive.json"
+    environment = PolicyEnvironment.from_dict(decode(environment_path.read_bytes()))
+    settings = AdaptivePolicySettings.from_dict(decode(settings_path.read_bytes()))
+    plan = solve_adaptive_policy(environment, settings)
+    report = tmp_path / "plan.json"
+    write_document(report, plan.to_dict())
+    args = [
+        str(report),
+        str(environment_path),
+        "--adaptive-settings",
+        str(settings_path),
+    ]
+    assert main(args) == 0
+    moments = decode(capsys.readouterr().out.encode())
+    policy = AdaptiveRolloutPolicy(environment, settings, plan.to_dict())
+    exact = policy_return_distribution(policy)
+    mean = sum(atom.value * atom.probability for atom in exact.atoms)
+    variance = sum(atom.probability * (atom.value - mean) ** 2 for atom in exact.atoms)
+    assert moments["policy_sha256"] == plan.fingerprint
+    assert moments["expected_return"] == float(mean)
+    assert moments["variance"] == float(variance)
+
+    with pytest.raises(SystemExit) as refusal:
+        main([*args, "--neural"])
+    assert refusal.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err

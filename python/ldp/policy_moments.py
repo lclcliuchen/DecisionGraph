@@ -17,7 +17,10 @@ from decimal import (
 )
 from math import fsum, isfinite
 from pathlib import Path
+from typing import TypeAlias
 
+from .adaptive_rollouts import AdaptiveRolloutPolicy
+from .adaptive_rollouts import _load_policy as _load_adaptive_policy
 from .decision import DecisionGraph, EvaluationError
 from .formats import encode
 from .policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
@@ -27,6 +30,8 @@ _MAX_TRANSITION_TERMS = 1_000_000
 _PROBABILITY_SUM_TOLERANCE = 1e-12
 _ZERO = Decimal(0)
 _ZERO_MOMENTS = (_ZERO, _ZERO)
+_ReturnPolicy: TypeAlias = PolicyDistribution | AdaptiveRolloutPolicy
+_BranchLocation: TypeAlias = str | tuple[str, str]
 # Keep the range of finite binary64 rewards and their smallest relevant
 # differences during sums and centered moment updates.
 _MOMENT_CONTEXT = Context(
@@ -95,10 +100,24 @@ def _action_weights(policy: PolicyDistribution, name: str) -> dict[str, float]:
     }
 
 
+def _policy_horizon(policy: _ReturnPolicy) -> int:
+    if isinstance(policy, AdaptiveRolloutPolicy):
+        return policy.plan.horizon
+    return policy.environment.horizon
+
+
+def _return_action_weights(
+    policy: _ReturnPolicy, state: str, step: int
+) -> dict[str, float]:
+    if isinstance(policy, AdaptiveRolloutPolicy):
+        return {policy.plan.action(state, step): 1.0}
+    return _action_weights(policy, state)
+
+
 def _branches(
-    policy: PolicyDistribution, name: str, remaining_terms: int
+    policy: _ReturnPolicy, name: str, step: int, remaining_terms: int
 ) -> tuple[_Branch, ...]:
-    probabilities = _action_weights(policy, name)
+    probabilities = _return_action_weights(policy, name, step)
     actions = policy.environment.states[name].actions
     terms = sum(len(actions[action]) for action in probabilities)
     if terms > remaining_terms:
@@ -125,30 +144,40 @@ def _branches(
 
 
 def _reachable_layers(
-    policy: PolicyDistribution, budget: int
-) -> tuple[list[tuple[str, ...]], dict[str, tuple[_Branch, ...]], int]:
+    policy: _ReturnPolicy, budget: int
+) -> tuple[
+    list[tuple[_BranchLocation, ...]], dict[_BranchLocation, tuple[_Branch, ...]], int
+]:
     environment = policy.environment
     frontier = {environment.initial}
-    layers = []
-    branches: dict[str, tuple[_Branch, ...]] = {}
+    layers: list[tuple[_BranchLocation, ...]] = []
+    branches: dict[_BranchLocation, tuple[_Branch, ...]] = {}
     remaining = budget
-    horizon = environment.horizon if environment.discount else 1
-    for _ in range(horizon):
+    horizon = _policy_horizon(policy) if environment.discount else 1
+    for step in range(horizon):
         if not frontier:
             break
-        layers.append(tuple(sorted(frontier)))
-        for name in layers[-1]:
-            if name not in branches:
-                branches[name] = _branches(policy, name, remaining)
-            remaining -= len(branches[name])
+        if isinstance(policy, AdaptiveRolloutPolicy):
+            layers.append(
+                tuple(
+                    (name, policy.plan.action(name, step)) for name in sorted(frontier)
+                )
+            )
+        else:
+            layers.append(tuple(sorted(frontier)))
+        for location in layers[-1]:
+            if location not in branches:
+                name = location if isinstance(location, str) else location[0]
+                branches[location] = _branches(policy, name, step, remaining)
+            remaining -= len(branches[location])
             if remaining < 0:
                 raise FormatError("return moments exceed the transition term limit")
         if len(layers) == horizon:
             break
         frontier = {
             branch.next_state
-            for name in layers[-1]
-            for branch in branches[name]
+            for location in layers[-1]
+            for branch in branches[location]
             if branch.next_state is not None
         }
     return layers, branches, budget - remaining
@@ -194,7 +223,7 @@ def _finite_result(value: Decimal, label: str) -> float:
 
 
 def policy_return_moments(
-    policy: CategoricalPolicy | PolicyDistribution,
+    policy: CategoricalPolicy | _ReturnPolicy,
     *,
     max_transition_terms: int = _MAX_TRANSITION_TERMS,
 ) -> PolicyReturnMoments:
@@ -216,14 +245,16 @@ def policy_return_moments(
         future: dict[str, tuple[Decimal, Decimal]] = {}
         for layer in reversed(layers):
             future = {
-                name: _state_moments(branches[name], future, discount, squared)
-                for name in layer
+                (
+                    location if isinstance(location, str) else location[0]
+                ): _state_moments(branches[location], future, discount, squared)
+                for location in layer
             }
         mean, variance = future[environment.initial]
         return PolicyReturnMoments(
             distribution.fingerprint,
             environment.fingerprint,
-            environment.horizon,
+            _policy_horizon(distribution),
             _finite_result(mean, "expected return"),
             _finite_result(variance, "return variance"),
             float(variance.sqrt()),
@@ -259,11 +290,28 @@ def _load_policy(
     return actor.bind(PolicyEnvironment.from_dict(raw))
 
 
+def _load_return_policy(
+    policy: Path,
+    environment: Path,
+    *,
+    neural: bool,
+    use_domain: bool,
+    adaptive_settings: Path | None,
+) -> CategoricalPolicy | _ReturnPolicy:
+    if adaptive_settings is not None:
+        return _load_adaptive_policy(environment, adaptive_settings, policy)
+    return _load_policy(policy, environment, neural=neural, use_domain=use_domain)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m ldp.policy_moments", description=__doc__
     )
-    parser.add_argument("policy", type=Path, help="policy graph or neural checkpoint")
+    parser.add_argument(
+        "policy",
+        type=Path,
+        help="policy graph, neural checkpoint, or sealed adaptive report",
+    )
     parser.add_argument("environment", type=Path, help="local environment or domain")
     formats = parser.add_mutually_exclusive_group()
     formats.add_argument(
@@ -274,6 +322,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="read a frozen neural checkpoint and a rollout domain with action masks",
     )
+    formats.add_argument(
+        "--adaptive-settings",
+        type=Path,
+        help="read a sealed adaptive policy with these settings",
+    )
     parser.add_argument(
         "--max-transition-terms",
         type=int,
@@ -282,11 +335,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     options = parser.parse_args(argv)
     try:
-        policy = _load_policy(
+        policy = _load_return_policy(
             options.policy,
             options.environment,
             neural=options.neural,
             use_domain=options.neural_domain,
+            adaptive_settings=options.adaptive_settings,
         )
         report = policy_return_moments(
             policy, max_transition_terms=options.max_transition_terms

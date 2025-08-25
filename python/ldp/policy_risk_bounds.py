@@ -14,6 +14,12 @@ from typing import TypeAlias
 
 from .formats import encode
 from .policy import CategoricalPolicy
+from .policy_moments import (
+    _load_return_policy,
+    _policy_horizon,
+    _return_action_weights,
+    _ReturnPolicy,
+)
 from .policy_return_distribution import (
     _MAX_ATOMS,
     _MAX_EXPANSIONS,
@@ -22,12 +28,8 @@ from .policy_return_distribution import (
     _ZERO,
     _Budget,
     _limited,
-    _load_return_policy,
-    _policy_horizon,
     _rational,
     _rational_argument,
-    _return_action_weights,
-    _ReturnPolicy,
     _weighted_edges,
 )
 from .values import FormatError, integer

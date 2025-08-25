@@ -670,10 +670,12 @@ at each state and step and uses its solved depth.
 The same adaptive policy can be passed to `bound_return_cdf` or
 `bound_return_cdf_many` to bound probabilities on a grid.
 
-Both probability commands also accept a sealed report as the policy input
+The return analysis commands also accept a sealed report as the policy input
 when you supply its settings.
 
 ```sh
+python -m ldp.policy_moments service.adaptive.json \
+  examples/service.neural.uncertain.json --adaptive-settings examples/service.policy.adaptive.json
 python -m ldp.policy_return_distribution service.adaptive.json \
   examples/service.neural.uncertain.json --adaptive-settings examples/service.policy.adaptive.json \
   --at-or-below 0 --lower-tail 1/4
