@@ -20,6 +20,7 @@ from ldp.adaptive import (
     solve_adaptive_policy,
     verify_adaptive_policy,
 )
+from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
 from ldp.cli import main
 from ldp.decision import EvaluationError
 from ldp.experiment import ReplayMismatch
@@ -112,6 +113,101 @@ def _reference_options(raw, effective_depth):
         return results
 
     return options
+
+
+def test_adaptive_masks_prune_unavailable_branches_and_bind_the_sealed_policy():
+    raw = _environment(
+        {
+            "start": {
+                "hold": {"reward": 2, "next": "start"},
+                "jump": {
+                    "outcomes": [
+                        {"reward": 80, "next": "bonus", "weight": 1},
+                        {"reward": 20, "next": "bonus", "weight": 3},
+                    ],
+                },
+                "stop": {"reward": 1, "next": None},
+            },
+            "bonus": {
+                "hold": {"reward": 8, "next": "bonus"},
+                "jump": {"reward": 4, "next": None},
+                "stop": {"reward": 6, "next": None},
+            },
+        },
+        horizon=3,
+        discount=0.5,
+    )
+    environment = PolicyEnvironment.from_dict(raw)
+    assert (
+        solve_adaptive_policy(environment, AdaptivePolicySettings(3, 10, 64)).action(
+            "start", 0
+        )
+        == "jump"
+    )
+    with pytest.raises(FormatError, match="needs more than"):
+        solve_adaptive_policy(environment, AdaptivePolicySettings(3, 3, 6))
+    settings = AdaptivePolicySettings(3, 3, 6, (("start", ("stop", "hold")),))
+    canonical = settings.to_dict()
+    assert canonical["available_actions"] == {"start": ["hold", "stop"]}
+    reordered = AdaptivePolicySettings.from_dict({
+        **canonical,
+        "available_actions": {"start": ["stop", "hold"]},
+    })
+    assert reordered.fingerprint == settings.fingerprint
+    report = solve_adaptive_policy(environment, settings)
+    assert report.transition_terms == 6
+    assert [(item.step, item.state) for item in report.decisions] == [
+        (0, "start"),
+        (1, "start"),
+        (2, "start"),
+    ]
+    assert {tuple(row.action for row in item.actions) for item in report.decisions} == {
+        ("hold", "stop")
+    }
+    expected = _policy_return(raw, {(step, "start"): "hold" for step in range(3)}, 3)
+    assert expected == Fraction(7, 2)
+    assert report.summary()["expected_return"] == float(expected)
+    assert report.summary()["truncation_probability"] == 1.0
+    assert verify_adaptive_policy(environment, reordered, report.to_dict()) == report
+
+    policy = AdaptiveRolloutPolicy(environment, settings, report.to_dict())
+    trace = policy.sample("masked-strategy", seed=19)
+    assert [step.action for step in trace.steps] == ["hold", "hold", "hold"]
+    assert trace.discounted_return == float(expected)
+    policy.verify(trace)
+
+    revised = replace(settings, available_actions=(("start", ("jump", "hold")),))
+    with pytest.raises(ReplayMismatch, match="settings identity differs"):
+        verify_adaptive_policy(environment, revised, report.to_dict())
+
+
+@pytest.mark.parametrize(
+    ("mask", "expected"),
+    [
+        (["start"], "must map states to action arrays"),
+        ({"start": "hold"}, "must be an array"),
+        ({"start": []}, "must be nonempty"),
+        ({"start": ["hold", "hold"]}, "has duplicate actions"),
+    ],
+)
+def test_adaptive_mask_settings_reject_invalid_shapes(mask, expected):
+    raw = AdaptivePolicySettings(1, 1, 1).to_dict()
+    assert "available_actions" not in raw
+    with pytest.raises(FormatError, match=expected):
+        AdaptivePolicySettings.from_dict({**raw, "available_actions": mask})
+
+
+@pytest.mark.parametrize(
+    ("state", "action", "expected"),
+    [("alien", "hold", "has unknown state"), ("start", "alien", "has unknown actions")],
+)
+def test_adaptive_policy_mask_rejects_unknown_names(state, action, expected):
+    environment = PolicyEnvironment.from_dict(
+        _environment({"start": {"hold": {"reward": 1, "next": None}}})
+    )
+    settings = AdaptivePolicySettings(2, 2, 2, ((state, (action,)),))
+    with pytest.raises(FormatError, match=expected):
+        solve_adaptive_policy(environment, settings)
 
 
 def test_contingent_actions_beat_the_best_open_loop_plan():

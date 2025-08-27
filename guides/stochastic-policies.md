@@ -626,11 +626,17 @@ the best fixed action sequence returns 0.8.
 An `ldp.adaptive-policy.v2` document sets `max_depth`, `max_state_steps`,
 and `max_transition_terms`. Depth is capped at the environment's horizon.
 The solver visits each reachable state and step once, pooling repeated
-arrivals. It includes transitions under every declared action, with at most
+arrivals. It includes transitions under every eligible action, with at most
 16,384 state-step pairs and 1,000,000 outcome terms. Exceeding a configured
 budget raises an error before the value calculations.
 
-The report records each action's expected return, probability of termination,
+Use an optional `"available_actions": {"request": ["allocate"], "waiting": ["defer"]}`
+in the settings to restrict the eligible actions at named states. Each list
+must contain distinct declared actions. Unlisted states use all actions.
+Reachability and solver budgets follow the eligible transitions, and the
+settings fingerprint binds the action sets.
+
+The report records each eligible action's expected return, probability of termination,
 and probability of reaching the horizon with a live state. The score uses
 immediate rewards through termination or the horizon. Alphabetical action
 order resolves ties in `comparison_value`, the decimal value used to choose
