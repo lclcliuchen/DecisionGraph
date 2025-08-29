@@ -13,6 +13,7 @@ from .async_episode import (
     AsyncToolExecutor,
     _advance_tool_episode_async,
     _executor_limits,
+    _finish_tool_episode_async,
 )
 from .episode import (
     MAX_MODEL_TURNS,
@@ -133,10 +134,13 @@ class ToolWorkflowProgress:
         )
 
 
+_WorkflowState = tuple[_ToolEpisodeRunner, _WorkflowTransport, ToolWorkflowProgress]
+
+
 def _workflow_state(
     bound: BoundToolWorkflow,
     resume: ToolWorkflowProgress | None,
-) -> tuple[_ToolEpisodeRunner, _WorkflowTransport, ToolWorkflowProgress]:
+) -> _WorkflowState:
     runner = _ToolEpisodeRunner(bound.episode, None)
     transport = bound.transport()
     header = ToolWorkflowProgress(
@@ -160,6 +164,24 @@ def _workflow_state(
         if encode(dict(resume.outputs or {})) != encode(dict(transport.outputs or {})):
             raise ReplayMismatchError("tool workflow checkpoint outputs differ")
     return runner, transport, header
+
+
+async def _finish_workflow_state_async(
+    state: _WorkflowState,
+    executor: AsyncToolExecutor | None,
+    parallelism: int,
+    timeout: float | None,
+) -> ToolWorkflowTrace:
+    runner, controller, header = state
+    transcript = await _finish_tool_episode_async(
+        runner, _AsyncWorkflowTransport(controller), executor, parallelism, timeout
+    )
+    return ToolWorkflowTrace(
+        header.workflow_fingerprint,
+        header.binding_fingerprint,
+        transcript,
+        controller.outputs,
+    )
 
 
 def _snapshot(

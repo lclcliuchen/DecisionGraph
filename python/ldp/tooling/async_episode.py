@@ -211,6 +211,18 @@ async def run_tool_episode_async(
     """Await one episode and record results in the model's original call order."""
     parallelism, timeout = _executor_limits(executor, tool_parallelism, tool_timeout)
     runner = _ToolEpisodeRunner(episode, memory)
+    return await _finish_tool_episode_async(
+        runner, transport, executor, parallelism, timeout
+    )
+
+
+async def _finish_tool_episode_async(
+    runner: _ToolEpisodeRunner,
+    transport: AsyncModelTransport,
+    executor: AsyncToolExecutor | None,
+    parallelism: int,
+    timeout: float | None,
+) -> ToolTranscript:
     while await _advance_tool_episode_async(
         runner, transport, executor, parallelism, timeout
     ):

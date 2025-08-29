@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from ldp.experiment import ReplayMismatchError
-from ldp.values import integer
+from ldp.values import FormatError, integer
 
 from .async_episode import (
     AsyncToolExecutor,
@@ -22,8 +22,20 @@ from .evaluation import _check_report_size
 from .evaluation_data import MAX_CASES
 from .protocol import MAX_CALLS_PER_REPLY, ToolCall
 from .tools import ToolResult, ToolSpec
-from .workflow import BoundToolWorkflow, run_tool_workflow_async, verify_tool_workflow
+from .workflow import (
+    BoundToolWorkflow,
+    ToolWorkflowTrace,
+    run_tool_workflow_async,
+    verify_tool_workflow,
+)
 from .workflow_data import ToolWorkflow
+from .workflow_progress import (
+    ToolWorkflowProgress,
+    _finish_workflow_state_async,
+    _workflow_state,
+    _WorkflowState,
+)
+from .workflow_progress import _snapshot as _workflow_snapshot
 from .workflow_suite import (
     ToolWorkflowEvaluation,
     ToolWorkflowSuite,
@@ -73,13 +85,23 @@ class AsyncWorkflowSuiteCollection:
     evaluation: ToolWorkflowEvaluation | None
 
     def summary(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "suite_sha256": self.checkpoint.suite_fingerprint,
             "total_cases": self.checkpoint.total_cases,
             "completed_cases": len(self.checkpoint.cases),
             "complete": self.checkpoint.complete,
             "failures": [case.to_dict() for case in self.failures],
         }
+        if self.checkpoint.partial_cases:
+            result["partial_cases"] = [
+                {
+                    "index": index,
+                    "case": progress.id,
+                    "attempts": len(progress.attempts),
+                }
+                for index, progress in self.checkpoint.partial_cases
+            ]
+        return result
 
 
 class _BoundedToolExecutor:
@@ -97,19 +119,25 @@ def _replay_cases(
     resume: AsyncWorkflowSuiteCheckpoint | None,
     suite: ToolWorkflowSuite,
     prepared: tuple[BoundToolWorkflow, ...],
-) -> tuple[dict[int, WorkflowCaseResult], int]:
+) -> tuple[dict[int, WorkflowCaseResult], dict[int, _WorkflowState], int]:
     completed: dict[int, WorkflowCaseResult] = {}
     size = 0
     if resume is None:
-        return completed, size
-    if replace(resume, cases=()) != header:
+        return completed, {}, size
+    if replace(resume, cases=(), partial_cases=()) != header:
         raise ReplayMismatchError("asynchronous workflow checkpoint inputs differ")
+    if resume.partial_cases:
+        _check_report_size(resume.to_dict())
     for index, trace in resume.cases:
         verify_tool_workflow(prepared[index], trace)
         result = _case_result(suite.cases[index], trace)
         size = _evaluation_size(size, result)
         completed[index] = result
-    return completed, size
+    partial = {
+        index: _workflow_state(prepared[index], progress)
+        for index, progress in resume.partial_cases
+    }
+    return completed, partial, size
 
 
 async def evaluate_tool_workflow_async(
@@ -136,6 +164,7 @@ async def evaluate_tool_workflow_async(
         resume=resume,
         on_checkpoint=on_checkpoint,
         collect_failures=False,
+        keep_partial_cases=False,
     )
     assert collected.evaluation is not None
     return collected.evaluation
@@ -152,8 +181,11 @@ async def collect_tool_workflow_async(
     tool_timeout: float | None = None,
     resume: AsyncWorkflowSuiteCheckpoint | None = None,
     on_checkpoint: Callable[[AsyncWorkflowSuiteCheckpoint], None] | None = None,
+    keep_partial_cases: bool = False,
 ) -> AsyncWorkflowSuiteCollection:
     """Keep verified cases when other cases time out or return mismatched tool results."""
+    if not isinstance(keep_partial_cases, bool):
+        raise FormatError("keep_partial_cases must be a boolean")
     return await _collect_cases(
         episode,
         workflow,
@@ -165,6 +197,7 @@ async def collect_tool_workflow_async(
         resume=resume,
         on_checkpoint=on_checkpoint,
         collect_failures=True,
+        keep_partial_cases=keep_partial_cases,
     )
 
 
@@ -187,11 +220,51 @@ def _case_failure(
 
 
 def _snapshot(
-    header: AsyncWorkflowSuiteCheckpoint, completed: dict[int, WorkflowCaseResult]
+    header: AsyncWorkflowSuiteCheckpoint,
+    completed: dict[int, WorkflowCaseResult],
+    partial: dict[int, ToolWorkflowProgress],
 ) -> AsyncWorkflowSuiteCheckpoint:
     return replace(
         header,
         cases=tuple((index, completed[index].trace) for index in sorted(completed)),
+        partial_cases=tuple(sorted(partial.items())),
+    )
+
+
+def _keep_attempt_prefix(
+    index: int,
+    state: _WorkflowState | None,
+    header: AsyncWorkflowSuiteCheckpoint,
+    completed: dict[int, WorkflowCaseResult],
+    partial: dict[int, ToolWorkflowProgress],
+    on_checkpoint: Callable[[AsyncWorkflowSuiteCheckpoint], None] | None,
+) -> None:
+    if state is None:
+        return
+    runner, controller, case_header = state
+    if not runner.attempts:
+        return
+    progress = _workflow_snapshot(case_header, runner, controller)
+    if progress == partial.get(index):
+        return
+    partial[index] = progress
+    checkpoint = _snapshot(header, completed, partial)
+    _check_report_size(checkpoint.to_dict())
+    if on_checkpoint is not None:
+        on_checkpoint(checkpoint)
+
+
+async def _finish_case(
+    bound: BoundToolWorkflow,
+    state: _WorkflowState | None,
+    executor: AsyncToolExecutor | None,
+    parallelism: int,
+    timeout: float | None,
+) -> ToolWorkflowTrace:
+    if state is not None:
+        return await _finish_workflow_state_async(state, executor, parallelism, timeout)
+    return await run_tool_workflow_async(
+        bound, executor=executor, tool_parallelism=parallelism, tool_timeout=timeout
     )
 
 
@@ -207,6 +280,7 @@ async def _collect_cases(
     resume: AsyncWorkflowSuiteCheckpoint | None,
     on_checkpoint: Callable[[AsyncWorkflowSuiteCheckpoint], None] | None,
     collect_failures: bool,
+    keep_partial_cases: bool,
 ) -> AsyncWorkflowSuiteCollection:
     workers = integer(case_workers, "workflow case workers", 1, MAX_CASES)
     concurrency = integer(
@@ -225,7 +299,8 @@ async def _collect_cases(
     header = AsyncWorkflowSuiteCheckpoint(
         episode.fingerprint, workflow.fingerprint, suite.fingerprint, len(prepared), ()
     )
-    completed, size = _replay_cases(header, resume, suite, prepared)
+    completed, states, size = _replay_cases(header, resume, suite, prepared)
+    partial = dict(resume.partial_cases) if resume is not None else {}
     failures: dict[int, AsyncWorkflowCaseFailure] = {}
     jobs = iter(
         (index, case, bound)
@@ -236,30 +311,33 @@ async def _collect_cases(
     async def worker() -> None:
         nonlocal size
         for index, case, bound in jobs:
+            state = states.pop(index, None)
+            if state is None and keep_partial_cases:
+                state = _workflow_state(bound, None)
             try:
-                trace = await run_tool_workflow_async(
-                    bound,
-                    executor=limited,
-                    tool_parallelism=parallelism,
-                    tool_timeout=timeout,
-                )
+                trace = await _finish_case(bound, state, limited, parallelism, timeout)
             except (AsyncToolTimeoutError, AsyncToolResultMismatchError) as error:
                 if not collect_failures:
                     raise
                 failures[index] = _case_failure(index, case.id, error)
+                if keep_partial_cases:
+                    _keep_attempt_prefix(
+                        index, state, header, completed, partial, on_checkpoint
+                    )
                 continue
             observed = _case_result(case, trace)
             size = _evaluation_size(size, observed)
             completed[index] = observed
+            partial.pop(index, None)
             if on_checkpoint is not None:
-                checkpoint = _snapshot(header, completed)
+                checkpoint = _snapshot(header, completed, partial)
                 _check_report_size(checkpoint.to_dict())
                 on_checkpoint(checkpoint)
 
     pending = len(prepared) - len(completed)
     tasks = [asyncio.create_task(worker()) for _ in range(min(workers, pending))]
     await _gather_or_cancel(tasks)
-    checkpoint = _snapshot(header, completed)
+    checkpoint = _snapshot(header, completed, partial)
     if collect_failures:
         _check_report_size(checkpoint.to_dict())
     report = None

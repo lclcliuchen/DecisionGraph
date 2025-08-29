@@ -15,9 +15,11 @@ from ldp.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
+    bind_tool_workflow,
     collect_tool_workflow_async,
     evaluate_tool_workflow,
     evaluate_tool_workflow_async,
+    iter_tool_workflow,
     verify_tool_workflow_evaluation,
 )
 from ldp.tooling.tools import ToolResult
@@ -201,11 +203,15 @@ def test_async_suite_propagates_tool_deadline_and_drains_its_executor(inputs):
     assert cleaned == started
 
 
-def test_async_collection_isolates_malformed_results_and_deadlines_then_resumes(inputs):
+@pytest.mark.parametrize("retain", [False, True])
+def test_async_collection_isolates_malformed_results_and_deadlines_then_resumes(
+    inputs,
+    retain,
+):
     snapshots = []
     timed_out = []
 
-    async def collect():
+    async def collect(resume=None):
         never = asyncio.Event()
 
         class UnreliableExecutor:
@@ -227,21 +233,23 @@ def test_async_collection_isolates_malformed_results_and_deadlines_then_resumes(
                 executor=UnreliableExecutor(),
                 tool_concurrency=4,
                 tool_timeout=0.05,
+                resume=resume,
                 on_checkpoint=snapshots.append,
+                keep_partial_cases=retain,
             ),
             timeout=2,
         )
 
     partial = asyncio.run(collect())
     assert partial.evaluation is None
-    assert partial.checkpoint == snapshots[0]
+    assert partial.checkpoint == snapshots[-1]
     assert [index for index, _ in partial.checkpoint.cases] == [2]
     assert timed_out == ["workflow-subtotal"]
     bad_price, deadline = partial.failures
     assert bad_price.reason is AsyncWorkflowFailureReason.RESULT_MISMATCH
     assert deadline.reason is AsyncWorkflowFailureReason.TOOL_TIMEOUT
-    assert len(snapshots) == 1
-    assert partial.summary() == {
+    assert len(snapshots) == 1 + int(retain)
+    expected = {
         "suite_sha256": inputs[2].fingerprint,
         "total_cases": 3,
         "completed_cases": 1,
@@ -262,6 +270,19 @@ def test_async_collection_isolates_malformed_results_and_deadlines_then_resumes(
             },
         ],
     }
+    if retain:
+        [(index, progress)] = partial.checkpoint.partial_cases
+        assert index == 1
+        assert len(progress.attempts) == 1
+        assert [result.call_id for result in progress.attempts[0].tool_results] == [
+            "workflow-read_price",
+            "workflow-read_fee",
+        ]
+        expected["partial_cases"] = [{"index": 1, "case": progress.id, "attempts": 1}]
+    else:
+        assert partial.checkpoint.partial_cases == ()
+        assert "partial_cases" not in partial.checkpoint.to_dict()
+    assert partial.summary() == expected
 
     invoked = []
 
@@ -271,6 +292,12 @@ def test_async_collection_isolates_malformed_results_and_deadlines_then_resumes(
             return tool.execute(call)
 
     restored = AsyncWorkflowSuiteCheckpoint.from_dict(partial.checkpoint.to_dict())
+    if retain:
+        snapshots.clear()
+        failed_again = asyncio.run(collect(resume=restored))
+        assert failed_again.checkpoint == restored
+        assert failed_again.failures == partial.failures
+        assert snapshots == []
     completed = asyncio.run(
         collect_tool_workflow_async(
             *inputs, executor=WorkingExecutor(), resume=restored
@@ -278,9 +305,10 @@ def test_async_collection_isolates_malformed_results_and_deadlines_then_resumes(
     )
     assert completed.failures == ()
     assert completed.checkpoint.complete
+    assert completed.checkpoint.partial_cases == ()
     assert completed.evaluation == evaluate_tool_workflow(*inputs)
     assert [args["right"] for name, args in invoked if name == "multiply"] == [6, 2]
-    assert len(invoked) == 8
+    assert len(invoked) == (6 if retain else 8)
 
 
 def test_async_collection_propagates_unclassified_executor_errors(inputs):
@@ -445,6 +473,56 @@ def test_async_checkpoint_validates_case_binding_before_any_new_execution(inputs
                 *inputs, executor=Unexpected(), resume=wrong_suite
             )
         )
+
+
+def test_async_checkpoint_verifies_all_partial_attempts_before_new_executor_calls(
+    inputs,
+):
+    episode, workflow, suite = inputs
+    case = suite.cases[1]
+    bound = bind_tool_workflow(
+        replace(episode, id=case.id), workflow, dict(case.inputs)
+    )
+    progress = next(iter_tool_workflow(bound))
+    checkpoint = AsyncWorkflowSuiteCheckpoint(
+        episode.fingerprint,
+        workflow.fingerprint,
+        suite.fingerprint,
+        len(suite.cases),
+        (),
+        ((1, progress),),
+    )
+    original = checkpoint.to_dict()
+    assert AsyncWorkflowSuiteCheckpoint.from_dict(original) == checkpoint
+
+    changed = checkpoint.to_dict()
+    changed["partial_cases"][0]["progress"]["attempts"][0]["tool_results"][0][
+        "value"
+    ] = 9
+    wrong_result = AsyncWorkflowSuiteCheckpoint.from_dict(changed)
+
+    class Unexpected:
+        async def execute(self, _tool, _call):
+            pytest.fail("new tool call happened before the partial-case replay")
+
+    with pytest.raises(ReplayMismatchError, match="attempt 1 differs"):
+        asyncio.run(
+            evaluate_tool_workflow_async(
+                *inputs, executor=Unexpected(), resume=wrong_result
+            )
+        )
+
+    trace = evaluate_tool_workflow(*inputs).results[1].trace
+    overlapping = {**original, "cases": [{"index": 1, "trace": trace.to_dict()}]}
+    with pytest.raises(FormatError, match="indices must be disjoint"):
+        AsyncWorkflowSuiteCheckpoint.from_dict(overlapping)
+    duplicate = {**original, "partial_cases": original["partial_cases"] * 2}
+    with pytest.raises(FormatError, match="partial case indices must be unique"):
+        AsyncWorkflowSuiteCheckpoint.from_dict(duplicate)
+    incomplete = checkpoint.to_dict()
+    incomplete["partial_cases"][0]["progress"]["attempts"] = []
+    with pytest.raises(FormatError, match="require nonempty incomplete attempts"):
+        AsyncWorkflowSuiteCheckpoint.from_dict(incomplete)
 
 
 @pytest.mark.parametrize(
