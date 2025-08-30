@@ -1,5 +1,6 @@
 """Collect completed inventory cases and resume after isolated executor failures."""
 
+import argparse
 import asyncio
 import json
 from pathlib import Path
@@ -35,7 +36,16 @@ class InventoryExecutor:
         return tool.execute(call)
 
 
-async def exercise() -> dict[str, object]:
+class RecoveryExecutor:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def execute(self, tool: ToolSpec, call: ToolCall, /) -> ToolResult:
+        self.calls += 1
+        return tool.execute(call)
+
+
+async def exercise(keep_partial_cases: bool) -> tuple[dict[str, object], int]:
     examples = Path(__file__).resolve().parent
     episode = ToolEpisode.from_dict(
         json.loads((examples / "inventory.workflow-episode.json").read_bytes())
@@ -55,13 +65,26 @@ async def exercise() -> dict[str, object]:
         case_workers=4,
         tool_concurrency=4,
         tool_timeout=0.1,
+        keep_partial_cases=keep_partial_cases,
     )
     serialized = json.dumps(partial.checkpoint.to_dict())
     checkpoint = AsyncWorkflowSuiteCheckpoint.from_dict(json.loads(serialized))
-    report = await evaluate_tool_workflow_async(*inputs, resume=checkpoint)
+    executor = RecoveryExecutor()
+    report = await evaluate_tool_workflow_async(
+        *inputs, resume=checkpoint, executor=executor
+    )
     verify_tool_workflow_evaluation(*inputs, report.to_dict())
-    return {"collection": partial.summary(), "recovered": report.summary()}
+    return {
+        "collection": partial.summary(),
+        "recovered": report.summary(),
+    }, executor.calls
 
 
 if __name__ == "__main__":
-    print(json.dumps(asyncio.run(exercise()), sort_keys=True))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--keep-partial-cases", action="store_true")
+    options = parser.parse_args()
+    summary, recovery_calls = asyncio.run(exercise(options.keep_partial_cases))
+    if options.keep_partial_cases:
+        summary["recovery_executor_calls"] = recovery_calls
+    print(json.dumps(summary, sort_keys=True))
