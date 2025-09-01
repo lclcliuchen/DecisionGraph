@@ -296,11 +296,19 @@ propagate after the active work is cleaned up.
 
 ```sh
 python examples/collect_workflows_async.py
+python examples/collect_workflows_async.py --keep-partial-cases
 ```
 
 The example records one price mismatch and one stock timeout. Two cases
 finish on the first pass. The recovered suite verifies all four cases
 and preserves the expected missing-price result.
+
+Pass `keep_partial_cases=True` to retain completed attempts inside a
+failed case. Resume verifies every saved prefix before dispatching new
+calls. Calls in a failed group resume together at the first unverified
+attempt. In the second command, the central case retains its stock and
+eligibility steps. Recovery needs six executor calls across the two
+pending cases, compared with eight when both cases start from the beginning.
 
 #### Inspect failed task requirements
 
