@@ -13,9 +13,10 @@ from .adaptive import (
     AdaptivePolicySettings,
     verify_adaptive_policy,
 )
+from .experiment import ReplayMismatch
 from .formats import encode
 from .policy import PolicyEnvironment, _sample_trajectory, _verify_trajectory
-from .policy_records import MAX_POLICY_SEED, PolicyEpisode
+from .policy_records import MAX_POLICY_SEED, PolicyEpisode, _digest
 from .records import write_traces
 from .values import FormatError, integer
 
@@ -62,6 +63,61 @@ class AdaptiveRolloutPolicy:
         )
 
 
+def _checked_cohort(
+    policy: AdaptiveRolloutPolicy, path: Path, expected: str | None
+) -> tuple[tuple[PolicyEpisode, ...], dict[str, object]]:
+    from .policy_trace_corpus import _read_file
+
+    if expected is not None:
+        _digest(expected, "expected source SHA-256")
+    episodes, digest = _read_file(path, policy)
+    if expected is not None and digest != expected:
+        raise ReplayMismatch(
+            f"{path}: policy trace source SHA-256 differs from expected digest"
+        )
+    return episodes, {
+        "graph_sha256": policy.fingerprint,
+        "settings_sha256": policy.plan.settings_fingerprint,
+        "source_trace_sha256": digest,
+    }
+
+
+def compare_adaptive_rollouts(
+    baseline: AdaptiveRolloutPolicy,
+    candidate: AdaptiveRolloutPolicy,
+    baseline_trace: str | Path,
+    candidate_trace: str | Path,
+    *,
+    expected_source_sha256: str | None = None,
+    expected_candidate_source_sha256: str | None = None,
+) -> dict[str, object]:
+    """Pair verified logs from two plans on the same environment and horizon."""
+    from .policy_trace_compare import _compare_verified
+
+    if baseline.environment.fingerprint != candidate.environment.fingerprint:
+        raise ReplayMismatch("adaptive plans have different environment fingerprints")
+    if baseline.plan.horizon != candidate.plan.horizon:
+        raise ReplayMismatch("adaptive plans have different effective horizons")
+    first, first_source = _checked_cohort(
+        baseline, Path(baseline_trace), expected_source_sha256
+    )
+    second, second_source = _checked_cohort(
+        candidate, Path(candidate_trace), expected_candidate_source_sha256
+    )
+    result = _compare_verified(
+        first,
+        second,
+        environment_sha256=baseline.environment.fingerprint,
+        baseline_source=first_source,
+        candidate_source=second_source,
+    )
+    return {
+        **result,
+        "schema": "ldp.adaptive-policy-trace-comparison.v2",
+        "horizon": baseline.plan.horizon,
+    }
+
+
 def _commands() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m ldp.adaptive_rollouts", description=__doc__
@@ -80,6 +136,27 @@ def _commands() -> argparse.ArgumentParser:
     sample.add_argument("--seed", type=int, default=0)
     verify.add_argument(
         "--expected-source-sha256", help="require this SHA-256 of the raw trace bytes"
+    )
+    compare = commands.add_parser(
+        "compare", help="compare two verified plans on shared seeds"
+    )
+    for field in (
+        "environment",
+        "baseline_settings",
+        "baseline_report",
+        "baseline_trace",
+        "candidate_settings",
+        "candidate_report",
+        "candidate_trace",
+    ):
+        compare.add_argument(field, type=Path)
+    compare.add_argument(
+        "--expected-source-sha256",
+        help="require this SHA-256 of the raw baseline trace bytes",
+    )
+    compare.add_argument(
+        "--expected-candidate-source-sha256",
+        help="require this SHA-256 of the raw candidate trace bytes",
     )
     return parser
 
@@ -100,9 +177,24 @@ def _load_policy(
     )
 
 
-def _run(options: argparse.Namespace) -> dict[str, int]:
+def _run(options: argparse.Namespace) -> dict[str, object]:
     from .cli import _MAX_SAMPLED_EPISODES, _policy_trace_records, _protect_inputs
 
+    if options.command == "compare":
+        baseline = _load_policy(
+            options.environment, options.baseline_settings, options.baseline_report
+        )
+        candidate = _load_policy(
+            options.environment, options.candidate_settings, options.candidate_report
+        )
+        return compare_adaptive_rollouts(
+            baseline,
+            candidate,
+            options.baseline_trace,
+            options.candidate_trace,
+            expected_source_sha256=options.expected_source_sha256,
+            expected_candidate_source_sha256=options.expected_candidate_source_sha256,
+        )
     policy = _load_policy(options.environment, options.settings, options.report)
     if options.command == "sample":
         count = integer(options.count, "episode count", 1, _MAX_SAMPLED_EPISODES)

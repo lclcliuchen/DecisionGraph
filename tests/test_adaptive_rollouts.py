@@ -8,12 +8,12 @@ from random import Random
 import pytest
 
 from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_rollouts import AdaptiveRolloutPolicy, main
+from ldp.adaptive_rollouts import AdaptiveRolloutPolicy, compare_adaptive_rollouts, main
 from ldp.experiment import ReplayMismatch
 from ldp.formats import decode, document_hash
 from ldp.policy import PolicyEnvironment
 from ldp.policy_records import MAX_POLICY_SEED, PolicyEpisode
-from ldp.records import write_document
+from ldp.records import write_document, write_traces
 from ldp.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -228,3 +228,141 @@ def test_adaptive_cli_bounds_episode_count_for_verification(
     failure = capsys.readouterr()
     assert "exceeds 2 episodes" in failure.err
     assert not failure.out
+
+
+def test_adaptive_comparison_pairs_seeds_and_checks_both_raw_sources(
+    adaptive, tmp_path
+):
+    environment, settings, saved = adaptive
+    baseline = AdaptiveRolloutPolicy(environment, settings, saved)
+    restricted = replace(settings, available_actions=(("loop", ("stop",)),))
+    plan = solve_adaptive_policy(environment, restricted)
+    candidate = AdaptiveRolloutPolicy(environment, restricted, plan.to_dict())
+    before, after = tmp_path / "baseline.jsonl", tmp_path / "candidate.jsonl"
+    write_traces(
+        before,
+        (
+            baseline.sample(f"before-{index}", seed=seed)
+            for index, seed in enumerate((0, 3, 7, 3))
+        ),
+    )
+    write_traces(
+        after,
+        (
+            candidate.sample(f"after-{index}", seed=seed)
+            for index, seed in enumerate((3, 0, 11, 0))
+        ),
+    )
+    left, right = (
+        sha256(before.read_bytes()).hexdigest(),
+        sha256(after.read_bytes()).hexdigest(),
+    )
+    report = compare_adaptive_rollouts(
+        baseline,
+        candidate,
+        before,
+        after,
+        expected_source_sha256=left,
+        expected_candidate_source_sha256=right,
+    )
+    assert report["schema"] == "ldp.adaptive-policy-trace-comparison.v2"
+    assert report["horizon"] == 2
+    assert report["paired_episodes"] == 2
+    assert [item["seed"] for item in report["pairs"]] == [0, 3]
+    assert [item["return_change"] for item in report["pairs"]] == [1.5, -1.0]
+    assert report["mean_return_change"] == 0.25
+    assert report["standard_error"] == pytest.approx(1.25)
+    assert report["baseline_only"] == [{"seed": 7, "id": "before-2"}]
+    assert report["candidate_only"] == [{"seed": 11, "id": "after-2"}]
+    assert report["baseline"]["repeated_seeds"] == [
+        {
+            "seed": 3,
+            "included_id": "before-1",
+            "excluded_ids": ["before-3"],
+        }
+    ]
+    assert report["candidate"]["repeated_seeds"] == [
+        {
+            "seed": 0,
+            "included_id": "after-1",
+            "excluded_ids": ["after-3"],
+        }
+    ]
+    assert report["baseline"]["settings_sha256"] == settings.fingerprint
+    assert report["candidate"]["settings_sha256"] == restricted.fingerprint
+    assert report["baseline"]["source_trace_sha256"] == left
+    assert report["candidate"]["source_trace_sha256"] == right
+
+    after.write_bytes(after.read_bytes().replace(b"\n", b"\r\n"))
+    with pytest.raises(
+        ReplayMismatch, match=r"candidate\.jsonl: policy trace source SHA-256 differs"
+    ):
+        compare_adaptive_rollouts(
+            baseline,
+            candidate,
+            before,
+            after,
+            expected_source_sha256=left,
+            expected_candidate_source_sha256=right,
+        )
+
+
+def test_adaptive_comparison_rejects_incompatible_inputs_before_opening_logs(
+    adaptive, tmp_path
+):
+    environment, settings, saved = adaptive
+    baseline = AdaptiveRolloutPolicy(environment, settings, saved)
+    short = replace(settings, max_depth=1)
+    short_plan = solve_adaptive_policy(environment, short)
+    candidate = AdaptiveRolloutPolicy(environment, short, short_plan.to_dict())
+    missing = tmp_path / "missing.jsonl"
+    with pytest.raises(ReplayMismatch, match="different effective horizons"):
+        compare_adaptive_rollouts(baseline, candidate, missing, missing)
+
+    other = _environment({"stop": {"reward": 1, "next": None}})
+    other_plan = solve_adaptive_policy(other, settings)
+    candidate = AdaptiveRolloutPolicy(other, settings, other_plan.to_dict())
+    with pytest.raises(ReplayMismatch, match="different environment fingerprints"):
+        compare_adaptive_rollouts(baseline, candidate, missing, missing)
+
+
+def test_adaptive_compare_command_replays_two_sealed_service_plans(
+    adaptive_files,
+    tmp_path,
+    capsys,
+):
+    _, first_trace, args = adaptive_files
+    assert main(("sample", *args, "--count", "8")) == 0
+    capsys.readouterr()
+    environment = PolicyEnvironment.from_dict(decode(Path(args[0]).read_bytes()))
+    baseline = AdaptivePolicySettings.from_dict(decode(Path(args[1]).read_bytes()))
+    restricted = replace(
+        baseline, available_actions=((environment.initial, ("defer",)),)
+    )
+    candidate_plan = solve_adaptive_policy(environment, restricted)
+    candidate_settings = tmp_path / "candidate-settings.json"
+    candidate_report = tmp_path / "candidate-plan.json"
+    candidate_trace = tmp_path / "candidate.jsonl"
+    write_document(candidate_settings, restricted.to_dict())
+    write_document(candidate_report, candidate_plan.to_dict())
+    candidate_args = (
+        args[0],
+        *map(str, (candidate_settings, candidate_report, candidate_trace)),
+    )
+    assert main(("sample", *candidate_args, "--count", "8")) == 0
+    capsys.readouterr()
+    assert (
+        main((
+            "compare",
+            *args,
+            *candidate_args[1:],
+            "--expected-source-sha256",
+            sha256(first_trace.read_bytes()).hexdigest(),
+            "--expected-candidate-source-sha256",
+            sha256(candidate_trace.read_bytes()).hexdigest(),
+        ))
+        == 0
+    )
+    report = decode(capsys.readouterr().out.encode())
+    assert report["paired_episodes"] == 8
+    assert report["candidate"]["graph_sha256"] == candidate_plan.fingerprint

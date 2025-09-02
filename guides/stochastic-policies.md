@@ -669,6 +669,15 @@ The sampler accepts consecutive unsigned 64-bit seeds and writes up to
 4,096 episodes. Verification supports the same episode count and accepts
 `--expected-source-sha256` for the raw JSONL.
 
+To compare two saved plans, run
+`python -m ldp.adaptive_rollouts compare ENV BASE_SETTINGS BASE_REPORT BASE_TRACE CANDIDATE_SETTINGS CANDIDATE_REPORT CANDIDATE_TRACE`.
+The plans must verify against the same environment and have the same
+effective horizon. Each trace is replayed with its own plan and eligible
+actions. The comparison pairs the first episode for each shared seed,
+reports repeated and unmatched seeds, and measures candidate minus
+baseline return. Pass `--expected-source-sha256` and
+`--expected-candidate-source-sha256` to pin the two original files.
+
 Pass the verified `AdaptiveRolloutPolicy` to
 `policy_return_distribution` to inspect the exact return probabilities
 and lower tail of the plan. The calculation follows its selected action

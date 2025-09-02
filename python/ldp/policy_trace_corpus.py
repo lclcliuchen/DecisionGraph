@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Protocol
 
 from .decision import DecisionGraph
 from .experiment import ReplayMismatch
@@ -34,8 +34,12 @@ _MAX_TRACE_BYTES = 32 * 1024 * 1024
 _MAX_TRACE_EPISODES = 4096
 
 
+class _TraceVerifier(Protocol):
+    def verify(self, trace: PolicyEpisode) -> None: ...
+
+
 def _read_episodes(
-    source: BinaryIO, policy: PolicyDistribution
+    source: BinaryIO, policy: _TraceVerifier
 ) -> tuple[tuple[PolicyEpisode, ...], str]:
     episodes: list[PolicyEpisode] = []
     identities: set[str] = set()
@@ -71,7 +75,7 @@ def _read_episodes(
 
 
 def _read_file(
-    path: Path, policy: PolicyDistribution
+    path: Path, policy: _TraceVerifier
 ) -> tuple[tuple[PolicyEpisode, ...], str]:
     with open_trace_source(
         path,

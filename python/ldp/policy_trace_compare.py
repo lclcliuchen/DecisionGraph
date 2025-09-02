@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from math import isfinite
 from statistics import mean
 from typing import TYPE_CHECKING
@@ -17,19 +18,18 @@ if TYPE_CHECKING:
 
 
 def _index(
-    corpus: PolicyTraceCorpus,
+    episodes: Sequence[PolicyEpisode], source: dict[str, object]
 ) -> tuple[dict[int, PolicyEpisode], dict[str, object]]:
     first: dict[int, PolicyEpisode] = {}
     repeated: dict[int, list[str]] = defaultdict(list)
-    for episode in corpus.episodes:
+    for episode in episodes:
         if episode.seed in first:
             repeated[episode.seed].append(episode.id)
         else:
             first[episode.seed] = episode
     binding = {
-        "graph_sha256": corpus.graph_sha256,
-        **corpus._source_binding(),
-        "verified_episodes": len(corpus.episodes),
+        **source,
+        "verified_episodes": len(episodes),
         "distinct_seeds": len(first),
         "repeated_seeds": [
             {
@@ -78,8 +78,31 @@ def compare_policy_traces(
     ):
         raise ReplayMismatch("paired traces have different rollout domains")
 
-    left, left_binding = _index(baseline)
-    right, right_binding = _index(candidate)
+    return _compare_verified(
+        baseline.episodes,
+        candidate.episodes,
+        environment_sha256=baseline.environment_sha256,
+        baseline_source={
+            "graph_sha256": baseline.graph_sha256,
+            **baseline._source_binding(),
+        },
+        candidate_source={
+            "graph_sha256": candidate.graph_sha256,
+            **candidate._source_binding(),
+        },
+    )
+
+
+def _compare_verified(
+    baseline: Sequence[PolicyEpisode],
+    candidate: Sequence[PolicyEpisode],
+    *,
+    environment_sha256: str,
+    baseline_source: dict[str, object],
+    candidate_source: dict[str, object],
+) -> dict[str, object]:
+    left, left_binding = _index(baseline, baseline_source)
+    right, right_binding = _index(candidate, candidate_source)
     pairs = tuple(
         (left[seed], right[seed]) for seed in sorted(left.keys() & right.keys())
     )
@@ -90,7 +113,7 @@ def compare_policy_traces(
     measured = () if unrepresentable else differences
     return {
         "schema": "ldp.policy-trace-comparison.v2",
-        "environment_sha256": baseline.environment_sha256,
+        "environment_sha256": environment_sha256,
         "baseline": left_binding,
         "candidate": right_binding,
         "paired_episodes": len(pairs),
