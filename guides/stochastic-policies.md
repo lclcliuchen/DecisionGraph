@@ -678,6 +678,15 @@ reports repeated and unmatched seeds, and measures candidate minus
 baseline return. Pass `--expected-source-sha256` and
 `--expected-candidate-source-sha256` to pin the two original files.
 
+Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
+to inspect one decision after replaying the trace file. Steps are zero-based.
+The action values and their gaps come from the verified plan. The observed
+outcome's value combines its immediate reward with the discounted plan
+value at its successor. The successor contributes zero for terminal
+outcomes and for the final step. The outcome deviation is that outcome's
+value minus the chosen action's modeled value. These fields use decimal
+strings from the plan's arithmetic.
+
 Pass the verified `AdaptiveRolloutPolicy` to
 `policy_return_distribution` to inspect the exact return probabilities
 and lower tail of the plan. The calculation follows its selected action

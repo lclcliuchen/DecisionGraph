@@ -6,9 +6,11 @@ import argparse
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 from .adaptive import (
+    _CONTEXT,
     AdaptivePolicyReport,
     AdaptivePolicySettings,
     verify_adaptive_policy,
@@ -17,7 +19,7 @@ from .experiment import ReplayMismatch
 from .formats import encode
 from .policy import PolicyEnvironment, _sample_trajectory, _verify_trajectory
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode, _digest
-from .records import write_traces
+from .records import record_id, write_traces
 from .values import FormatError, integer
 
 
@@ -61,6 +63,79 @@ class AdaptiveRolloutPolicy:
             self.environment.fingerprint,
             lambda: self.sample(trace.id, seed=trace.seed),
         )
+
+    def explain(
+        self, trace: PolicyEpisode, *, step: int | None = None
+    ) -> dict[str, object]:
+        """Explain the sealed decision and sampled outcome of a verified episode."""
+        self.verify(trace)
+        return _explain_verified(self, trace, step)
+
+
+def _decimal_text(value: Decimal) -> str:
+    return str(value.normalize()) if value else "0"
+
+
+def _explain_step(
+    policy: AdaptiveRolloutPolicy, trace: PolicyEpisode, ordinal: int
+) -> dict[str, object]:
+    observed = trace.steps[ordinal]
+    decision = policy.plan.decision(observed.state, ordinal)
+    selected = Decimal(decision.selected.comparison_value)
+    if observed.next_state is None:
+        continuation = Decimal(0)
+        ending = "terminal"
+    elif ordinal + 1 == policy.plan.horizon:
+        continuation = Decimal(0)
+        ending = "horizon"
+    else:
+        next_action = policy.plan.decision(observed.next_state, ordinal + 1).selected
+        continuation = Decimal(next_action.comparison_value)
+        ending = None
+    discount = Decimal(policy.environment.discount)
+    outcome_value = discount.fma(continuation, Decimal(observed.reward))
+    return {
+        "step": ordinal,
+        "observed": observed.to_dict(),
+        "ending": ending,
+        "chosen_expected_return": _decimal_text(selected),
+        "outcome_continuation_return": _decimal_text(continuation),
+        "outcome_expected_return": _decimal_text(outcome_value),
+        "outcome_deviation": _decimal_text(outcome_value - selected),
+        "actions": [
+            {
+                **score.to_dict(),
+                "value_gap_from_chosen": _decimal_text(
+                    selected - Decimal(score.comparison_value)
+                ),
+            }
+            for score in decision.actions
+        ],
+    }
+
+
+def _explain_verified(
+    policy: AdaptiveRolloutPolicy, trace: PolicyEpisode, step: int | None
+) -> dict[str, object]:
+    ordinals = (
+        range(len(trace.steps))
+        if step is None
+        else (integer(step, "adaptive trace step", 0, len(trace.steps) - 1),)
+    )
+    with localcontext(_CONTEXT):
+        steps = [_explain_step(policy, trace, ordinal) for ordinal in ordinals]
+    return {
+        "schema": "ldp.adaptive-policy-episode-explanation.v2",
+        "policy_sha256": policy.fingerprint,
+        "environment_sha256": policy.environment.fingerprint,
+        "settings_sha256": policy.plan.settings_fingerprint,
+        "episode_id": trace.id,
+        "seed": trace.seed,
+        "discounted_return": trace.discounted_return,
+        "termination": "terminal" if trace.terminated else "horizon",
+        "horizon": policy.plan.horizon,
+        "steps": steps,
+    }
 
 
 def _checked_cohort(
@@ -129,14 +204,21 @@ def _commands() -> argparse.ArgumentParser:
     verify = commands.add_parser(
         "verify", help="verify recorded episodes and their plan"
     )
-    for command in (sample, verify):
+    explain = commands.add_parser(
+        "explain", help="explain the decisions in a verified episode"
+    )
+    for command in (sample, verify, explain):
         for field in ("environment", "settings", "report", "trace"):
             command.add_argument(field, type=Path)
     sample.add_argument("--count", type=int, default=1)
     sample.add_argument("--seed", type=int, default=0)
-    verify.add_argument(
-        "--expected-source-sha256", help="require this SHA-256 of the raw trace bytes"
-    )
+    for command in (verify, explain):
+        command.add_argument(
+            "--expected-source-sha256",
+            help="require this SHA-256 of the raw trace bytes",
+        )
+    explain.add_argument("--episode", required=True, help="recorded episode ID")
+    explain.add_argument("--step", type=int, help="zero-based decision step")
     compare = commands.add_parser(
         "compare", help="compare two verified plans on shared seeds"
     )
@@ -209,6 +291,18 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
             for offset in range(count)
         )
         return {"written": write_traces(options.trace, episodes)}
+    if options.command == "explain":
+        identity = record_id(options.episode)
+        cohort, source = _checked_cohort(
+            policy, options.trace, options.expected_source_sha256
+        )
+        for episode in cohort:
+            if episode.id == identity:
+                return {
+                    **_explain_verified(policy, episode, options.step),
+                    "source_trace_sha256": source["source_trace_sha256"],
+                }
+        raise FormatError(f"adaptive traces have no episode {identity!r}")
     verified = 0
     for line, episode in _policy_trace_records(
         options.trace, expected_source_sha256=options.expected_source_sha256

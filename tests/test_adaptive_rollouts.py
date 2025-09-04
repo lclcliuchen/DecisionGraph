@@ -10,7 +10,7 @@ import pytest
 from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
 from ldp.adaptive_rollouts import AdaptiveRolloutPolicy, compare_adaptive_rollouts, main
 from ldp.experiment import ReplayMismatch
-from ldp.formats import decode, document_hash
+from ldp.formats import decode, document_hash, encode
 from ldp.policy import PolicyEnvironment
 from ldp.policy_records import MAX_POLICY_SEED, PolicyEpisode
 from ldp.records import write_document, write_traces
@@ -99,6 +99,11 @@ def test_adaptive_trace_keeps_final_reward_and_live_state_at_plan_cutoff():
     assert sum(step.reward for step in trace.steps) == 4
     assert policy.plan.summary()["truncation_probability"] == pytest.approx(4 / 9)
     policy.verify(trace)
+    last = policy.explain(trace, step=1)["steps"][0]
+    assert last["ending"] == "horizon"
+    assert last["outcome_continuation_return"] == "0"
+    assert last["outcome_expected_return"] == "2"
+    assert last["outcome_deviation"] == "1"
 
 
 def test_adaptive_policy_requires_recomputed_plan_not_only_self_consistent_seal(
@@ -137,6 +142,41 @@ def test_adaptive_verify_detects_changed_trace_fields_and_invalid_seed(adaptive)
         policy.verify(replace(trace, discounted_return=10))
     with pytest.raises(FormatError, match="policy seed must be an integer"):
         policy.sample("invalid-seed", seed=-1)
+
+
+def test_adaptive_explanation_distinguishes_action_values_from_observed_outcomes(
+    adaptive,
+):
+    policy = AdaptiveRolloutPolicy(*adaptive)
+    early = policy.explain(policy.sample("early", seed=0))
+    terminal = early["steps"][0]
+    assert early["termination"] == "terminal"
+    assert terminal["ending"] == "terminal"
+    assert terminal["outcome_continuation_return"] == "0"
+    assert terminal["chosen_expected_return"] == "1.875"
+    assert terminal["outcome_expected_return"] == "0"
+    assert terminal["outcome_deviation"] == "-1.875"
+    assert {
+        item["action"]: item["value_gap_from_chosen"] for item in terminal["actions"]
+    } == {
+        "gain": "0",
+        "stop": "0.375",
+    }
+
+    trace = policy.sample("continued", seed=3)
+    through = policy.explain(trace)["steps"][0]
+    assert through["ending"] is None
+    assert through["outcome_continuation_return"] == "1.5"
+    assert through["outcome_expected_return"] == "2.5"
+    assert through["outcome_deviation"] == "0.625"
+    last = policy.explain(trace, step=1)["steps"][0]
+    assert last["observed"]["action"] == "stop"
+    assert last["outcome_deviation"] == "0"
+    with pytest.raises(FormatError, match="adaptive trace step must be an integer"):
+        policy.explain(trace, step=2)
+    changed = replace(trace, steps=(replace(trace.steps[0], reward=9), trace.steps[1]))
+    with pytest.raises(ReplayMismatch, match="step 1 differs"):
+        policy.explain(changed, step=1)
 
 
 def test_adaptive_rollouts_execute_the_checked_in_weighted_service_plan():
@@ -366,3 +406,39 @@ def test_adaptive_compare_command_replays_two_sealed_service_plans(
     report = decode(capsys.readouterr().out.encode())
     assert report["paired_episodes"] == 8
     assert report["candidate"]["graph_sha256"] == candidate_plan.fingerprint
+
+
+def test_adaptive_explain_command_verifies_full_source_before_selecting(
+    adaptive_files, capsys
+):
+    _, trace, args = adaptive_files
+    assert main(("sample", *args, "--count", "3")) == 0
+    capsys.readouterr()
+    raw = trace.read_bytes()
+    digest = sha256(raw).hexdigest()
+    arguments = (
+        "explain",
+        *args,
+        "--episode",
+        "episode-1",
+        "--step",
+        "0",
+        "--expected-source-sha256",
+        digest,
+    )
+    assert main(arguments) == 0
+    response = decode(capsys.readouterr().out.encode())
+    assert response["episode_id"] == "episode-1"
+    assert response["schema"] == "ldp.adaptive-policy-episode-explanation.v2"
+    assert response["source_trace_sha256"] == digest
+    assert [step["step"] for step in response["steps"]] == [0]
+
+    *first, last = raw.splitlines(keepends=True)
+    corrupt = decode(last)
+    corrupt["discounted_return"] += 1
+    trace.write_bytes(b"".join(first) + (encode(corrupt) + "\n").encode("ascii"))
+    assert main(arguments) == 1
+    rejected = capsys.readouterr()
+    assert "episode-3" in rejected.err
+    assert "different discounted return" in rejected.err
+    assert not rejected.out
