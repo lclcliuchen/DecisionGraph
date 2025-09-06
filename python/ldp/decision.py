@@ -7,7 +7,7 @@ import math
 import operator
 from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from itertools import starmap
 from pathlib import Path
 from types import MappingProxyType
@@ -109,6 +109,7 @@ class _Node:
     literal: Value | None = None
     input_name: str | None = None
     input_kind: Kind | None = None
+    reused_from: str | None = field(default=None, compare=False, repr=False)
 
 
 def _parse_node(raw: object) -> _Node:
@@ -191,6 +192,24 @@ def _infer_node_kinds(
     return inputs, kinds
 
 
+def _share_numeric_operations(ordered: tuple[_Node, ...]) -> tuple[_Node, ...]:
+    expressions: dict[tuple[str, tuple[str, ...]], str] = {}
+    aliases: dict[str, str] = {}
+    compiled = []
+    for node in ordered:
+        if node.dependencies and _RULES[node.operation].returns is Kind.NUMBER:
+            key = (
+                node.operation,
+                tuple(aliases.get(name, name) for name in node.dependencies),
+            )
+            representative = expressions.setdefault(key, node.name)
+            if representative != node.name:
+                aliases[node.name] = representative
+                node = replace(node, reused_from=representative)
+        compiled.append(node)
+    return tuple(compiled)
+
+
 @dataclass(frozen=True, slots=True)
 class DecisionGraph:
     """A compiled graph whose nodes have fixed scalar input and output types."""
@@ -237,7 +256,7 @@ class DecisionGraph:
             MappingProxyType({
                 alias: kinds[node_id] for alias, node_id in outputs.items()
             }),
-            ordered,
+            _share_numeric_operations(ordered),
             MappingProxyType(outputs),
         )
 
@@ -249,7 +268,7 @@ class DecisionGraph:
         except FormatError as error:
             raise FormatError(f"{path}: {error}") from error
 
-    def evaluate(self, inputs: Mapping[str, object]) -> Evaluation:
+    def _validated_inputs(self, inputs: Mapping[str, object]) -> Mapping[str, Value]:
         supplied = scalar_fields(inputs, "inputs")
         if missing := self.input_kinds.keys() - supplied.keys():
             raise EvaluationError(f"missing inputs: {', '.join(sorted(missing))}")
@@ -261,21 +280,25 @@ class DecisionGraph:
                 raise EvaluationError(
                     f"input {name!r} expects {expected}, got {actual}"
                 )
+        return supplied
 
+    def evaluate(self, inputs: Mapping[str, object]) -> Evaluation:
+        supplied = self._validated_inputs(inputs)
         values: dict[str, Value] = {}
         for node in self._nodes:
             if node.input_name is not None:
                 result = supplied[node.input_name]
             elif node.literal is not None:
                 result = node.literal
+            elif node.reused_from is not None:
+                result = values[node.reused_from]
             else:
                 try:
-                    result = scalar(
-                        _RULES[node.operation].apply(
-                            *(values[key] for key in node.dependencies)
-                        ),
-                        f"node {node.name!r} result",
+                    result = _RULES[node.operation].apply(
+                        *(values[key] for key in node.dependencies)
                     )
+                    if type(result) is not float or not math.isfinite(result):
+                        result = scalar(result, f"node {node.name!r} result")
                 except (ArithmeticError, FormatError) as error:
                     raise EvaluationError(
                         f"node {node.name!r} failed: {error}"

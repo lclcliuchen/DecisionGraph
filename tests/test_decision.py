@@ -1,8 +1,19 @@
 import math
+from dataclasses import replace
+from functools import partial
 
 import pytest
 
-from ldp import DecisionGraph, EvaluationError, FormatError, Kind
+from ldp import (
+    DecisionGraph,
+    EvaluationError,
+    FormatError,
+    Kind,
+    ReverseGradient,
+    decision,
+    directional_derivatives,
+)
+from ldp.formats import document_hash
 
 
 def spec(nodes, output="result"):
@@ -84,3 +95,110 @@ class TestDecisionGraph:
         result = graph.evaluate({})
         assert result.outputs["value"] is False
         assert len(result.steps) == 2_001
+
+
+def test_shared_numeric_operations_preserve_the_trace_and_literal_gradients(
+    monkeypatch,
+):
+    nodes = [
+        {"id": "total", "op": "add", "args": ["left", "right"]},
+        {"id": "input", "op": "input", "name": "x", "type": "number"},
+        {"id": "gain", "op": "literal", "value": 1.5},
+        {"id": "other_gain", "op": "literal", "value": 1.5},
+        {"id": "first", "op": "exp", "args": ["input"]},
+        {"id": "second", "op": "exp", "args": ["input"]},
+        {"id": "left", "op": "multiply", "args": ["first", "gain"]},
+        {"id": "right", "op": "multiply", "args": ["second", "gain"]},
+        {"id": "independent", "op": "multiply", "args": ["first", "other_gain"]},
+    ]
+    declaration = {**spec(nodes), "outputs": {"total": "total", "other": "independent"}}
+    graph = DecisionGraph.from_dict(declaration)
+    used = []
+
+    def record(operation, apply, *values):
+        used.append(operation)
+        return apply(*values)
+
+    for operation in ("exp", "multiply"):
+        original = decision._RULES[operation]
+        monkeypatch.setitem(
+            decision._RULES,
+            operation,
+            replace(original, apply=partial(record, operation, original.apply)),
+        )
+
+    case = {"x": 0}
+    actual = graph.evaluate(case)
+    assert graph.fingerprint == document_hash(declaration)
+    assert actual.outputs == {"total": 3.0, "other": 1.5}
+    assert [(step.node, step.value) for step in actual.steps] == [
+        ("input", 0.0),
+        ("gain", 1.5),
+        ("other_gain", 1.5),
+        ("first", 1.0),
+        ("second", 1.0),
+        ("left", 1.5),
+        ("independent", 1.5),
+        ("right", 1.5),
+        ("total", 3.0),
+    ]
+    assert used == ["exp", "multiply", "multiply"]
+    assert directional_derivatives(
+        graph, case, literal_directions={"gain": 1, "other_gain": -1}
+    ) == {"total": 2.0, "other": -1.0}
+    reverse = ReverseGradient(graph, inputs=("x",), literals=("gain", "other_gain"))
+    adjoints = reverse.evaluate(case).pullback({"total": 1, "other": -1})
+    assert adjoints.inputs == {"x": 1.5}
+    assert adjoints.literals == {"gain": 2.0, "other_gain": -1.0}
+
+
+def test_repeated_expressions_keep_signed_zero_and_ordered_operands():
+    nodes = [
+        {"id": "negative_zero", "op": "literal", "value": -0.0},
+        {"id": "positive_zero", "op": "literal", "value": 0.0},
+        {"id": "unit", "op": "literal", "value": 1},
+        {"id": "positive", "op": "multiply", "args": ["positive_zero", "unit"]},
+        {"id": "negative", "op": "multiply", "args": ["negative_zero", "unit"]},
+        {"id": "repeated", "op": "multiply", "args": ["negative_zero", "unit"]},
+        {"id": "increment", "op": "subtract", "args": ["unit", "negative"]},
+        {"id": "decrement", "op": "subtract", "args": ["negative", "unit"]},
+    ]
+    outputs = {
+        name: name
+        for name in ("positive", "negative", "repeated", "increment", "decrement")
+    }
+    actual = DecisionGraph.from_dict({**spec(nodes), "outputs": outputs}).evaluate({})
+    assert math.copysign(1, actual.outputs["positive"]) == 1
+    assert math.copysign(1, actual.outputs["negative"]) == -1
+    assert math.copysign(1, actual.outputs["repeated"]) == -1
+    assert actual.outputs["increment"] == 1
+    assert actual.outputs["decrement"] == -1
+
+
+@pytest.mark.parametrize(
+    ("operation", "number", "message"),
+    [
+        ("multiply", 1e308, "result must be a finite number, boolean, or string"),
+        ("divide", 0, "float division by zero"),
+    ],
+)
+def test_duplicate_invalid_operation_keeps_the_first_node_error(
+    operation, number, message
+):
+    args = ["x", "factor"] if operation == "multiply" else ["factor", "x"]
+    graph = DecisionGraph.from_dict(
+        spec([
+            {"id": "x", "op": "input", "name": "x", "type": "number"},
+            {"id": "factor", "op": "literal", "value": 2},
+            {"id": "take_first", "op": "literal", "value": True},
+            {"id": "first", "op": operation, "args": args},
+            {"id": "second", "op": operation, "args": args},
+            {
+                "id": "result",
+                "op": "select",
+                "args": ["take_first", "factor", "second"],
+            },
+        ])
+    )
+    with pytest.raises(EvaluationError, match=f"node 'first' failed: .*{message}"):
+        graph.evaluate({"x": number})
