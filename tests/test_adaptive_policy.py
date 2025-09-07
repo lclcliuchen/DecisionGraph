@@ -25,6 +25,7 @@ from ldp.cli import main
 from ldp.decision import EvaluationError
 from ldp.experiment import ReplayMismatch
 from ldp.policy import PolicyEnvironment
+from ldp.policy_return_distribution import policy_return_distribution
 from ldp.search import BeamSearchSettings, search_policy_environment
 from ldp.values import FormatError
 
@@ -207,6 +208,109 @@ def test_adaptive_policy_mask_rejects_unknown_names(state, action, expected):
     )
     settings = AdaptivePolicySettings(2, 2, 2, ((state, (action,)),))
     with pytest.raises(FormatError, match=expected):
+        solve_adaptive_policy(environment, settings)
+
+
+def test_adaptive_step_masks_change_sealed_execution_and_return_risk():
+    raw = _environment(
+        {
+            "start": {
+                "hold": {"reward": 2, "next": "start"},
+                "stop": {"reward": 1, "next": None},
+            },
+        },
+        horizon=3,
+        discount=0.5,
+    )
+    environment = PolicyEnvironment.from_dict(raw)
+    base = AdaptivePolicySettings(3, 3, 6, (("start", ("hold", "stop")),))
+    assert "available_actions_by_step" not in base.to_dict()
+    scheduled = AdaptivePolicySettings.from_dict({
+        **base.to_dict(),
+        "available_actions_by_step": {
+            "2": {"start": ["stop", "hold"]},
+            "1": {"start": ["stop"]},
+        },
+    })
+    assert scheduled.to_dict()["available_actions_by_step"] == {
+        "1": {"start": ["stop"]},
+        "2": {"start": ["hold", "stop"]},
+    }
+    assert scheduled.fingerprint != base.fingerprint
+    original = solve_adaptive_policy(environment, base)
+    plan = solve_adaptive_policy(environment, scheduled)
+    assert original.action("start", 1) == "hold"
+    assert plan.action("start", 0) == "hold"
+    assert plan.action("start", 1) == "stop"
+    assert tuple(action.action for action in plan.decision("start", 1).actions) == (
+        "stop",
+    )
+    assert plan.transition_terms == 3
+    assert plan.summary()["expected_return"] == float(Fraction(5, 2))
+    assert plan.summary()["terminal_probability"] == 1
+    policy = AdaptiveRolloutPolicy(environment, scheduled, plan.to_dict())
+    trace = policy.sample("scheduled", seed=4)
+    assert [turn.action for turn in trace.steps] == ["hold", "stop"]
+    assert trace.discounted_return == 2.5
+    policy.verify(trace)
+    original_policy = AdaptiveRolloutPolicy(environment, base, original.to_dict())
+    threshold = Fraction(11, 4)
+    assert (
+        policy_return_distribution(original_policy).probability_at_or_below(threshold)
+        == 0
+    )
+    assert policy_return_distribution(policy).probability_at_or_below(threshold) == 1
+    with pytest.raises(ReplayMismatch, match="settings identity differs"):
+        verify_adaptive_policy(environment, base, plan.to_dict())
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        ({"01": {"start": ["hold"]}}, "canonical zero-based integers"),
+        ({"-1": {"start": ["hold"]}}, "canonical zero-based integers"),
+        ({"1": ["hold"]}, "must map states to action arrays"),
+        ({"1": {"start": []}}, "must be nonempty"),
+    ],
+)
+def test_adaptive_step_masks_validate_serialized_locations(entries, message):
+    base = AdaptivePolicySettings(2, 2, 2)
+    with pytest.raises(FormatError, match=message):
+        AdaptivePolicySettings.from_dict({
+            **base.to_dict(),
+            "available_actions_by_step": entries,
+        })
+
+
+@pytest.mark.parametrize(
+    ("step", "actions", "message"),
+    [
+        (1, ("hold",), "outside the solved horizon"),
+        (0, ("stop",), "actions excluded by its state mask"),
+        (0, ("missing",), "has unknown actions"),
+    ],
+)
+def test_adaptive_step_masks_fail_before_any_transition_expansion(
+    monkeypatch, step, actions, message
+):
+    environment = PolicyEnvironment.from_dict(
+        _environment(
+            {
+                "start": {
+                    "hold": {"reward": 2, "next": "start"},
+                    "stop": {"reward": 0, "next": None},
+                },
+            },
+            horizon=1,
+        )
+    )
+    settings = AdaptivePolicySettings(
+        4, 4, 8, (("start", ("hold",)),), ((step, (("start", actions),)),)
+    )
+    monkeypatch.setattr(
+        adaptive, "_reachable", lambda *_: pytest.fail("traversal started")
+    )
+    with pytest.raises(FormatError, match=message):
         solve_adaptive_policy(environment, settings)
 
 

@@ -17,6 +17,7 @@ from decimal import (
 )
 from itertools import starmap
 from types import MappingProxyType
+from typing import TypeAlias
 
 from .decision import EvaluationError
 from .experiment import ReplayMismatch
@@ -31,6 +32,8 @@ _MAX_STATE_STEPS = 16_384
 _MAX_TRANSITION_TERMS = 1_000_000
 _MAX_REPORT_BYTES = 16 * 1024 * 1024
 _SEAL_BYTES = len(encode({"sha256": "0" * 64})) - 1
+_StateMasks: TypeAlias = tuple[tuple[str, tuple[str, ...]], ...]
+_StepMasks: TypeAlias = tuple[tuple[int, _StateMasks], ...]
 _CONTEXT = Context(
     prec=80,
     rounding=ROUND_HALF_EVEN,
@@ -54,12 +57,68 @@ def _seal(document: dict[str, object]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _canonical_masks(entries: _StateMasks) -> _StateMasks:
+    masks: dict[str, tuple[str, ...]] = {}
+    for name, actions in entries:
+        state = identifier(name, "adaptive action mask state")
+        if state in masks:
+            raise FormatError(f"duplicate adaptive action mask state {state!r}")
+        if not isinstance(actions, (tuple, list)) or not actions:
+            raise FormatError(f"adaptive action mask for {state!r} must be nonempty")
+        choices = tuple(
+            identifier(action, "available adaptive action") for action in actions
+        )
+        if len(set(choices)) != len(choices):
+            raise FormatError(
+                f"adaptive action mask for {state!r} has duplicate actions"
+            )
+        masks[state] = tuple(sorted(choices))
+    return tuple(sorted(masks.items()))
+
+
+def _read_masks(raw: object) -> _StateMasks:
+    if not isinstance(raw, dict):
+        raise FormatError("adaptive available_actions must map states to action arrays")
+    entries = []
+    for state, actions in raw.items():
+        if not isinstance(actions, list):
+            raise FormatError(f"adaptive action mask for {state!r} must be an array")
+        entries.append((state, tuple(actions)))
+    return tuple(entries)
+
+
+def _read_step_masks(raw: object) -> _StepMasks:
+    if not isinstance(raw, dict):
+        raise FormatError(
+            "adaptive available_actions_by_step must map steps to state masks"
+        )
+    entries = []
+    for key, masks in raw.items():
+        if (
+            not isinstance(key, str)
+            or not key.isascii()
+            or not key.isdecimal()
+            or len(key) > len(str(MAX_POLICY_HORIZON - 1))
+        ):
+            raise FormatError(
+                "adaptive action mask steps must be canonical zero-based integers"
+            )
+        step = int(key)
+        if key != str(step):
+            raise FormatError(
+                "adaptive action mask steps must be canonical zero-based integers"
+            )
+        entries.append((step, _read_masks(masks)))
+    return tuple(entries)
+
+
 @dataclass(frozen=True, slots=True)
 class AdaptivePolicySettings:
     max_depth: int
     max_state_steps: int
     max_transition_terms: int
-    available_actions: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    available_actions: _StateMasks = ()
+    available_actions_by_step: _StepMasks = ()
 
     def __post_init__(self) -> None:
         integer(self.max_depth, "adaptive policy depth", 1, MAX_POLICY_HORIZON)
@@ -72,24 +131,20 @@ class AdaptivePolicySettings:
             1,
             _MAX_TRANSITION_TERMS,
         )
-        masks: dict[str, tuple[str, ...]] = {}
-        for name, actions in self.available_actions:
-            state = identifier(name, "adaptive action mask state")
-            if state in masks:
-                raise FormatError(f"duplicate adaptive action mask state {state!r}")
-            if not isinstance(actions, (tuple, list)) or not actions:
-                raise FormatError(
-                    f"adaptive action mask for {state!r} must be nonempty"
-                )
-            choices = tuple(
-                identifier(action, "available adaptive action") for action in actions
+        object.__setattr__(
+            self, "available_actions", _canonical_masks(self.available_actions)
+        )
+        schedule: dict[int, _StateMasks] = {}
+        for step, masks in self.available_actions_by_step:
+            index = integer(
+                step, "adaptive action mask step", 0, MAX_POLICY_HORIZON - 1
             )
-            if len(set(choices)) != len(choices):
-                raise FormatError(
-                    f"adaptive action mask for {state!r} has duplicate actions"
-                )
-            masks[state] = tuple(sorted(choices))
-        object.__setattr__(self, "available_actions", tuple(sorted(masks.items())))
+            if index in schedule:
+                raise FormatError(f"duplicate adaptive action mask step {index}")
+            schedule[index] = _canonical_masks(masks)
+        object.__setattr__(
+            self, "available_actions_by_step", tuple(sorted(schedule.items()))
+        )
 
     @classmethod
     def from_dict(cls, raw: object) -> AdaptivePolicySettings:
@@ -102,27 +157,16 @@ class AdaptivePolicySettings:
                 "max_state_steps",
                 "max_transition_terms",
             },
-            optional={"available_actions"},
+            optional={"available_actions", "available_actions_by_step"},
         )
         if value["schema"] != _SETTINGS_SCHEMA:
             raise FormatError(f"adaptive policy schema must be {_SETTINGS_SCHEMA!r}")
-        raw_masks = value.get("available_actions", {})
-        if not isinstance(raw_masks, dict):
-            raise FormatError(
-                "adaptive available_actions must map states to action arrays"
-            )
-        masks = []
-        for state, actions in raw_masks.items():
-            if not isinstance(actions, list):
-                raise FormatError(
-                    f"adaptive action mask for {state!r} must be an array"
-                )
-            masks.append((state, tuple(actions)))
         return cls(
             value["max_depth"],
             value["max_state_steps"],
             value["max_transition_terms"],
-            tuple(masks),
+            _read_masks(value.get("available_actions", {})),
+            _read_step_masks(value.get("available_actions_by_step", {})),
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -135,6 +179,11 @@ class AdaptivePolicySettings:
         if self.available_actions:
             document["available_actions"] = {
                 state: list(actions) for state, actions in self.available_actions
+            }
+        if self.available_actions_by_step:
+            document["available_actions_by_step"] = {
+                str(step): {state: list(actions) for state, actions in masks}
+                for step, masks in self.available_actions_by_step
             }
         return document
 
@@ -242,6 +291,7 @@ def _reachable(
     settings: AdaptivePolicySettings,
     horizon: int,
     masks: Mapping[str, tuple[str, ...]],
+    schedule: Mapping[int, Mapping[str, tuple[str, ...]]],
 ) -> tuple[tuple[tuple[str, ...], ...], int]:
     layers = []
     frontier = {environment.initial}
@@ -258,7 +308,7 @@ def _reachable(
         frontier = set()
         for name in names:
             declared = environment.states[name].actions
-            available = masks.get(name)
+            available = _mask_at(masks, schedule, name, step)
             actions = (
                 declared.values()
                 if available is None
@@ -281,9 +331,9 @@ def _reachable(
 
 
 def _validate_masks(
-    environment: PolicyEnvironment, settings: AdaptivePolicySettings
+    environment: PolicyEnvironment, entries: _StateMasks
 ) -> dict[str, tuple[str, ...]]:
-    masks = dict(settings.available_actions)
+    masks = dict(entries)
     for name, actions in masks.items():
         if name not in environment.states:
             raise FormatError(f"adaptive action mask has unknown state {name!r}")
@@ -292,6 +342,40 @@ def _validate_masks(
                 f"adaptive action mask for {name!r} has unknown actions: {', '.join(sorted(unknown))}"
             )
     return masks
+
+
+def _validate_schedule(
+    environment: PolicyEnvironment,
+    base: Mapping[str, tuple[str, ...]],
+    entries: _StepMasks,
+    horizon: int,
+) -> dict[int, dict[str, tuple[str, ...]]]:
+    schedule = {}
+    for step, entries_at_step in entries:
+        if step >= horizon:
+            raise FormatError(
+                f"adaptive action mask step {step} is outside the solved horizon {horizon}"
+            )
+        masks = _validate_masks(environment, entries_at_step)
+        for state, actions in masks.items():
+            if state in base and set(actions) - set(base[state]):
+                raise FormatError(
+                    f"adaptive mask for {state!r} at step {step} includes actions excluded by its state mask"
+                )
+        schedule[step] = masks
+    return schedule
+
+
+def _mask_at(
+    masks: Mapping[str, tuple[str, ...]],
+    schedule: Mapping[int, Mapping[str, tuple[str, ...]]],
+    state: str,
+    step: int,
+) -> tuple[str, ...] | None:
+    current = schedule.get(step)
+    if current is not None and state in current:
+        return current[state]
+    return masks.get(state)
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,8 +445,13 @@ def solve_adaptive_policy(
 ) -> AdaptivePolicyReport:
     """Maximize finite discounted return with an action per reachable state and step."""
     horizon = min(environment.horizon, settings.max_depth)
-    masks = _validate_masks(environment, settings)
-    layers, transition_terms = _reachable(environment, settings, horizon, masks)
+    masks = _validate_masks(environment, settings.available_actions)
+    schedule = _validate_schedule(
+        environment, masks, settings.available_actions_by_step, horizon
+    )
+    layers, transition_terms = _reachable(
+        environment, settings, horizon, masks, schedule
+    )
     future: dict[str, _Expectation] | None = None
     reports = []
     evidence_bytes = 0
@@ -378,7 +467,7 @@ def solve_adaptive_policy(
                     environment,
                     future,
                     discount,
-                    masks.get(state, environment.actions),
+                    _mask_at(masks, schedule, state, step) or environment.actions,
                 )
                 evidence_bytes += len(encode(decision.to_dict()))
                 if evidence_bytes > _MAX_REPORT_BYTES:

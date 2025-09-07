@@ -636,6 +636,12 @@ must contain distinct declared actions. Unlisted states use all actions.
 Reachability and solver budgets follow the eligible transitions, and the
 settings fingerprint binds the action sets.
 
+To restrict one decision step, use
+`"available_actions_by_step": {"1": {"waiting": ["allocate"]}}`.
+The keys are zero-based steps within the solved horizon. Each step mask
+must be a subset of the state's available actions. Other states and steps
+inherit the state mask, or all declared actions when none is specified.
+
 The report records each eligible action's expected return, probability of termination,
 and probability of reaching the horizon with a live state. The score uses
 immediate rewards through termination or the horizon. Alphabetical action
