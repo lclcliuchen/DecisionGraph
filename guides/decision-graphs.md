@@ -20,7 +20,14 @@ A graph object uses the `ldp.graph.v2` schema. It contains a `nodes` array and a
 | `negate` | One boolean | A boolean |
 | `select` | A boolean followed by two values with the same type | The first value if true, otherwise the second |
 
-The operations above reference their arguments using an `args` array of node IDs. The evaluator records all nodes in dependency order, including both branches of a selection. Numbers are finite binary64 values, booleans have their own type, and labels are strings. Each case has an `id`, an `inputs` object, and an optional `expected` object containing a subset of labeled outputs.
+The operations above reference their arguments using an `args` array of node IDs.
+The evaluator records all nodes in dependency order, including both branches of
+a selection. Repeated numeric operations with structurally identical ordered
+arguments reuse their first computed value. Each occurrence contributes its own
+node ID and value to the trace. Distinct literal IDs retain independent
+sensitivities. Numbers are finite binary64 values, booleans have their own type,
+and labels are strings. Each case has an `id`, an `inputs` object, and an optional
+`expected` object containing a subset of labeled outputs.
 
 ```json
 {"id":"trial-1","inputs":{"estimated_cost":5,"budget_limit":8,"reviewed":true},"expected":{"decision":"accept"}}
