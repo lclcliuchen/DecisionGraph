@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from .decision import DecisionGraph, EvaluationError
+from .decision import DecisionGraph, EvaluationError, _with_literals
 from .formats import fields
 from .gradients import LiteralGradient
 from .policy import CategoricalPolicy, PolicyEnvironment, PolicyObjective
@@ -92,20 +92,6 @@ class _Settings:
                 "optimizer requires a positive learning rate and nonnegative tolerance"
             )
         return cls(parameters, iterations, rate, tolerance)
-
-
-def _with_literals(
-    spec: dict[str, Any], parameters: Mapping[str, float]
-) -> dict[str, Any]:
-    return {
-        **spec,
-        "nodes": [
-            {**node, "value": parameters[node["id"]]}
-            if node["id"] in parameters
-            else node
-            for node in spec["nodes"]
-        ],
-    }
 
 
 def _improve(

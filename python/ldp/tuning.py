@@ -10,7 +10,7 @@ from itertools import product
 from types import MappingProxyType
 from typing import Any
 
-from .decision import DecisionGraph, EvaluationError
+from .decision import DecisionGraph, EvaluationError, _with_literals
 from .experiment import Score, run_case, score_traces
 from .formats import encode, fields
 from .records import Case, Trace
@@ -216,15 +216,7 @@ def tune_literals(
         parameters = dict(zip(axes, combination, strict=True))
         if parameters == baseline_parameters:
             continue
-        candidate = {
-            **spec,
-            "nodes": [
-                {**node, "value": parameters[node["id"]]}
-                if node["id"] in parameters
-                else node
-                for node in spec["nodes"]
-            ],
-        }
+        candidate = _with_literals(spec, parameters)
         compiled_candidate = DecisionGraph.from_dict(candidate)
         trial = _trial(compiled_candidate, parameters, samples)
         candidates.append(trial)

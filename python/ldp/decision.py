@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from itertools import starmap
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 from . import scalar_operations as numeric
 from .formats import decode, encode, fields
@@ -208,6 +209,20 @@ def _share_numeric_operations(ordered: tuple[_Node, ...]) -> tuple[_Node, ...]:
                 node = replace(node, reused_from=representative)
         compiled.append(node)
     return tuple(compiled)
+
+
+def _with_literals(
+    spec: dict[str, Any], parameters: Mapping[str, Value]
+) -> dict[str, Any]:
+    return {
+        **spec,
+        "nodes": [
+            {**node, "value": parameters[node["id"]]}
+            if node["id"] in parameters
+            else node
+            for node in spec["nodes"]
+        ],
+    }
 
 
 @dataclass(frozen=True, slots=True)
