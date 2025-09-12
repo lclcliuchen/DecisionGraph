@@ -366,12 +366,9 @@ def test_adaptive_comparison_rejects_incompatible_inputs_before_opening_logs(
         compare_adaptive_rollouts(baseline, candidate, missing, missing)
 
 
-def test_adaptive_compare_command_replays_two_sealed_service_plans(
-    adaptive_files,
-    tmp_path,
-    capsys,
-):
-    _, first_trace, args = adaptive_files
+@pytest.fixture
+def paired_files(adaptive_files, tmp_path, capsys):
+    _, _, args = adaptive_files
     assert main(("sample", *args, "--count", "8")) == 0
     capsys.readouterr()
     environment = PolicyEnvironment.from_dict(decode(Path(args[0]).read_bytes()))
@@ -391,21 +388,96 @@ def test_adaptive_compare_command_replays_two_sealed_service_plans(
     )
     assert main(("sample", *candidate_args, "--count", "8")) == 0
     capsys.readouterr()
+    return (*args, *candidate_args[1:]), candidate_plan.fingerprint
+
+
+def test_adaptive_compare_command_replays_two_sealed_service_plans(
+    paired_files, capsys
+):
+    args, candidate_fingerprint = paired_files
     assert (
         main((
             "compare",
             *args,
-            *candidate_args[1:],
             "--expected-source-sha256",
-            sha256(first_trace.read_bytes()).hexdigest(),
+            sha256(Path(args[3]).read_bytes()).hexdigest(),
             "--expected-candidate-source-sha256",
-            sha256(candidate_trace.read_bytes()).hexdigest(),
+            sha256(Path(args[6]).read_bytes()).hexdigest(),
         ))
         == 0
     )
     report = decode(capsys.readouterr().out.encode())
     assert report["paired_episodes"] == 8
-    assert report["candidate"]["graph_sha256"] == candidate_plan.fingerprint
+    assert report["candidate"]["graph_sha256"] == candidate_fingerprint
+
+
+def test_saved_adaptive_comparison_requires_exact_sources(
+    paired_files, tmp_path, capsys
+):
+    args, _ = paired_files
+    assert main(("compare", *args)) == 0
+    ordinary = capsys.readouterr().out
+
+    report_path = tmp_path / "comparison.json"
+    save = ("compare", *args, "--report", str(report_path))
+    replay = ("verify-comparison", *args, "--report", str(report_path))
+    assert main(save) == 0
+    assert capsys.readouterr().out == ordinary
+    saved = report_path.read_bytes()
+    document = decode(saved)
+    seal = document.pop("sha256")
+    assert document["comparison"] == decode(ordinary.encode())
+    assert seal == document_hash(document)
+
+    assert main(replay) == 0
+    assert capsys.readouterr().out == ordinary
+    candidate_trace = Path(args[6])
+    raw = candidate_trace.read_bytes()
+    candidate_trace.write_bytes(raw.replace(b"\n", b"\r\n"))
+    assert main(replay) == 1
+    rejected = capsys.readouterr()
+    assert "source SHA-256 differs" in rejected.err
+    assert not rejected.out
+    assert report_path.read_bytes() == saved
+
+
+def test_adaptive_comparison_replay_rejects_resealed_metrics(
+    paired_files, tmp_path, capsys
+):
+    args, _ = paired_files
+    path = tmp_path / "comparison.json"
+    output = ("--report", str(path))
+    assert main(("compare", *args, *output)) == 0
+    capsys.readouterr()
+    document = decode(path.read_bytes())
+    assert document["comparison"]["paired_episodes"] == 8
+    document["comparison"]["paired_episodes"] = 8.0
+    write_document(path, document)
+
+    assert main(("verify-comparison", *args, *output)) == 1
+    rejected = capsys.readouterr()
+    assert "comparison seal differs" in rejected.err
+    assert not rejected.out
+
+    del document["sha256"]
+    write_document(path, {**document, "sha256": document_hash(document)})
+    forged = path.read_bytes()
+    assert main(("verify-comparison", *args, *output)) == 1
+    rejected = capsys.readouterr()
+    assert "comparison differs from verified inputs" in rejected.err
+    assert not rejected.out
+    assert path.read_bytes() == forged
+
+
+def test_saved_adaptive_comparison_protects_every_input(paired_files, capsys):
+    args, _ = paired_files
+    inputs = {path: Path(path).read_bytes() for path in args}
+    for path in args:
+        assert main(("compare", *args, "--report", path)) == 1
+        rejected = capsys.readouterr()
+        assert "output would overwrite input" in rejected.err
+        assert not rejected.out
+    assert {path: Path(path).read_bytes() for path in args} == inputs
 
 
 def test_adaptive_explain_command_verifies_full_source_before_selecting(

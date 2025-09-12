@@ -16,11 +16,13 @@ from .adaptive import (
     verify_adaptive_policy,
 )
 from .experiment import ReplayMismatch
-from .formats import encode
+from .formats import document_hash, encode, fields
 from .policy import PolicyEnvironment, _sample_trajectory, _verify_trajectory
 from .policy_records import MAX_POLICY_SEED, PolicyEpisode, _digest
-from .records import record_id, write_traces
+from .records import record_id, write_document, write_traces
 from .values import FormatError, integer
+
+_COMPARISON_REPORT_SCHEMA = "ldp.adaptive-policy-rollout-comparison-report.v2"
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -222,16 +224,22 @@ def _commands() -> argparse.ArgumentParser:
     compare = commands.add_parser(
         "compare", help="compare two verified plans on shared seeds"
     )
-    for field in (
-        "environment",
-        "baseline_settings",
-        "baseline_report",
-        "baseline_trace",
-        "candidate_settings",
-        "candidate_report",
-        "candidate_trace",
-    ):
-        compare.add_argument(field, type=Path)
+    verify_comparison = commands.add_parser(
+        "verify-comparison", help="recompute a sealed adaptive rollout comparison"
+    )
+    for command in (compare, verify_comparison):
+        for field in (
+            "environment",
+            "baseline_settings",
+            "baseline_report",
+            "baseline_trace",
+            "candidate_settings",
+            "candidate_report",
+            "candidate_trace",
+        ):
+            command.add_argument(field, type=Path)
+    compare.add_argument("--report", type=Path, help="save a sealed comparison")
+    verify_comparison.add_argument("--report", type=Path, required=True)
     compare.add_argument(
         "--expected-source-sha256",
         help="require this SHA-256 of the raw baseline trace bytes",
@@ -259,24 +267,96 @@ def _load_policy(
     )
 
 
+def _comparison_document(comparison: dict[str, object]) -> dict[str, object]:
+    return {"schema": _COMPARISON_REPORT_SCHEMA, "comparison": comparison}
+
+
+def _read_comparison_report(path: Path) -> dict[str, object]:
+    from .cli import _read_bounded_json
+
+    document = fields(
+        _read_bounded_json(path, label="adaptive rollout comparison report"),
+        "adaptive rollout comparison report",
+        required={"schema", "comparison", "sha256"},
+    )
+    if document["schema"] != _COMPARISON_REPORT_SCHEMA:
+        raise FormatError(
+            f"adaptive rollout comparison schema must be {_COMPARISON_REPORT_SCHEMA!r}"
+        )
+    comparison = document["comparison"]
+    if not isinstance(comparison, dict):
+        raise FormatError("adaptive rollout comparison must be an object")
+    if document["sha256"] != document_hash(_comparison_document(comparison)):
+        raise ReplayMismatch("adaptive rollout comparison seal differs")
+    return comparison
+
+
+def _comparison_pin(comparison: dict[str, object], side: str) -> str:
+    binding = comparison.get(side)
+    if not isinstance(binding, dict):
+        raise FormatError(
+            f"adaptive rollout comparison requires a {side} trace binding"
+        )
+    return _digest(binding.get("source_trace_sha256"), f"{side} source SHA-256")
+
+
+def _comparison_command(options: argparse.Namespace) -> dict[str, object]:
+    from .cli import _MAX_TOOL_DOCUMENT_BYTES, _protect_inputs
+
+    expected = None
+    if options.command == "verify-comparison":
+        expected = _read_comparison_report(options.report)
+        baseline_pin = _comparison_pin(expected, "baseline")
+        candidate_pin = _comparison_pin(expected, "candidate")
+    else:
+        baseline_pin = options.expected_source_sha256
+        candidate_pin = options.expected_candidate_source_sha256
+        if options.report is not None:
+            _protect_inputs(
+                options.report,
+                options.environment,
+                options.baseline_settings,
+                options.baseline_report,
+                options.baseline_trace,
+                options.candidate_settings,
+                options.candidate_report,
+                options.candidate_trace,
+            )
+    baseline = _load_policy(
+        options.environment, options.baseline_settings, options.baseline_report
+    )
+    candidate = _load_policy(
+        options.environment, options.candidate_settings, options.candidate_report
+    )
+    comparison = compare_adaptive_rollouts(
+        baseline,
+        candidate,
+        options.baseline_trace,
+        options.candidate_trace,
+        expected_source_sha256=baseline_pin,
+        expected_candidate_source_sha256=candidate_pin,
+    )
+    if expected is not None:
+        if encode(expected) != encode(comparison):
+            raise ReplayMismatch(
+                "adaptive rollout comparison differs from verified inputs"
+            )
+    elif options.report is not None:
+        document = _comparison_document(comparison)
+        sealed = {**document, "sha256": document_hash(document)}
+        if len(encode(sealed)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
+            raise FormatError(
+                f"adaptive rollout comparison exceeds {_MAX_TOOL_DOCUMENT_BYTES:,} bytes"
+            )
+        write_document(options.report, sealed)
+    return comparison
+
+
 def _run(options: argparse.Namespace) -> dict[str, object]:
     from .cli import _MAX_SAMPLED_EPISODES, _policy_trace_records, _protect_inputs
 
-    if options.command == "compare":
-        baseline = _load_policy(
-            options.environment, options.baseline_settings, options.baseline_report
-        )
-        candidate = _load_policy(
-            options.environment, options.candidate_settings, options.candidate_report
-        )
-        return compare_adaptive_rollouts(
-            baseline,
-            candidate,
-            options.baseline_trace,
-            options.candidate_trace,
-            expected_source_sha256=options.expected_source_sha256,
-            expected_candidate_source_sha256=options.expected_candidate_source_sha256,
-        )
+    if options.command in {"compare", "verify-comparison"}:
+        return _comparison_command(options)
     policy = _load_policy(options.environment, options.settings, options.report)
     if options.command == "sample":
         count = integer(options.count, "episode count", 1, _MAX_SAMPLED_EPISODES)

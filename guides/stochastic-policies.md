@@ -684,6 +684,12 @@ reports repeated and unmatched seeds, and measures candidate minus
 baseline return. Pass `--expected-source-sha256` and
 `--expected-candidate-source-sha256` to pin the two original files.
 
+Append `--report comparison.json` to save the comparison atomically. Run
+`verify-comparison` with the same seven paths and `--report comparison.json`
+to check it. Verification checks the report seal, pins both raw JSONL
+digests, recomputes each plan, and repeats the pairing and return
+calculation. Both commands print the comparison JSON.
+
 Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
 to inspect one decision after replaying the trace file. Steps are zero-based.
 The action values and their gaps come from the verified plan. The observed
