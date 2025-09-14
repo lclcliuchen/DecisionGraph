@@ -1,0 +1,181 @@
+from fractions import Fraction
+
+import pytest
+
+from ldp import Case, DecisionGraph, EvaluationError, FormatError, ReplayMismatchError
+from ldp.literal_fit import LiteralFitStop, fit_literals, verify_literal_fit
+
+
+def _linear():
+    return {
+        "schema": "ldp.graph.v2",
+        "nodes": [
+            {"id": "input", "op": "input", "name": "activity", "type": "number"},
+            {"id": "gain", "op": "literal", "value": 1},
+            {"id": "base", "op": "literal", "value": 0},
+            {"id": "scaled", "op": "multiply", "args": ["input", "gain"]},
+            {"id": "result", "op": "add", "args": ["scaled", "base"]},
+        ],
+        "outputs": {"estimate": "result"},
+    }
+
+
+def _constant(value=0):
+    return {
+        "schema": "ldp.graph.v2",
+        "nodes": [{"id": "gain", "op": "literal", "value": value}],
+        "outputs": {"estimate": "gain"},
+    }
+
+
+def _settings(bounds, *, rate=0.5):
+    return {
+        "schema": "ldp.literal-fit.v2",
+        "iterations": 8,
+        "learning_rate": rate,
+        "bounds": {
+            name: {"lower": lower, "upper": upper}
+            for name, (lower, upper) in bounds.items()
+        },
+    }
+
+
+def _case(name, expected, activity=None):
+    return Case.from_dict({
+        "id": name,
+        "inputs": {} if activity is None else {"activity": activity},
+        "expected": {"estimate": expected},
+    })
+
+
+def _mean_square(values):
+    return sum(value * value for value in values) / len(values)
+
+
+def test_projected_fit_reaches_the_analytic_constrained_minimum():
+    training = [_case(f"train-{x}", 2 + 3 * x, x) for x in (-1, 0, 1)]
+    heldout = [_case(f"held-{x}", 2 + 3 * x, x) for x in (-2, 2)]
+    settings = _settings({"base": (-4, 4), "gain": (-4, 2)})
+    graph = _linear()
+    report = fit_literals(graph, training, settings, holdout=heldout)
+    assert report.stop is LiteralFitStop.PROJECTED_STATIONARY
+    assert len(report.updates) == 1
+    assert report.selected.parameters == {"base": 2, "gain": 2}
+    assert report.baseline.gradient == {"base": -4, "gain": -8 / 3}
+    assert report.selected.gradient == {"base": 0, "gain": -4 / 3}
+    assert report.baseline.loss == float(
+        _mean_square([Fraction(0), Fraction(-2), Fraction(-4)])
+    )
+    assert report.selected.loss == float(
+        _mean_square([Fraction(1), Fraction(0), Fraction(-1)])
+    )
+    assert report.holdout.baseline_loss == 20
+    assert report.holdout.selected_loss == 4
+    assert (
+        DecisionGraph.from_dict(report.graph).fingerprint
+        == report.selected.graph_fingerprint
+    )
+    assert graph["nodes"][1]["value"] == 1
+    assert (
+        verify_literal_fit(graph, training, settings, report.to_dict(), holdout=heldout)
+        == report
+    )
+
+    changed = [_case("held-negative", -100, -2), _case("held-positive", 100, 2)]
+    reassessed = fit_literals(graph, training, settings, holdout=changed)
+    assert reassessed.updates == report.updates
+    assert reassessed.graph == report.graph
+    assert reassessed.holdout.selected_loss > report.holdout.selected_loss
+    with pytest.raises(ReplayMismatchError, match="holdout inputs differ"):
+        verify_literal_fit(graph, training, settings, report.to_dict(), holdout=changed)
+
+
+def test_backtracking_halves_until_loss_actually_decreases():
+    graph = _constant()
+    settings = _settings({"gain": (-100, 100)}, rate=8)
+    report = fit_literals(graph, [_case("target", 3)], settings)
+    [point] = report.updates
+    assert report.baseline.loss == 9
+    assert point.step_size == 0.5
+    assert point.loss == 0
+    assert point.parameters == {"gain": 3}
+    assert report.stop is LiteralFitStop.PROJECTED_STATIONARY
+
+
+def test_backtracking_rejects_invalid_graph_domains():
+    graph = _constant(1)
+    graph["nodes"].append({"id": "log", "op": "log", "args": ["gain"]})
+    graph["outputs"]["estimate"] = "log"
+    settings = _settings({"gain": (-10, 10)}, rate=2)
+    settings["iterations"] = 1
+    report = fit_literals(graph, [_case("log-target", -1)], settings)
+    assert report.stop is LiteralFitStop.ITERATION_LIMIT
+    [point] = report.updates
+    assert point.step_size == 0.25
+    assert point.parameters == {"gain": 0.5}
+    assert point.loss < report.baseline.loss
+
+
+def test_sparse_numeric_outputs_use_one_global_label_denominator():
+    graph = _constant(1)
+    graph["nodes"].append({"id": "double", "op": "add", "args": ["gain", "gain"]})
+    graph["outputs"]["double"] = "double"
+    training = [
+        Case.from_dict({
+            "id": "both",
+            "inputs": {},
+            "expected": {"estimate": 2, "double": 5},
+        }),
+        _case("one", -1),
+    ]
+    settings = _settings({"gain": (-10, 10)}, rate=0.25)
+    settings["iterations"] = 1
+    report = fit_literals(graph, training, settings)
+    assert report.training_labels == 3
+    assert report.baseline.loss == float(Fraction(14, 3))
+    assert report.baseline.gradient["gain"] == pytest.approx(float(Fraction(-10, 3)))
+    assert report.selected.parameters["gain"] == pytest.approx(float(Fraction(11, 6)))
+    assert report.selected.loss == pytest.approx(float(Fraction(59, 18)))
+
+
+def test_nonfinite_unprojected_loss_is_rejected_and_representable_mean_is_retained():
+    graph = _constant()
+    settings = _settings({"gain": (-1e308, 1e308)})
+    report = fit_literals(
+        graph, [_case("positive", 1e154), _case("negative", -1e154)], settings
+    )
+    assert report.baseline.loss == pytest.approx(1e308)
+    assert report.stop is LiteralFitStop.PROJECTED_STATIONARY
+    assert report.graph == graph
+    assert (
+        DecisionGraph.from_dict(report.graph).fingerprint
+        == report.selected.graph_fingerprint
+    )
+    with pytest.raises(EvaluationError, match="residual is nonfinite"):
+        fit_literals(_constant(-1e308), [_case("unbounded", 1e308)], settings)
+
+
+def test_dataset_validation_and_forged_report_refusal():
+    graph = _constant()
+    settings = _settings({"gain": (-10, 10)})
+    training = [_case("one", 4)]
+    report = fit_literals(graph, training, settings)
+    raw = report.to_dict()
+    raw["updates"][0]["gradient"]["gain"] = -5
+    with pytest.raises(ReplayMismatchError, match="differs from deterministic replay"):
+        verify_literal_fit(graph, training, settings, raw)
+    raw["updates"][0]["gradient"]["gain"] = float("inf")
+    with pytest.raises(ReplayMismatchError, match="not finite JSON"):
+        verify_literal_fit(graph, training, settings, raw)
+    with pytest.raises(FormatError, match="overlap on case ID"):
+        fit_literals(graph, training, settings, holdout=[_case("one", 0)])
+    with pytest.raises(FormatError, match="must be a number"):
+        fit_literals(graph, [_case("bool", expected=True)], settings)
+    with pytest.raises(FormatError, match="numeric graph output"):
+        fit_literals(
+            graph,
+            [Case.from_dict({"id": "two", "inputs": {}, "expected": {"other": 1}})],
+            settings,
+        )
+    with pytest.raises(FormatError, match="outside its bounds"):
+        fit_literals(graph, training, _settings({"gain": (1, 2)}))
