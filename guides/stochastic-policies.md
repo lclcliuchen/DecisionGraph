@@ -699,6 +699,22 @@ outcomes and for the final step. The outcome deviation is that outcome's
 value minus the chosen action's modeled value. These fields use decimal
 strings from the plan's arithmetic.
 
+Use `audit_adaptive_rollouts(policy, trace_path)` from `ldp.adaptive_coverage`
+to compare observed visits with the plan's predicted visits at each state
+and step. The report covers the selected action and its outcomes for every
+decision in the plan. `reachable` marks a decision with positive modeled
+mass. A reachable decision can have zero recorded visits. Terminal
+outcomes at the final step count as terminations. The remaining live mass
+is the horizon cutoff.
+
+The report uses exact fractions of normalized binary64 transition
+probabilities for modeled visits per episode. Counts come from the verified
+trace file. Every episode is replayed, with the first episode per seed used
+by default. Set `include_repeated_seeds=True` to count all episodes. Supply
+`expected_source_sha256` to require the original JSONL bytes. The audit
+limits selected-outcome rows to 16,384, cumulative decision row JSON to
+16 MiB, and fraction numerators and denominators to 4,096 bits.
+
 Pass the verified `AdaptiveRolloutPolicy` to
 `policy_return_distribution` to inspect the exact return probabilities
 and lower tail of the plan. The calculation follows its selected action

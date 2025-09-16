@@ -1,0 +1,191 @@
+from dataclasses import replace
+from fractions import Fraction
+from hashlib import sha256
+
+import pytest
+
+from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
+from ldp.adaptive_coverage import audit_adaptive_rollouts
+from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
+from ldp.experiment import ReplayMismatch
+from ldp.policy import PolicyEnvironment
+from ldp.records import write_traces
+from ldp.values import FormatError
+
+
+def _environment(states, *, initial="start", horizon=2, discount=0.0):
+    return PolicyEnvironment.from_dict({
+        "schema": "ldp.policy-environment.v2",
+        "initial": initial,
+        "horizon": horizon,
+        "discount": discount,
+        "states": {
+            name: {"inputs": {}, "actions": actions} for name, actions in states.items()
+        },
+    })
+
+
+def _policy(environment, settings):
+    report = solve_adaptive_policy(environment, settings)
+    return AdaptiveRolloutPolicy(environment, settings, report.to_dict())
+
+
+def _weighted(*choices):
+    return {
+        "outcomes": [
+            {"reward": reward, "next": successor, "weight": weight}
+            for reward, successor, weight in choices
+        ]
+    }
+
+
+@pytest.fixture
+def cohort(tmp_path):
+    environment = _environment({
+        "start": {
+            "route": _weighted((1.0, "loop", 2), (1.0, "loop", 1), (0.0, None, 1)),
+            "stop": {"reward": 0, "next": "side"},
+        },
+        "loop": {
+            "route": {"reward": 6, "next": "loop"},
+            "stop": _weighted((3.0, None, 1), (3.0, "loop", 1)),
+        },
+        "side": {
+            "route": {"reward": -3, "next": None},
+            "stop": {"reward": 0, "next": None},
+        },
+    })
+    settings = AdaptivePolicySettings(
+        2, 8, 32, available_actions_by_step=((1, (("loop", ("stop",)),)),)
+    )
+    policy = _policy(environment, settings)
+    rows = tuple(
+        policy.sample(f"episode-{index}", seed=seed)
+        for index, seed in enumerate((0, 3, 3))
+    )
+    path = tmp_path / "adaptive.jsonl"
+    write_traces(path, rows)
+    return policy, path, rows
+
+
+def test_adaptive_coverage_uses_selected_state_step_actions_and_distinct_seeds(cohort):
+    policy, path, rows = cohort
+    assert rows[0].terminated
+    assert not rows[1].terminated
+    assert [event.action for event in rows[1].steps] == ["route", "stop"]
+
+    digest = sha256(path.read_bytes()).hexdigest()
+    report = audit_adaptive_rollouts(policy, path, expected_source_sha256=digest)
+    assert report["source_trace_sha256"] == digest
+    assert report["graph_sha256"] == policy.fingerprint
+    assert report["horizon"] == 2
+    assert report["outcome_rows"] == 6
+    assert report["reachable_state_steps"] == 2
+    assert report["verified_episodes"] == 3
+    assert report["distinct_seeds"] == report["included_episodes"] == 2
+    assert report["excluded_repeated_episodes"] == 1
+
+    # Two hidden outcomes merge at the loop before the next decision.
+    routes = (
+        (Fraction(1, 4), ("start",), True),
+        *(
+            (incoming * Fraction(1, 2), ("start", "loop"), terminal)
+            for incoming in (Fraction(1, 2), Fraction(1, 4))
+            for terminal in (True, False)
+        ),
+    )
+    start, loop, side = report["decisions"]
+    for row, state, step, action, seen in (
+        (start, "start", 0, "route", 2),
+        (loop, "loop", 1, "stop", 1),
+        (side, "side", 1, "stop", 0),
+    ):
+        mass = sum(
+            weight
+            for weight, visits, _ in routes
+            if visits[step : step + 1] == (state,)
+        )
+        assert (row["state"], row["step"], row["action"]) == (state, step, action)
+        assert row["reachable"] == bool(mass)
+        assert Fraction(row["expected_per_episode"]) == mass
+        assert row["recorded_count"] == seen
+        assert Fraction(row["recorded_per_episode"]) == Fraction(seen, 2)
+
+    assert [branch["expected_per_episode"] for branch in loop["outcomes"]] == [
+        "3/8",
+        "3/8",
+    ]
+    assert [branch["recorded_count"] for branch in loop["outcomes"]] == [0, 1]
+    assert report["steps"]["expected_per_episode"] == str(
+        sum(weight * len(visits) for weight, visits, _ in routes)
+    )
+    assert report["steps"]["recorded_count"] == 3
+    for key, terminal in (("terminal", True), ("horizon_cutoff", False)):
+        assert report[key]["expected_per_episode"] == str(
+            sum(weight for weight, _, ended in routes if terminal == ended)
+        )
+        assert report[key]["recorded_per_episode"] == "1/2"
+
+    repeated = audit_adaptive_rollouts(policy, path, include_repeated_seeds=True)
+    assert repeated["included_episodes"] == 3
+    assert repeated["excluded_repeated_episodes"] == 0
+    assert repeated["horizon_cutoff"]["recorded_per_episode"] == "2/3"
+    assert repeated["horizon_cutoff"]["expected_per_episode"] == "3/8"
+
+
+def test_adaptive_coverage_checks_raw_revision_and_resamples_every_episode(cohort):
+    policy, path, rows = cohort
+    raw = path.read_bytes()
+    digest = sha256(raw).hexdigest()
+    path.write_bytes(raw.replace(b"\n", b"\r\n"))
+    with pytest.raises(ReplayMismatch, match="source SHA-256 differs"):
+        audit_adaptive_rollouts(policy, path, expected_source_sha256=digest)
+
+    write_traces(path, (*rows[:-1], replace(rows[-1], discounted_return=2.0)))
+    with pytest.raises(ReplayMismatch, match=r"line 3: .*discounted return"):
+        audit_adaptive_rollouts(policy, path)
+
+
+def test_adaptive_coverage_bounds_selected_outcome_rows_before_reading(cohort):
+    policy, path, _ = cohort
+    assert audit_adaptive_rollouts(policy, path, max_outcomes=6)["outcome_rows"] == 6
+    path.unlink()
+    with pytest.raises(FormatError, match="5-outcome limit"):
+        audit_adaptive_rollouts(policy, path, max_outcomes=5)
+    with pytest.raises(FormatError, match="outcome limit must be an integer"):
+        audit_adaptive_rollouts(policy, path, max_outcomes=True)
+    with pytest.raises(FormatError, match="include_repeated_seeds must be a boolean"):
+        audit_adaptive_rollouts(policy, path, include_repeated_seeds=1)
+
+
+def test_adaptive_coverage_tracks_tiny_modeled_mass_at_zero_discount(tmp_path):
+    environment = _environment(
+        {"stay": {"play": _weighted((0, "stay", 1), (0, None, 1))}},
+        initial="stay",
+        horizon=1024,
+    )
+    policy = _policy(environment, AdaptivePolicySettings(1024, 1024, 2048))
+    path = tmp_path / "tiny.jsonl"
+    write_traces(path, (policy.sample("trial", seed=0),))
+    report = audit_adaptive_rollouts(policy, path)
+    final = report["decisions"][-1]
+    assert final["reachable"]
+    assert final["recorded_count"] == 0
+    assert Fraction(final["expected_per_episode"]) == Fraction(1, 2**1023)
+    assert Fraction(report["horizon_cutoff"]["expected_per_episode"]) == Fraction(
+        1, 2**1024
+    )
+    assert Fraction(report["steps"]["expected_per_episode"]) == 2 - Fraction(1, 2**1023)
+
+
+def test_adaptive_coverage_refuses_mass_and_serialization_over_budget(
+    cohort, monkeypatch
+):
+    policy, path, _ = cohort
+    with monkeypatch.context() as patch:
+        patch.setattr("ldp.adaptive_coverage._MAX_MASS_BITS", 2)
+        with pytest.raises(FormatError, match="2-bit mass limit"):
+            audit_adaptive_rollouts(policy, path)
+    monkeypatch.setattr("ldp.adaptive_coverage._MAX_ROW_BYTES", 1)
+    with pytest.raises(FormatError, match="coverage rows exceed 1 bytes"):
+        audit_adaptive_rollouts(policy, path)
