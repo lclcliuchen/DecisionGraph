@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import sys
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -10,7 +12,7 @@ from itertools import groupby
 from pathlib import Path
 
 from .adaptive import StateDecision
-from .adaptive_rollouts import AdaptiveRolloutPolicy, _checked_cohort
+from .adaptive_rollouts import AdaptiveRolloutPolicy, _checked_cohort, _load_policy
 from .formats import encode
 from .policy_records import PolicyEpisode
 from .policy_return_distribution import _weighted_edges
@@ -177,3 +179,39 @@ def audit_adaptive_rollouts(
         "outcome_rows": outcome_rows,
         **_audit(policy, counts),
     }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m ldp.adaptive_coverage", description=__doc__
+    )
+    for name in ("environment", "settings", "report", "trace"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument(
+        "--expected-source-sha256", help="require this SHA-256 of the raw trace bytes"
+    )
+    parser.add_argument(
+        "--include-repeated-seeds",
+        action="store_true",
+        help="count every verified trace",
+    )
+    parser.add_argument("--max-outcomes", type=int, default=_MAX_OUTCOMES)
+    options = parser.parse_args(argv)
+    try:
+        policy = _load_policy(options.environment, options.settings, options.report)
+        report = audit_adaptive_rollouts(
+            policy,
+            options.trace,
+            expected_source_sha256=options.expected_source_sha256,
+            include_repeated_seeds=options.include_repeated_seeds,
+            max_outcomes=options.max_outcomes,
+        )
+        print(encode(report))
+    except (OSError, ValueError) as error:
+        print(f"ldp adaptive coverage: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

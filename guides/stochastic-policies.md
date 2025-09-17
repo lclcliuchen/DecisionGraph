@@ -715,6 +715,18 @@ by default. Set `include_repeated_seeds=True` to count all episodes. Supply
 limits selected-outcome rows to 16,384, cumulative decision row JSON to
 16 MiB, and fraction numerators and denominators to 4,096 bits.
 
+The same audit is available from the command line after sampling a plan.
+
+```sh
+python -m ldp.adaptive_coverage examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json service.adaptive.trace.jsonl
+```
+
+Pass `--expected-source-sha256` to require a raw trace digest,
+`--include-repeated-seeds` to count every verified trace, or `--max-outcomes`
+to lower the selected-outcome limit. The command prints the audit after
+replaying the entire trace file and checking the requested digest.
+
 Pass the verified `AdaptiveRolloutPolicy` to
 `policy_return_distribution` to inspect the exact return probabilities
 and lower tail of the plan. The calculation follows its selected action

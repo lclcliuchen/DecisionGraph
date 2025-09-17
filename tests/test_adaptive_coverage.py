@@ -1,16 +1,20 @@
 from dataclasses import replace
 from fractions import Fraction
 from hashlib import sha256
+from pathlib import Path
 
 import pytest
 
 from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_coverage import audit_adaptive_rollouts
+from ldp.adaptive_coverage import audit_adaptive_rollouts, main
 from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
 from ldp.experiment import ReplayMismatch
+from ldp.formats import decode, encode
 from ldp.policy import PolicyEnvironment
-from ldp.records import write_traces
+from ldp.records import write_document, write_traces
 from ldp.values import FormatError
+
+_EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 def _environment(states, *, initial="start", horizon=2, discount=0.0):
@@ -189,3 +193,51 @@ def test_adaptive_coverage_refuses_mass_and_serialization_over_budget(
     monkeypatch.setattr("ldp.adaptive_coverage._MAX_ROW_BYTES", 1)
     with pytest.raises(FormatError, match="coverage rows exceed 1 bytes"):
         audit_adaptive_rollouts(policy, path)
+
+
+def test_adaptive_coverage_cli_matches_python_and_rejects_a_stale_pin(tmp_path, capsys):
+    environment_path = _EXAMPLES / "service.neural.uncertain.json"
+    settings_path = _EXAMPLES / "service.policy.adaptive.json"
+    policy = _policy(
+        PolicyEnvironment.from_dict(decode(environment_path.read_bytes())),
+        AdaptivePolicySettings.from_dict(decode(settings_path.read_bytes())),
+    )
+    plan, trace = tmp_path / "plan.json", tmp_path / "trace.jsonl"
+    write_document(plan, policy.plan.to_dict())
+    write_traces(
+        trace,
+        (
+            policy.sample(f"service-{index}", seed=seed)
+            for index, seed in enumerate((2, 4, 2))
+        ),
+    )
+    raw = trace.read_bytes()
+    pin = sha256(raw).hexdigest()
+    args = (
+        *map(str, (environment_path, settings_path, plan, trace)),
+        "--expected-source-sha256",
+        pin,
+        "--include-repeated-seeds",
+        "--max-outcomes",
+        "32",
+    )
+    assert main(args) == 0
+    checked = capsys.readouterr()
+    assert not checked.err
+    expected = audit_adaptive_rollouts(
+        policy,
+        trace,
+        expected_source_sha256=pin,
+        include_repeated_seeds=True,
+        max_outcomes=32,
+    )
+    assert checked.out == encode(expected) + "\n"
+    assert expected["included_episodes"] == 3
+
+    padded = raw.replace(b"\n", b"\r\n")
+    trace.write_bytes(padded)
+    assert main(args) == 1
+    refused = capsys.readouterr()
+    assert "source SHA-256 differs" in refused.err
+    assert not refused.out
+    assert trace.read_bytes() == padded
