@@ -1,9 +1,19 @@
+import json
 from fractions import Fraction
 
 import pytest
 
-from ldp import Case, DecisionGraph, EvaluationError, FormatError, ReplayMismatchError
-from ldp.literal_fit import LiteralFitStop, fit_literals, verify_literal_fit
+from ldp import (
+    Case,
+    DecisionGraph,
+    EvaluationError,
+    FormatError,
+    LiteralFitStop,
+    ReplayMismatchError,
+    fit_literals,
+    verify_literal_fit,
+)
+from ldp.cli import main
 
 
 def _linear():
@@ -179,3 +189,54 @@ def test_dataset_validation_and_forged_report_refusal():
         )
     with pytest.raises(FormatError, match="outside its bounds"):
         fit_literals(graph, training, _settings({"gain": (1, 2)}))
+
+
+def test_cli_fits_replays_and_protects_a_verified_graph(tmp_path, capsys):
+    graph, training, settings, report, holdout, selected = (
+        tmp_path / name
+        for name in (
+            "graph.json",
+            "train.jsonl",
+            "settings.json",
+            "fit.json",
+            "held.jsonl",
+            "fit.graph.json",
+        )
+    )
+    graph.write_text(json.dumps(_linear()), encoding="utf-8")
+    settings.write_text(
+        json.dumps(_settings({"base": (-4, 4), "gain": (-4, 2)})), encoding="utf-8"
+    )
+    training.write_text(
+        "".join(
+            json.dumps(_case(f"train-{x}", 2 + 3 * x, x).to_dict()) + "\n"
+            for x in (-1, 0, 1)
+        ),
+        encoding="utf-8",
+    )
+    holdout.write_text(
+        json.dumps(_case("holdout", 8, 2).to_dict()) + "\n", encoding="utf-8"
+    )
+    source = graph.read_bytes()
+    args = [*map(str, (graph, training, settings, report)), "--holdout", str(holdout)]
+
+    assert main(["fit-literals", *args]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["parameters"] == {"base": 2, "gain": 2}
+    assert summary["holdout"]["mean_squared_error"] == 4
+    replay = ["replay-literal-fit", *args, "--graph-out"]
+    assert main([*replay, str(graph)]) == 1
+    assert "overwrite input" in capsys.readouterr().err
+    assert source == graph.read_bytes()
+    assert main([*replay, str(selected)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 2, **summary}
+    assert (
+        DecisionGraph.load(selected).evaluate({"activity": 2}).outputs["estimate"] == 6
+    )
+    fitted = selected.read_bytes()
+    altered = json.loads(report.read_bytes())
+    altered["updates"][0]["parameters"]["gain"] = 1
+    report.write_text(json.dumps(altered), encoding="utf-8")
+    assert main([*replay, str(selected)]) == 1
+    assert "differs from deterministic replay" in capsys.readouterr().err
+    assert selected.read_bytes() == fitted

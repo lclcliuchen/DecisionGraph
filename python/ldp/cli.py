@@ -26,6 +26,7 @@ from .doubly_robust import (
 from .experiment import run_case, score_traces, verify_trace
 from .formats import decode, encode
 from .gradient_report import GradientRequest, evaluate_gradient, verify_gradient_report
+from .literal_fit import fit_literals, verify_literal_fit
 from .off_policy import OffPolicySettings, evaluate_off_policy, verify_off_policy
 from .policy import CategoricalPolicy, PolicyEnvironment
 from .policy_batch import PolicyBatchManifest, run_policy_batch, verify_policy_batch
@@ -165,6 +166,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     _decision_parsers(commands.add_parser)
+    _literal_fit_parsers(commands.add_parser)
     _rollout_parsers(commands.add_parser)
     _policy_parsers(commands.add_parser)
     _policy_batch_parsers(commands.add_parser)
@@ -227,6 +229,25 @@ def _decision_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     replay.set_defaults(handler=_graph_replay)
     score.set_defaults(handler=_graph_score)
     tune.set_defaults(handler=_graph_tune)
+
+
+def _literal_fit_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    fit = add_parser(
+        "fit-literals", help="fit numeric graph literals on labeled training cases"
+    )
+    replay = add_parser(
+        "replay-literal-fit", help="recompute a literal fit and verify its saved report"
+    )
+    for parser in (fit, replay):
+        for name in ("graph", "training", "settings", "report"):
+            parser.add_argument(name, type=Path)
+        parser.add_argument(
+            "--holdout", type=Path, help="score the fitted graph on separate cases"
+        )
+        parser.set_defaults(handler=_graph_fit)
+    replay.add_argument(
+        "--graph-out", type=Path, help="write the verified fitted graph"
+    )
 
 
 def _rollout_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -2706,6 +2727,33 @@ def _graph_inspect(command: argparse.Namespace) -> dict[str, object]:
         "inputs": dict(graph.input_kinds),
         "outputs": dict(graph.output_kinds),
     }
+
+
+def _graph_fit(command: argparse.Namespace) -> dict[str, object]:
+    inputs: tuple[Path, ...] = (command.graph, command.training, command.settings)
+    if command.holdout is not None:
+        inputs = (*inputs, command.holdout)
+    graph = _read_tool_json(command.graph)
+    settings = _read_tool_json(command.settings)
+    training = (case for _, case in read_records(command.training, Case.from_dict))
+    holdout = (
+        (case for _, case in read_records(command.holdout, Case.from_dict))
+        if command.holdout is not None
+        else None
+    )
+    if command.command == "fit-literals":
+        _protect_inputs(command.report, *inputs)
+        result = fit_literals(graph, training, settings, holdout=holdout)
+        write_document(command.report, result.to_dict())
+        return result.summary()
+    if command.graph_out is not None:
+        _protect_inputs(command.graph_out, *inputs, command.report)
+    result = verify_literal_fit(
+        graph, training, settings, _read_tool_json(command.report), holdout=holdout
+    )
+    if command.graph_out is not None:
+        write_document(command.graph_out, result.graph)
+    return {"verified": len(result.updates) + 1, **result.summary()}
 
 
 def _graph_gradient(command: argparse.Namespace) -> dict[str, object]:

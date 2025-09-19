@@ -34,6 +34,14 @@ from .gradients import (
     ReverseGradient,
     directional_derivatives,
 )
+from .literal_fit import (
+    LiteralFitHoldout,
+    LiteralFitPoint,
+    LiteralFitReport,
+    LiteralFitStop,
+    fit_literals,
+    verify_literal_fit,
+)
 from .off_policy import (
     OffPolicyReport,
     OffPolicySettings,
@@ -101,6 +109,10 @@ __all__ = [
     "HoldoutResult",
     "HoldoutReturnPair",
     "Kind",
+    "LiteralFitHoldout",
+    "LiteralFitPoint",
+    "LiteralFitReport",
+    "LiteralFitStop",
     "ModuleGraph",
     "ModuleOrigin",
     "OffPolicyReport",
@@ -134,6 +146,7 @@ __all__ = [
     "evaluate_doubly_robust",
     "evaluate_gradient",
     "evaluate_off_policy",
+    "fit_literals",
     "optimize_policy",
     "optimize_trust_region",
     "pair_holdout_returns",
@@ -150,6 +163,7 @@ __all__ = [
     "verify_doubly_robust",
     "verify_episode",
     "verify_gradient_report",
+    "verify_literal_fit",
     "verify_off_policy",
     "verify_policy_batch",
     "verify_policy_training",
