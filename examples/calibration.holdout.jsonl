@@ -1,0 +1,2 @@
+{"id":"held-low","inputs":{"load_offset":-2},"expected":{"latency_delta":-4}}
+{"id":"held-high","inputs":{"load_offset":2},"expected":{"latency_delta":8}}

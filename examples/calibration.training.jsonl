@@ -1,0 +1,3 @@
+{"id":"train-below","inputs":{"load_offset":-1},"expected":{"latency_delta":-1}}
+{"id":"train-center","inputs":{"load_offset":0},"expected":{"latency_delta":2}}
+{"id":"train-above","inputs":{"load_offset":1},"expected":{"latency_delta":5}}

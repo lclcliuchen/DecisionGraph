@@ -1,0 +1,11 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {"id": "offset", "op": "input", "name": "load_offset", "type": "number"},
+    {"id": "slope", "op": "literal", "value": 1},
+    {"id": "bias", "op": "literal", "value": 0},
+    {"id": "scaled", "op": "multiply", "args": ["offset", "slope"]},
+    {"id": "prediction", "op": "add", "args": ["scaled", "bias"]}
+  ],
+  "outputs": {"latency_delta": "prediction"}
+}
