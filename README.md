@@ -39,7 +39,7 @@ ldp replay-tool-workflow examples/inventory.workflow-episode.json \
 ## Guides
 
 - [Decision graphs and local experiments](guides/decision-graphs.md) covers graph
-  formats, composed modules, typed inputs, derivatives, tuning, and replay.
+  formats, composed modules, typed inputs, derivatives, literal fitting, and replay.
 - [Stochastic policies and decision environments](guides/stochastic-policies.md)
   covers seeded rollouts, batch recovery, optimization, search, and off-policy
   evaluation.

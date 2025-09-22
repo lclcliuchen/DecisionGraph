@@ -140,6 +140,38 @@ contains SHA-256 fingerprints of both case sets. Each fingerprint covers
 the input order and the normalized JSON for each case, serialized with
 sorted keys and a trailing newline per record.
 
+## Fit numeric literals with gradients
+
+`fit-literals` optimizes numeric graph literals within explicit bounds. Each
+case supplies typed inputs and at least one numeric target in `expected`.
+The objective is the mean squared error across all observed targets. A
+case with fewer labeled outputs contributes fewer residuals. The solver
+projects each gradient step into its bounds and halves the step size
+until the training loss decreases, trying at most 16 sizes per iteration.
+The report records accepted steps, their gradients, and the fitted graph.
+A nonzero gradient through a parameter-dependent branch condition raises
+an evaluation error.
+
+```sh
+graph=examples/calibration.graph.json
+training=examples/calibration.training.jsonl
+holdout=examples/calibration.holdout.jsonl
+settings=examples/calibration.literal-fit.json
+ldp fit-literals "$graph" "$training" "$settings" calibration.fit.json --holdout "$holdout"
+ldp replay-literal-fit "$graph" "$training" "$settings" calibration.fit.json \
+  --holdout "$holdout" --graph-out calibration.fitted.graph.json
+ldp run calibration.fitted.graph.json "$holdout" calibration.holdout.trace.jsonl
+ldp replay calibration.fitted.graph.json calibration.holdout.trace.jsonl
+```
+
+The calibration cases fit latency changes from the load offset. The
+slope reaches its upper bound of 2 and the bias reaches 2. Mean squared
+error drops from 20/3 to 2/3 on training. The frozen graph reduces mean
+squared error from 20 to 4 on the two holdout cases. Replay verifies the
+training and holdout cases, accepted updates, and fitted graph before
+exporting it. Python callers can use `fit_literals` and `verify_literal_fit`
+from `ldp`.
+
 ## Run local episodes
 
 A rollout carries selected outputs into the next graph evaluation. A plan
