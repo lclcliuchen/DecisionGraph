@@ -150,6 +150,39 @@ def test_adaptive_coverage_checks_raw_revision_and_resamples_every_episode(cohor
         audit_adaptive_rollouts(policy, path)
 
 
+@pytest.mark.parametrize("replace_path", [False, True])
+def test_adaptive_coverage_refuses_file_changes_after_incremental_counting(
+    cohort, monkeypatch, replace_path
+):
+    policy, path, rows = cohort
+    raw = path.read_bytes()
+    original = AdaptiveRolloutPolicy.verify
+    seen = []
+
+    def verify(current, episode):
+        original(current, episode)
+        seen.append(episode.id)
+        if len(seen) == len(rows):
+            if replace_path:
+                replacement = path.with_suffix(".replacement")
+                replacement.write_bytes(raw)
+                replacement.replace(path)
+            else:
+                revised = raw.replace(b'"seed":0', b'"seed":1', 1)
+                assert revised != raw
+                assert len(revised) == len(raw)
+                path.write_bytes(revised)
+
+    monkeypatch.setattr(AdaptiveRolloutPolicy, "verify", verify)
+    with pytest.raises(
+        ReplayMismatch, match="policy trace source changed during replay"
+    ):
+        audit_adaptive_rollouts(
+            policy, path, expected_source_sha256=sha256(raw).hexdigest()
+        )
+    assert seen == [row.id for row in rows]
+
+
 def test_adaptive_coverage_bounds_selected_outcome_rows_before_reading(cohort):
     policy, path, _ = cohort
     assert audit_adaptive_rollouts(policy, path, max_outcomes=6)["outcome_rows"] == 6

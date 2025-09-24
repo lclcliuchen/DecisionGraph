@@ -6,16 +6,17 @@ import argparse
 import sys
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from itertools import groupby
 from pathlib import Path
 
 from .adaptive import StateDecision
-from .adaptive_rollouts import AdaptiveRolloutPolicy, _checked_cohort, _load_policy
+from .adaptive_rollouts import AdaptiveRolloutPolicy, _load_policy
 from .formats import encode
 from .policy_records import PolicyEpisode
 from .policy_return_distribution import _weighted_edges
+from .policy_trace_corpus import _visit_file
 from .values import FormatError, integer
 
 _MAX_OUTCOMES = 16_384
@@ -24,31 +25,26 @@ _MAX_MASS_BITS = 4_096
 _ZERO = Fraction(0)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _RecordedVisits:
-    outcomes: Counter[tuple[int, str, int]]
-    terminal: int
-    distinct_seeds: int
-    included: int
+    include_repeated_seeds: bool
+    outcomes: Counter[tuple[int, str, int]] = field(default_factory=Counter)
+    seeds: set[int] = field(default_factory=set)
+    terminal: int = 0
+    included: int = 0
+    verified: int = 0
 
-
-def _recorded_visits(
-    episodes: Sequence[PolicyEpisode], include_repeated_seeds: bool
-) -> _RecordedVisits:
-    outcomes: Counter[tuple[int, str, int]] = Counter()
-    seeds: set[int] = set()
-    terminal = included = 0
-    for episode in episodes:
-        if episode.seed in seeds and not include_repeated_seeds:
-            continue
-        seeds.add(episode.seed)
-        included += 1
-        terminal += episode.terminated
-        outcomes.update(
+    def visit(self, episode: PolicyEpisode) -> None:
+        self.verified += 1
+        if episode.seed in self.seeds and not self.include_repeated_seeds:
+            return
+        self.seeds.add(episode.seed)
+        self.included += 1
+        self.terminal += episode.terminated
+        self.outcomes.update(
             (step, observation.state, observation.outcome)
             for step, observation in enumerate(episode.steps)
         )
-    return _RecordedVisits(outcomes, terminal, len(seeds), included)
 
 
 def _bounded(mass: Fraction) -> Fraction:
@@ -164,18 +160,22 @@ def audit_adaptive_rollouts(
     if outcome_rows > limit:
         raise FormatError(f"adaptive coverage exceeds the {limit:,}-outcome limit")
 
-    episodes, source = _checked_cohort(policy, Path(trace), expected_source_sha256)
-    counts = _recorded_visits(episodes, include_repeated_seeds)
+    counts = _RecordedVisits(include_repeated_seeds)
+    digest = _visit_file(
+        Path(trace), policy, counts.visit, expected_source_sha256=expected_source_sha256
+    )
     return {
         "schema": "ldp.adaptive-rollout-coverage.v2",
         "environment_sha256": policy.environment.fingerprint,
         "horizon": policy.plan.horizon,
-        **source,
-        "verified_episodes": len(episodes),
+        "graph_sha256": policy.fingerprint,
+        "settings_sha256": policy.plan.settings_fingerprint,
+        "source_trace_sha256": digest,
+        "verified_episodes": counts.verified,
         "included_episodes": counts.included,
-        "distinct_seeds": counts.distinct_seeds,
+        "distinct_seeds": len(counts.seeds),
         "include_repeated_seeds": include_repeated_seeds,
-        "excluded_repeated_episodes": len(episodes) - counts.included,
+        "excluded_repeated_episodes": counts.verified - counts.included,
         "outcome_rows": outcome_rows,
         **_audit(policy, counts),
     }

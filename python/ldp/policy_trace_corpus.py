@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from io import BytesIO
@@ -38,18 +38,18 @@ class _TraceVerifier(Protocol):
     def verify(self, trace: PolicyEpisode) -> None: ...
 
 
-def _read_episodes(
-    source: BinaryIO, policy: _TraceVerifier
-) -> tuple[tuple[PolicyEpisode, ...], str]:
-    episodes: list[PolicyEpisode] = []
+def _visit_episodes(
+    source: BinaryIO, policy: _TraceVerifier, visit: Callable[[PolicyEpisode], None]
+) -> str:
     identities: set[str] = set()
     digest = sha256()
     remaining = _MAX_TRACE_BYTES
+    ordinal = 0
     while line := source.readline(remaining + 1):
         remaining -= len(line)
         if remaining < 0:
             raise FormatError(f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes")
-        ordinal = len(episodes) + 1
+        ordinal += 1
         if ordinal > _MAX_TRACE_EPISODES:
             raise FormatError(
                 f"policy trace corpus exceeds {_MAX_TRACE_EPISODES:,} episodes"
@@ -67,22 +67,49 @@ def _read_episodes(
         except ReplayMismatch as error:
             raise ReplayMismatch(f"policy trace line {ordinal}: {error}") from error
         identities.add(episode.id)
-        episodes.append(episode)
+        visit(episode)
         digest.update(line)
-    if not episodes:
+    if not ordinal:
         raise FormatError("policy trace corpus contains no episodes")
-    return tuple(episodes), digest.hexdigest()
+    return digest.hexdigest()
 
 
-def _read_file(
-    path: Path, policy: _TraceVerifier
+def _read_episodes(
+    source: BinaryIO, policy: _TraceVerifier
 ) -> tuple[tuple[PolicyEpisode, ...], str]:
+    episodes: list[PolicyEpisode] = []
+    digest = _visit_episodes(source, policy, episodes.append)
+    return tuple(episodes), digest
+
+
+def _visit_file(
+    path: Path,
+    policy: _TraceVerifier,
+    visit: Callable[[PolicyEpisode], None],
+    *,
+    expected_source_sha256: str | None = None,
+) -> str:
+    if expected_source_sha256 is not None:
+        _digest(expected_source_sha256, "expected source SHA-256")
     with open_trace_source(
         path,
         max_bytes=_MAX_TRACE_BYTES,
         limit_error=f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes",
     ) as source:
-        return _read_episodes(source, policy)
+        digest = _visit_episodes(source, policy, visit)
+    if expected_source_sha256 is not None and digest != expected_source_sha256:
+        raise ReplayMismatch(
+            f"{path}: policy trace source SHA-256 differs from expected digest"
+        )
+    return digest
+
+
+def _read_file(
+    path: Path, policy: _TraceVerifier
+) -> tuple[tuple[PolicyEpisode, ...], str]:
+    episodes: list[PolicyEpisode] = []
+    digest = _visit_file(path, policy, episodes.append)
+    return tuple(episodes), digest
 
 
 def _export_digest(episodes: Sequence[PolicyEpisode]) -> str:

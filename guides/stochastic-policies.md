@@ -708,9 +708,10 @@ outcomes at the final step count as terminations. The remaining live mass
 is the horizon cutoff.
 
 The report uses exact fractions of normalized binary64 transition
-probabilities for modeled visits per episode. Counts come from the verified
-trace file. Every episode is replayed, with the first episode per seed used
-by default. Set `include_repeated_seeds=True` to count all episodes. Supply
+probabilities for modeled visits per episode. The audit tallies visits one
+episode at a time and returns a result after checking the entire file.
+It replays every episode and counts the first episode per seed by default.
+Set `include_repeated_seeds=True` to count all episodes. Supply
 `expected_source_sha256` to require the original JSONL bytes. The audit
 limits selected-outcome rows to 16,384, cumulative decision row JSON to
 16 MiB, and fraction numerators and denominators to 4,096 bits.
