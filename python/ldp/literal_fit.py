@@ -10,7 +10,7 @@ from enum import StrEnum
 from fractions import Fraction
 from itertools import islice
 from types import MappingProxyType
-from typing import Any
+from typing import Any, TypeAlias
 
 from .decision import DecisionGraph, EvaluationError, _with_literals
 from .experiment import ReplayMismatchError
@@ -26,6 +26,7 @@ _MAX_CASES = 128
 _MAX_LITERALS = 64
 _MAX_ITERATIONS = 128
 _HALVING_LIMIT = 16
+_Residual: TypeAlias = float | Fraction
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,10 +48,40 @@ class _Interval:
 
 
 @dataclass(frozen=True, slots=True)
+class _FitLoss:
+    delta: float | None = None
+
+    @classmethod
+    def from_dict(cls, raw: object) -> _FitLoss:
+        document = fields(raw, "literal fit loss", required={"kind", "delta"})
+        if document["kind"] != "huber":
+            raise FormatError("literal fit loss kind must be 'huber'")
+        delta = number(document["delta"], "Huber transition delta")
+        if delta <= 0:
+            raise FormatError("Huber transition delta must be positive")
+        return cls(delta)
+
+    @property
+    def metric(self) -> str:
+        return "mean_squared_error" if self.delta is None else "huber_loss"
+
+    def mean(self, residuals: Sequence[_Residual], label: str) -> float:
+        if self.delta is None:
+            return _mean_squared_error(residuals, label)
+        return _mean_huber_loss(residuals, self.delta, label)
+
+    def cotangent(self, residual: _Residual, labels: int) -> float:
+        if self.delta is None:
+            return 2.0 * (float(residual) / labels)
+        return float(min(self.delta, max(-self.delta, residual))) / labels
+
+
+@dataclass(frozen=True, slots=True)
 class _FitSettings:
     bounds: Mapping[str, _Interval]
     iterations: int
     learning_rate: float
+    loss: _FitLoss
 
     @classmethod
     def from_dict(cls, raw: object) -> _FitSettings:
@@ -58,6 +89,7 @@ class _FitSettings:
             raw,
             "literal fit",
             required={"schema", "bounds", "iterations", "learning_rate"},
+            optional={"loss"},
         )
         if document["schema"] != _SETTINGS_SCHEMA:
             raise FormatError(f"literal fit schema must be {_SETTINGS_SCHEMA!r}")
@@ -79,10 +111,11 @@ class _FitSettings:
                 document["iterations"], "literal fit iterations", 1, _MAX_ITERATIONS
             ),
             rate,
+            _FitLoss.from_dict(document["loss"]) if "loss" in document else _FitLoss(),
         )
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "schema": _SETTINGS_SCHEMA,
             "bounds": {
                 name: {"lower": interval.lower, "upper": interval.upper}
@@ -91,6 +124,9 @@ class _FitSettings:
             "iterations": self.iterations,
             "learning_rate": self.learning_rate,
         }
+        if self.loss.delta is not None:
+            document["loss"] = {"kind": "huber", "delta": self.loss.delta}
+        return document
 
 
 class LiteralFitStop(StrEnum):
@@ -108,12 +144,13 @@ class LiteralFitPoint:
     loss: float
     gradient: Mapping[str, float]
     step_size: float | None
+    metric: str = "mean_squared_error"
 
     def to_dict(self) -> dict[str, object]:
         return {
             "graph_sha256": self.graph_fingerprint,
             "parameters": dict(self.parameters),
-            "mean_squared_error": self.loss,
+            self.metric: self.loss,
             "gradient": dict(self.gradient),
             "step_size": self.step_size,
         }
@@ -125,13 +162,14 @@ class LiteralFitHoldout:
     labels: int
     baseline_loss: float
     selected_loss: float
+    metric: str = "mean_squared_error"
 
     def to_dict(self) -> dict[str, object]:
         return {
             "holdout_sha256": self.fingerprint,
             "labels": self.labels,
-            "baseline_mean_squared_error": self.baseline_loss,
-            "mean_squared_error": self.selected_loss,
+            f"baseline_{self.metric}": self.baseline_loss,
+            self.metric: self.selected_loss,
         }
 
 
@@ -153,8 +191,8 @@ class LiteralFitReport:
     def summary(self) -> dict[str, object]:
         result: dict[str, object] = {
             "training_labels": self.training_labels,
-            "baseline_mean_squared_error": self.baseline.loss,
-            "mean_squared_error": self.selected.loss,
+            f"baseline_{self.baseline.metric}": self.baseline.loss,
+            self.selected.metric: self.selected.loss,
             "parameters": dict(self.selected.parameters),
             "updates": len(self.updates),
             "stop_reason": self.stop,
@@ -204,14 +242,20 @@ def _dataset(graph: DecisionGraph, cases: Iterable[Case], label: str) -> _Datase
     )
 
 
-def _residuals(outputs: Mapping[str, Value], case: Case) -> dict[str, float]:
-    result = {
-        name: number(outputs[name], f"output {name!r}")
-        - number(target, f"target {name!r}")
-        for name, target in case.expected.items()
-    }
-    if any(not math.isfinite(value) for value in result.values()):
-        raise EvaluationError(f"case {case.id!r} residual is nonfinite")
+def _residuals(
+    outputs: Mapping[str, Value], case: Case, loss: _FitLoss
+) -> dict[str, _Residual]:
+    result: dict[str, _Residual] = {}
+    for name, raw_target in case.expected.items():
+        predicted = number(outputs[name], f"output {name!r}")
+        target = number(raw_target, f"target {name!r}")
+        difference = predicted - target
+        if math.isfinite(difference):
+            result[name] = difference
+        elif loss.delta is not None:
+            result[name] = Fraction(predicted) - Fraction(target)
+        else:
+            raise EvaluationError(f"case {case.id!r} residual is nonfinite")
     return result
 
 
@@ -227,7 +271,7 @@ def _finite_sum(terms: Sequence[float], label: str) -> float:
             raise EvaluationError(f"{label} is nonfinite") from error
 
 
-def _mean_squared_error(residuals: Sequence[float], label: str) -> float:
+def _mean_squared_error(residuals: Sequence[_Residual], label: str) -> float:
     try:
         squared = math.fsum(value * value for value in residuals)
     except OverflowError:
@@ -240,30 +284,63 @@ def _mean_squared_error(residuals: Sequence[float], label: str) -> float:
         raise EvaluationError(f"{label} is nonfinite") from error
 
 
+def _mean_huber_loss(residuals: Sequence[_Residual], delta: float, label: str) -> float:
+    magnitudes: list[_Residual] = [
+        value if value >= 0 else -value for value in residuals
+    ]
+
+    def term(value: float) -> float:
+        if value <= delta:
+            return (0.5 * value) * value
+        return delta * (value - delta / 2)
+
+    try:
+        total = math.fsum(term(float(value)) for value in magnitudes)
+    except OverflowError:
+        total = math.inf
+    if math.isfinite(total):
+        return total / len(residuals)
+    threshold = Fraction(delta)
+    exact = []
+    for raw in magnitudes:
+        value = Fraction(raw)
+        exact.append(
+            value * value / 2
+            if value <= threshold
+            else threshold * (value - threshold / 2)
+        )
+    try:
+        return float(sum(exact) / len(residuals))
+    except OverflowError as error:
+        raise EvaluationError(f"{label} is nonfinite") from error
+
+
 def _point(
     graph: DecisionGraph,
     parameters: Mapping[str, float],
     data: _Dataset,
     step_size: float | None,
+    objective: _FitLoss,
 ) -> LiteralFitPoint:
     outputs = {name for case in data.cases for name in case.expected}
     plan = ReverseGradient(graph, literals=parameters, outputs=outputs)
-    errors: list[float] = []
+    errors: list[_Residual] = []
     gradients = []
     for case in data.cases:
         predicted = plan.evaluate(case.inputs)
-        residuals = _residuals(predicted.outputs, case)
+        residuals = _residuals(predicted.outputs, case, objective)
         errors.extend(residuals.values())
         try:
             row = predicted.pullback({
-                name: 2.0 * (value / data.labels) for name, value in residuals.items()
+                name: objective.cotangent(value, data.labels)
+                for name, value in residuals.items()
             })
         except (EvaluationError, FormatError) as error:
             raise EvaluationError(
                 f"case {case.id!r} fit gradient failed: {error}"
             ) from error
         gradients.append(row.literals)
-    loss = _mean_squared_error(errors, "mean squared error")
+    loss = objective.mean(errors, "training loss")
     gradient = {
         name: _finite_sum(
             [row[name] for row in gradients], f"fit gradient for {name!r}"
@@ -276,16 +353,17 @@ def _point(
         loss,
         MappingProxyType(gradient),
         step_size,
+        objective.metric,
     )
 
 
-def _holdout_loss(graph: DecisionGraph, data: _Dataset) -> float:
-    errors: list[float] = []
+def _holdout_loss(graph: DecisionGraph, data: _Dataset, objective: _FitLoss) -> float:
+    errors: list[_Residual] = []
     for case in data.cases:
         predicted = graph.evaluate(case.inputs)
-        residuals = _residuals(predicted.outputs, case)
+        residuals = _residuals(predicted.outputs, case, objective)
         errors.extend(residuals.values())
-    return _mean_squared_error(errors, "holdout mean squared error")
+    return objective.mean(errors, "holdout loss")
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,7 +427,9 @@ def _improve(
             break
         graph = DecisionGraph.from_dict(_with_literals(problem.declaration, candidate))
         try:
-            point = _point(graph, candidate, problem.training, step_size)
+            point = _point(
+                graph, candidate, problem.training, step_size, problem.settings.loss
+            )
         except EvaluationError:
             pass
         else:
@@ -361,7 +441,8 @@ def _improve(
 
 def _fit(problem: _FitProblem) -> LiteralFitReport:
     graph = problem.graph
-    baseline = _point(graph, problem.initial, problem.training, None)
+    objective = problem.settings.loss
+    baseline = _point(graph, problem.initial, problem.training, None, objective)
     current = baseline
     updates = []
     stop = LiteralFitStop.ITERATION_LIMIT
@@ -377,9 +458,11 @@ def _fit(problem: _FitProblem) -> LiteralFitReport:
         updates.append(current)
     holdout = None
     if (data := problem.holdout) is not None:
-        before = _holdout_loss(problem.graph, data)
-        after = _holdout_loss(graph, data) if updates else before
-        holdout = LiteralFitHoldout(data.fingerprint, data.labels, before, after)
+        before = _holdout_loss(problem.graph, data, objective)
+        after = _holdout_loss(graph, data, objective) if updates else before
+        holdout = LiteralFitHoldout(
+            data.fingerprint, data.labels, before, after, objective.metric
+        )
     selected = (
         _with_literals(problem.declaration, current.parameters)
         if updates

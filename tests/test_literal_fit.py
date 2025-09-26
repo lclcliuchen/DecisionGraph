@@ -165,6 +165,67 @@ def test_nonfinite_unprojected_loss_is_rejected_and_representable_mean_is_retain
         fit_literals(_constant(-1e308), [_case("unbounded", 1e308)], settings)
 
 
+def test_huber_fit_matches_the_clipped_gradient_and_resists_an_outlying_label():
+    graph = _constant()
+    training = [
+        _case(f"train-{index}", target) for index, target in enumerate((0, 0, 0, 100))
+    ]
+    holdout = [_case("holdout-zero", 0)]
+    squared = fit_literals(
+        graph, training, _settings({"gain": (-100, 100)}), holdout=holdout
+    )
+    settings = _settings({"gain": (-100, 100)}, rate=4 / 3)
+    settings["loss"] = {"kind": "huber", "delta": 1}
+    robust = fit_literals(graph, training, settings, holdout=holdout)
+
+    assert squared.selected.parameters["gain"] == 25
+    assert squared.holdout.selected_loss == 625
+    assert robust.baseline.gradient == {"gain": -0.25}
+    assert robust.baseline.loss == 24.875
+    assert robust.selected.parameters["gain"] == pytest.approx(float(Fraction(1, 3)))
+    assert robust.selected.loss == pytest.approx(float(Fraction(149, 6)))
+    assert robust.holdout.selected_loss == pytest.approx(float(Fraction(1, 18)))
+    assert robust.summary()["huber_loss"] == robust.selected.loss
+    assert robust.summary()["holdout"]["huber_loss"] == robust.holdout.selected_loss
+    assert (
+        verify_literal_fit(graph, training, settings, robust.to_dict(), holdout=holdout)
+        == robust
+    )
+    altered = {**settings, "loss": {"kind": "huber", "delta": 2}}
+    with pytest.raises(ReplayMismatchError, match="training inputs differ"):
+        verify_literal_fit(graph, training, altered, robust.to_dict(), holdout=holdout)
+
+
+def test_huber_loss_copes_with_an_overflowing_residual_and_refuses_overflowing_loss():
+    graph = _constant(1e308)
+    training = [_case("extreme", -1e308)]
+    settings = _settings({"gain": (1e308, 1e308)})
+    settings["loss"] = {"kind": "huber", "delta": 0.25}
+    report = fit_literals(graph, training, settings)
+    assert report.stop is LiteralFitStop.PROJECTED_STATIONARY
+    assert report.baseline.gradient == {"gain": 0.25}
+    assert report.baseline.loss == pytest.approx(5e307)
+    with pytest.raises(EvaluationError, match="training loss is nonfinite"):
+        fit_literals(
+            graph, training, {**settings, "loss": {"kind": "huber", "delta": 1e308}}
+        )
+
+
+@pytest.mark.parametrize(
+    ("loss", "message"),
+    [
+        ({"kind": "absolute", "delta": 1}, "loss kind"),
+        ({"kind": "huber", "delta": 0}, "delta must be positive"),
+        ({"kind": "huber"}, "missing fields"),
+    ],
+)
+def test_loss_is_validated_before_training(loss, message):
+    settings = _settings({"gain": (-10, 10)})
+    settings["loss"] = loss
+    with pytest.raises(FormatError, match=message):
+        fit_literals(_constant(), [_case("valid", 2)], settings)
+
+
 def test_dataset_validation_and_forged_report_refusal():
     graph = _constant()
     settings = _settings({"gain": (-10, 10)})
