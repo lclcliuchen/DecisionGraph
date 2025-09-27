@@ -226,6 +226,61 @@ def test_loss_is_validated_before_training(loss, message):
         fit_literals(_constant(), [_case("valid", 2)], settings)
 
 
+def test_extreme_gradient_cancellation_and_unrepresentable_gradient():
+    graph = _linear()
+    graph["nodes"][1]["value"] = 0
+    settings = _settings({"gain": (-10, 10)})
+    opposite = [
+        _case(f"load-{index}", -2, x)
+        for index, x in enumerate((1e308, 1e308, -1e308, -1e308))
+    ]
+    report = fit_literals(graph, opposite, settings)
+    assert report.baseline.loss == 4
+    assert report.baseline.gradient == {"gain": 0}
+    assert report.stop is LiteralFitStop.PROJECTED_STATIONARY
+    positive = [_case(f"increase-{index}", -2, 1e308) for index in range(4)]
+    with pytest.raises(EvaluationError, match="fit gradient for 'gain' is nonfinite"):
+        fit_literals(graph, positive, settings)
+
+
+def test_parameter_dependent_branch_and_unrepresentable_step():
+    graph = _constant(1)
+    graph["nodes"].extend([
+        {"id": "threshold", "op": "literal", "value": 2},
+        {"id": "route", "op": "less_than", "args": ["gain", "threshold"]},
+        {"id": "result", "op": "select", "args": ["route", "gain", "threshold"]},
+    ])
+    graph["outputs"]["estimate"] = "result"
+    training = [_case("target", 2)]
+    with pytest.raises(EvaluationError, match="gradient-dependent branch condition"):
+        fit_literals(graph, training, _settings({"gain": (-3, 3)}))
+    report = fit_literals(
+        _constant(1), training, _settings({"gain": (-3, 3)}, rate=5e-324)
+    )
+    assert report.stop is LiteralFitStop.NO_IMPROVEMENT
+    assert report.updates == ()
+    assert report.selected.parameters["gain"] == 1
+
+
+def test_oversized_training_iterator_stops_at_its_first_excess_case():
+    consumed = []
+
+    def training():
+        for index in range(256):
+            consumed.append(index)
+            yield _case(f"case-{index}", 2)
+
+    with pytest.raises(FormatError, match="training exceeds 128 cases"):
+        fit_literals(_constant(), training(), _settings({"gain": (-3, 3)}))
+    assert consumed == list(range(129))
+    with pytest.raises(FormatError, match="requires numeric targets"):
+        fit_literals(
+            _constant(),
+            [_case("valid", 2), Case.from_dict({"id": "unlabeled", "inputs": {}})],
+            _settings({"gain": (-3, 3)}),
+        )
+
+
 def test_dataset_validation_and_forged_report_refusal():
     graph = _constant()
     settings = _settings({"gain": (-10, 10)})
