@@ -1,0 +1,4 @@
+{"id":"training-run-a","inputs":{"load_offset":0},"expected":{"latency_delta":0}}
+{"id":"training-run-b","inputs":{"load_offset":0},"expected":{"latency_delta":0}}
+{"id":"training-run-c","inputs":{"load_offset":0},"expected":{"latency_delta":0}}
+{"id":"training-run-d","inputs":{"load_offset":0},"expected":{"latency_delta":100}}
