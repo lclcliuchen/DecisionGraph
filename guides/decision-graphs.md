@@ -172,6 +172,33 @@ training and holdout cases, accepted updates, and fitted graph before
 exporting it. Python callers can use `fit_literals` and `verify_literal_fit`
 from `ldp`.
 
+### Fit a calibration with outlying measurements
+
+Set `"loss": {"kind": "huber", "delta": 1}` to use quadratic loss within
+one unit of the target and linear loss for larger residuals. The solver
+averages the loss across observed targets and caps each residual's
+contribution to the output gradient at the transition point before
+normalization.
+
+```sh
+graph=examples/calibration.graph.json
+training=examples/calibration-outliers.training.jsonl
+holdout=examples/calibration-outliers.holdout.jsonl
+mse=examples/calibration-outliers.mse-fit.json
+huber=examples/calibration-outliers.huber-fit.json
+ldp fit-literals "$graph" "$training" "$mse" outliers.mse.fit.json --holdout "$holdout"
+ldp fit-literals "$graph" "$training" "$huber" outliers.huber.fit.json --holdout "$holdout"
+ldp replay-literal-fit "$graph" "$training" "$huber" outliers.huber.fit.json \
+  --holdout "$holdout" --graph-out outliers.fitted.graph.json
+```
+
+The four training cases are three zero measurements and one measurement of
+100, all at the same load offset. Mean squared error fitting selects a
+bias of 25. Huber fitting selects a bias of about 0.3333. On the same
+holdout cases, the selected graphs have mean squared errors of 625 and
+about 0.1111. Each fit report records the training and holdout
+loss under its configured objective.
+
 ## Run local episodes
 
 A rollout carries selected outputs into the next graph evaluation. A plan
