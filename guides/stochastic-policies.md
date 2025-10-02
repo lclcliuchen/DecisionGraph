@@ -690,6 +690,21 @@ to check it. Verification checks the report seal, pins both raw JSONL
 digests, recomputes each plan, and repeats the pairing and return
 calculation. Both commands print the comparison JSON.
 
+Use `adaptive_action_divergence(baseline, candidate)` from
+`ldp.adaptive_divergence` to measure where two verified plans first select
+different actions under the same environment and horizon. The calculation
+shares each modeled outcome while the actions agree and stops that path at
+its first different action. The report assigns exact probability mass to
+each resulting state and step. It also records the mass reaching a terminal
+outcome or the horizon while both plans continue to choose the same actions.
+These three categories account for the entire modeled episode.
+
+The audit uses rational weights from normalized binary64 transition
+probabilities, including events absent from a trace sample. It requires at
+most 16,384 state steps and 1,000,000 transition terms. The caller can lower
+either limit. Rational mass is limited to 4,096 bits per numerator and
+denominator, and first-difference row JSON is limited to 16 MiB.
+
 Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
 to inspect one decision after replaying the trace file. Steps are zero-based.
 The action values and their gaps come from the verified plan. The observed
