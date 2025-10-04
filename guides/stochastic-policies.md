@@ -705,6 +705,16 @@ most 16,384 state steps and 1,000,000 transition terms. The caller can lower
 either limit. Rational mass is limited to 4,096 bits per numerator and
 denominator, and first-difference row JSON is limited to 16 MiB.
 
+```sh
+python -m ldp.adaptive_divergence ENV BASE_SETTINGS BASE_PLAN CANDIDATE_SETTINGS CANDIDATE_PLAN \
+  --report divergence.json
+```
+
+Use `--verify-report divergence.json` with the same inputs to recompute the
+divergence, including both sealed plans, and check the saved report. Both
+commands print the computed result. `--max-state-steps` and
+`--max-transition-terms` set lower limits for the comparison.
+
 Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
 to inspect one decision after replaying the trace file. Steps are zero-based.
 The action values and their gaps come from the verified plan. The observed

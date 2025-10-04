@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import argparse
+import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
+from pathlib import Path
 
 from .adaptive import _MAX_STATE_STEPS, _MAX_TRANSITION_TERMS
-from .adaptive_rollouts import AdaptiveRolloutPolicy
+from .adaptive_rollouts import AdaptiveRolloutPolicy, _load_policy
 from .experiment import ReplayMismatch
-from .formats import encode
+from .formats import document_hash, encode
 from .policy import Transition
 from .policy_return_distribution import _weighted_edges
+from .records import write_document
 from .values import FormatError, integer
 
 _MAX_ROW_BYTES = 16 * 1024 * 1024
@@ -144,3 +148,66 @@ def adaptive_action_divergence(
         "equal_action_horizon_cutoff_probability": str(modeled.horizon_cutoff),
         "first_differences": modeled.first_differences,
     }
+
+
+def _run(options: argparse.Namespace) -> dict[str, object]:
+    from .cli import _protect_inputs, _read_bounded_json
+
+    environment = options.environment
+    baseline = (options.baseline_settings, options.baseline_plan)
+    candidate = (options.candidate_settings, options.candidate_plan)
+    if options.report is not None:
+        _protect_inputs(options.report, environment, *baseline, *candidate)
+    divergence = adaptive_action_divergence(
+        _load_policy(environment, *baseline),
+        _load_policy(environment, *candidate),
+        max_state_steps=options.max_state_steps,
+        max_transition_terms=options.max_transition_terms,
+    )
+    if options.report is not None or options.verify_report is not None:
+        sealed = {**divergence, "sha256": document_hash(divergence)}
+        if options.report is not None:
+            write_document(options.report, sealed)
+        else:
+            saved = _read_bounded_json(
+                options.verify_report, label="adaptive divergence report"
+            )
+            if encode(saved) != encode(sealed):
+                raise ReplayMismatch(
+                    "adaptive divergence report differs from verified plans"
+                )
+    return divergence
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m ldp.adaptive_divergence", description=__doc__
+    )
+    for name in (
+        "environment",
+        "baseline_settings",
+        "baseline_plan",
+        "candidate_settings",
+        "candidate_plan",
+    ):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--max-state-steps", type=int, default=_MAX_STATE_STEPS)
+    parser.add_argument(
+        "--max-transition-terms", type=int, default=_MAX_TRANSITION_TERMS
+    )
+    reports = parser.add_mutually_exclusive_group()
+    reports.add_argument("--report", type=Path, help="save a sealed divergence report")
+    reports.add_argument(
+        "--verify-report", type=Path, help="recompute and check a saved report"
+    )
+    options = parser.parse_args(argv)
+    try:
+        print(encode(_run(options)))
+    except (OSError, ValueError) as error:
+        print(f"ldp adaptive divergence: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
