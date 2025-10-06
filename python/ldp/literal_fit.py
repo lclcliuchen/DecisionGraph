@@ -439,45 +439,76 @@ def _improve(
     return None
 
 
-def _fit(problem: _FitProblem) -> LiteralFitReport:
-    graph = problem.graph
-    objective = problem.settings.loss
-    baseline = _point(graph, problem.initial, problem.training, None, objective)
-    current = baseline
-    updates = []
-    stop = LiteralFitStop.ITERATION_LIMIT
-    for _ in range(problem.settings.iterations):
-        if not _can_descend(current, problem.settings):
-            stop = LiteralFitStop.PROJECTED_STATIONARY
-            break
-        improved = _improve(problem, current)
+class _FitRun:
+    """Advance the projected optimizer at accepted-update boundaries."""
+
+    def __init__(self, problem: _FitProblem):
+        self.problem = problem
+        self.graph = problem.graph
+        self.baseline = _point(
+            self.graph, problem.initial, problem.training, None, problem.settings.loss
+        )
+        self.updates: list[LiteralFitPoint] = []
+        self.stop: LiteralFitStop | None = None
+        self._check_stop()
+
+    @property
+    def current(self) -> LiteralFitPoint:
+        return self.updates[-1] if self.updates else self.baseline
+
+    def _check_stop(self) -> None:
+        if len(self.updates) == self.problem.settings.iterations:
+            self.stop = LiteralFitStop.ITERATION_LIMIT
+        elif not _can_descend(self.current, self.problem.settings):
+            self.stop = LiteralFitStop.PROJECTED_STATIONARY
+
+    def advance(self) -> LiteralFitPoint | None:
+        if self.stop is not None:
+            return None
+        improved = _improve(self.problem, self.current)
         if improved is None:
-            stop = LiteralFitStop.NO_IMPROVEMENT
-            break
-        graph, current = improved
-        updates.append(current)
+            self.stop = LiteralFitStop.NO_IMPROVEMENT
+            return None
+        self.graph, point = improved
+        self.updates.append(point)
+        self._check_stop()
+        return point
+
+
+def _finished_report(run: _FitRun) -> LiteralFitReport:
+    if run.stop is None:
+        raise FormatError("literal fit is incomplete")
+    problem = run.problem
+    objective = problem.settings.loss
     holdout = None
     if (data := problem.holdout) is not None:
         before = _holdout_loss(problem.graph, data, objective)
-        after = _holdout_loss(graph, data, objective) if updates else before
+        after = _holdout_loss(run.graph, data, objective) if run.updates else before
         holdout = LiteralFitHoldout(
             data.fingerprint, data.labels, before, after, objective.metric
         )
     selected = (
-        _with_literals(problem.declaration, current.parameters)
-        if updates
+        _with_literals(problem.declaration, run.current.parameters)
+        if run.updates
         else problem.declaration
     )
     return LiteralFitReport(
         problem.settings,
         problem.training.fingerprint,
         problem.training.labels,
-        baseline,
-        tuple(updates),
-        stop,
+        run.baseline,
+        tuple(run.updates),
+        run.stop,
         deepcopy(selected),
         holdout,
     )
+
+
+def _fit(problem: _FitProblem) -> LiteralFitReport:
+    run = _FitRun(problem)
+    while run.stop is None:
+        run.advance()
+    return _finished_report(run)
 
 
 def fit_literals(

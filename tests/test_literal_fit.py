@@ -14,6 +14,11 @@ from ldp import (
     verify_literal_fit,
 )
 from ldp.cli import main
+from ldp.literal_fit_checkpoint import (
+    LiteralFitCheckpoint,
+    complete_literal_fit,
+    iter_literal_fit,
+)
 
 
 def _linear():
@@ -356,3 +361,58 @@ def test_cli_fits_replays_and_protects_a_verified_graph(tmp_path, capsys):
     assert main([*replay, str(selected)]) == 1
     assert "differs from deterministic replay" in capsys.readouterr().err
     assert selected.read_bytes() == fitted
+
+
+def test_literal_fit_checkpoint_freezes_training_and_rebuilds_the_exact_report():
+    graph = _constant()
+    training = [_case("train", 3)]
+    holdout = [_case("held", 7)]
+    settings = _settings({"gain": (-10, 10)}, rate=0.125)
+    settings["iterations"] = 4
+    arguments = graph, training, settings
+
+    first, second = iter_literal_fit(*arguments, max_new_updates=2)
+    assert first.selected_loss < 9
+    assert second.selected_loss < first.selected_loss
+    assert len(second.update_fingerprints) == 2
+    assert not second.complete
+    restored = LiteralFitCheckpoint.from_dict(second.to_dict())
+    assert (
+        next(iter_literal_fit(*arguments, resume=restored, max_new_updates=0)) == second
+    )
+    with pytest.raises(FormatError, match="checkpoint is incomplete"):
+        complete_literal_fit(*arguments, restored, holdout=holdout)
+    third, final = iter_literal_fit(*arguments, resume=restored, max_new_updates=2)
+    assert third.selected_loss < second.selected_loss
+    assert final.stop is LiteralFitStop.ITERATION_LIMIT
+    assert complete_literal_fit(*arguments, final, holdout=holdout).to_dict() == (
+        fit_literals(*arguments, holdout=holdout).to_dict()
+    )
+
+
+def test_literal_fit_checkpoint_rejects_forged_training_evidence_and_termination():
+    graph = _constant()
+    training = [_case("train", 3)]
+    settings = _settings({"gain": (-10, 10)}, rate=0.125)
+    arguments = graph, training, settings
+    prefix = next(iter_literal_fit(*arguments))
+    document = prefix.to_dict()
+    document["updates"][0] = "0" * 64
+    forged = LiteralFitCheckpoint.from_dict(document)
+    with pytest.raises(ReplayMismatchError, match="checkpoint update differs"):
+        next(iter_literal_fit(*arguments, resume=forged))
+    early = LiteralFitCheckpoint.from_dict({
+        **prefix.to_dict(),
+        "stop_reason": "no_improvement",
+    })
+    with pytest.raises(ReplayMismatchError, match="checkpoint progress differs"):
+        complete_literal_fit(*arguments, early)
+    with pytest.raises(ReplayMismatchError, match="checkpoint inputs differ"):
+        next(iter_literal_fit(graph, [_case("train", 4)], settings, resume=prefix))
+
+    tiny = _settings({"gain": (-10, 10)}, rate=5e-324)
+    stalled = next(iter_literal_fit(_constant(1), training, tiny))
+    assert stalled.stop is LiteralFitStop.NO_IMPROVEMENT
+    assert complete_literal_fit(_constant(1), training, tiny, stalled) == (
+        fit_literals(_constant(1), training, tiny)
+    )
