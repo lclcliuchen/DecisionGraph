@@ -27,6 +27,11 @@ from .experiment import run_case, score_traces, verify_trace
 from .formats import decode, encode
 from .gradient_report import GradientRequest, evaluate_gradient, verify_gradient_report
 from .literal_fit import fit_literals, verify_literal_fit
+from .literal_fit_checkpoint import (
+    LiteralFitCheckpoint,
+    complete_literal_fit,
+    iter_literal_fit,
+)
 from .off_policy import OffPolicySettings, evaluate_off_policy, verify_off_policy
 from .policy import CategoricalPolicy, PolicyEnvironment
 from .policy_batch import PolicyBatchManifest, run_policy_batch, verify_policy_batch
@@ -247,6 +252,27 @@ def _literal_fit_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> 
         parser.set_defaults(handler=_graph_fit)
     replay.add_argument(
         "--graph-out", type=Path, help="write the verified fitted graph"
+    )
+    stage = add_parser(
+        "fit-literals-stage",
+        help="save literal fitting after each verified training update",
+    )
+    replay_stage = add_parser(
+        "replay-literal-fit-stage", help="verify a staged literal fit"
+    )
+    for parser in (stage, replay_stage):
+        for name in ("graph", "training", "settings", "checkpoint"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_graph_fit_stage)
+    stage.add_argument(
+        "--resume", action="store_true", help="continue a verified training prefix"
+    )
+    stage.add_argument("--max-new-updates", type=int, default=1)
+    replay_stage.add_argument(
+        "--report-out", type=Path, help="write the completed fit report"
+    )
+    replay_stage.add_argument(
+        "--holdout", type=Path, help="score the completed fit on separate cases"
     )
 
 
@@ -2754,6 +2780,47 @@ def _graph_fit(command: argparse.Namespace) -> dict[str, object]:
     if command.graph_out is not None:
         write_document(command.graph_out, result.graph)
     return {"verified": len(result.updates) + 1, **result.summary()}
+
+
+def _graph_fit_stage(command: argparse.Namespace) -> dict[str, object]:
+    sources: tuple[Path, ...] = (command.graph, command.training, command.settings)
+    graph = _read_tool_json(command.graph)
+    settings = _read_tool_json(command.settings)
+    training = (case for _, case in read_records(command.training, Case.from_dict))
+    if command.command == "fit-literals-stage":
+        _protect_inputs(command.checkpoint, *sources)
+        resume = (
+            LiteralFitCheckpoint.from_dict(_read_tool_json(command.checkpoint))
+            if command.resume
+            else None
+        )
+        for progress in iter_literal_fit(
+            graph,
+            training,
+            settings,
+            resume=resume,
+            max_new_updates=command.max_new_updates,
+        ):
+            write_document(command.checkpoint, progress.to_dict())
+        return progress.summary()
+    progress = LiteralFitCheckpoint.from_dict(_read_tool_json(command.checkpoint))
+    if command.report_out is None and command.holdout is None:
+        verified = next(
+            iter_literal_fit(
+                graph, training, settings, resume=progress, max_new_updates=0
+            )
+        )
+        return verified.summary()
+    holdout = None
+    if command.holdout is not None:
+        holdout = (case for _, case in read_records(command.holdout, Case.from_dict))
+        sources = (*sources, command.holdout)
+    if command.report_out is not None:
+        _protect_inputs(command.report_out, *sources, command.checkpoint)
+    report = complete_literal_fit(graph, training, settings, progress, holdout=holdout)
+    if command.report_out is not None:
+        write_document(command.report_out, report.to_dict())
+    return report.summary()
 
 
 def _graph_gradient(command: argparse.Namespace) -> dict[str, object]:

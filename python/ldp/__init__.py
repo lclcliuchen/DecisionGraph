@@ -42,6 +42,11 @@ from .literal_fit import (
     fit_literals,
     verify_literal_fit,
 )
+from .literal_fit_checkpoint import (
+    LiteralFitCheckpoint,
+    complete_literal_fit,
+    iter_literal_fit,
+)
 from .off_policy import (
     OffPolicyReport,
     OffPolicySettings,
@@ -109,6 +114,7 @@ __all__ = [
     "HoldoutResult",
     "HoldoutReturnPair",
     "Kind",
+    "LiteralFitCheckpoint",
     "LiteralFitHoldout",
     "LiteralFitPoint",
     "LiteralFitReport",
@@ -142,11 +148,13 @@ __all__ = [
     "TrustRegionReport",
     "TrustRegionSettings",
     "Value",
+    "complete_literal_fit",
     "directional_derivatives",
     "evaluate_doubly_robust",
     "evaluate_gradient",
     "evaluate_off_policy",
     "fit_literals",
+    "iter_literal_fit",
     "optimize_policy",
     "optimize_trust_region",
     "pair_holdout_returns",

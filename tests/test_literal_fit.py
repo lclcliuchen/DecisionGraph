@@ -8,17 +8,15 @@ from ldp import (
     DecisionGraph,
     EvaluationError,
     FormatError,
+    LiteralFitCheckpoint,
     LiteralFitStop,
     ReplayMismatchError,
+    complete_literal_fit,
     fit_literals,
+    iter_literal_fit,
     verify_literal_fit,
 )
 from ldp.cli import main
-from ldp.literal_fit_checkpoint import (
-    LiteralFitCheckpoint,
-    complete_literal_fit,
-    iter_literal_fit,
-)
 
 
 def _linear():
@@ -416,3 +414,50 @@ def test_literal_fit_checkpoint_rejects_forged_training_evidence_and_termination
     assert complete_literal_fit(_constant(1), training, tiny, stalled) == (
         fit_literals(_constant(1), training, tiny)
     )
+
+
+def test_cli_resumes_huber_training_and_exports_the_same_report(tmp_path, capsys):
+    graph = tmp_path / "graph.json"
+    training = tmp_path / "training.jsonl"
+    settings = tmp_path / "settings.json"
+    holdout = tmp_path / "holdout.jsonl"
+    checkpoint = tmp_path / "checkpoint.json"
+    restored = tmp_path / "restored.json"
+    direct = tmp_path / "fit.json"
+    graph.write_text(json.dumps(_constant()), encoding="utf-8")
+    training.write_text(
+        json.dumps(_case("train", 3).to_dict()) + "\n", encoding="utf-8"
+    )
+    holdout.write_text(json.dumps(_case("held", 5).to_dict()) + "\n", encoding="utf-8")
+    optimizer = _settings({"gain": (-10, 10)})
+    optimizer["iterations"] = 4
+    optimizer["loss"] = {"kind": "huber", "delta": 1}
+    settings.write_text(json.dumps(optimizer), encoding="utf-8")
+    common = list(map(str, (graph, training, settings)))
+    stage = ["fit-literals-stage", *common, str(checkpoint)]
+    replay = ["replay-literal-fit-stage", *common, str(checkpoint)]
+
+    assert main(stage) == 0
+    progress = json.loads(capsys.readouterr().out)
+    assert progress["completed_updates"] == 1
+    assert progress["complete"] is False
+    assert main(replay) == 0
+    assert json.loads(capsys.readouterr().out) == progress
+    export = [*replay, "--holdout", str(holdout), "--report-out", str(restored)]
+    assert main(export) == 1
+    assert "checkpoint is incomplete" in capsys.readouterr().err
+    assert not restored.exists()
+
+    saved = checkpoint.read_bytes()
+    settings.write_text(
+        json.dumps({**optimizer, "learning_rate": 0.1}), encoding="utf-8"
+    )
+    assert main([*stage, "--resume"]) == 1
+    assert "checkpoint inputs differ" in capsys.readouterr().err
+    assert checkpoint.read_bytes() == saved
+    settings.write_text(json.dumps(optimizer), encoding="utf-8")
+    assert main([*stage, "--resume", "--max-new-updates", "3"]) == 0
+    assert json.loads(capsys.readouterr().out)["complete"] is True
+    assert main(export) == 0
+    assert main(["fit-literals", *common, str(direct), "--holdout", str(holdout)]) == 0
+    assert restored.read_bytes() == direct.read_bytes()
