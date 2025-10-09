@@ -514,3 +514,29 @@ def test_adaptive_explain_command_verifies_full_source_before_selecting(
     assert "episode-3" in rejected.err
     assert "different discounted return" in rejected.err
     assert not rejected.out
+
+
+def test_adaptive_explain_rejects_a_replaced_source_after_finding_the_match(
+    adaptive_files, monkeypatch, capsys
+):
+    _, trace, args = adaptive_files
+    assert main(("sample", *args, "--count", "3")) == 0
+    capsys.readouterr()
+    raw = trace.read_bytes()
+    original = AdaptiveRolloutPolicy.verify
+    observed = []
+
+    def verify(policy, episode):
+        original(policy, episode)
+        observed.append(episode.id)
+        if episode.id == "episode-3":
+            replacement = trace.with_suffix(".replacement")
+            replacement.write_bytes(raw)
+            replacement.replace(trace)
+
+    monkeypatch.setattr(AdaptiveRolloutPolicy, "verify", verify)
+    assert main(("explain", *args, "--episode", "episode-1")) == 1
+    rejected = capsys.readouterr()
+    assert "policy trace source changed during replay" in rejected.err
+    assert not rejected.out
+    assert observed == ["episode-1", "episode-2", "episode-3"]

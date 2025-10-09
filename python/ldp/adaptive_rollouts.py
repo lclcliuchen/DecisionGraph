@@ -159,6 +159,31 @@ def _checked_cohort(
     }
 
 
+def _checked_explanation(
+    policy: AdaptiveRolloutPolicy,
+    path: Path,
+    identity: str,
+    step: int | None,
+    expected: str | None,
+) -> dict[str, object]:
+    from .policy_trace_corpus import _visit_file
+
+    matched: PolicyEpisode | None = None
+
+    def select(episode: PolicyEpisode) -> None:
+        nonlocal matched
+        if episode.id == identity:
+            matched = episode
+
+    digest = _visit_file(path, policy, select, expected_source_sha256=expected)
+    if matched is None:
+        raise FormatError(f"adaptive traces have no episode {identity!r}")
+    return {
+        **_explain_verified(policy, matched, step),
+        "source_trace_sha256": digest,
+    }
+
+
 def compare_adaptive_rollouts(
     baseline: AdaptiveRolloutPolicy,
     candidate: AdaptiveRolloutPolicy,
@@ -372,17 +397,13 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
         )
         return {"written": write_traces(options.trace, episodes)}
     if options.command == "explain":
-        identity = record_id(options.episode)
-        cohort, source = _checked_cohort(
-            policy, options.trace, options.expected_source_sha256
+        return _checked_explanation(
+            policy,
+            options.trace,
+            record_id(options.episode),
+            options.step,
+            options.expected_source_sha256,
         )
-        for episode in cohort:
-            if episode.id == identity:
-                return {
-                    **_explain_verified(policy, episode, options.step),
-                    "source_trace_sha256": source["source_trace_sha256"],
-                }
-        raise FormatError(f"adaptive traces have no episode {identity!r}")
     verified = 0
     for line, episode in _policy_trace_records(
         options.trace, expected_source_sha256=options.expected_source_sha256

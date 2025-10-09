@@ -716,7 +716,9 @@ commands print the computed result. `--max-state-steps` and
 `--max-transition-terms` set lower limits for the comparison.
 
 Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
-to inspect one decision after replaying the trace file. Steps are zero-based.
+to inspect one decision after replaying the entire trace file. The command
+keeps the requested episode while verifying the rest of the file and
+checking the source identity. Steps are zero-based.
 The action values and their gaps come from the verified plan. The observed
 outcome's value combines its immediate reward with the discounted plan
 value at its successor. The successor contributes zero for terminal
