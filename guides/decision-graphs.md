@@ -172,6 +172,31 @@ training and holdout cases, accepted updates, and fitted graph before
 exporting it. Python callers can use `fit_literals` and `verify_literal_fit`
 from `ldp`.
 
+### Resume verified training updates
+
+Staged fitting saves a checkpoint after each accepted update. The
+checkpoint binds the initial graph, training data, bounds and objective.
+Resume recomputes the saved training updates to verify the checkpoint
+before continuing. The holdout file is supplied when exporting a
+completed fit report.
+
+```sh
+graph=examples/calibration.graph.json
+training=examples/calibration.training.jsonl
+settings=examples/calibration.staged-fit.json
+holdout=examples/calibration.holdout.jsonl
+checkpoint=calibration.fit.checkpoint.json
+ldp fit-literals-stage "$graph" "$training" "$settings" "$checkpoint"
+ldp fit-literals-stage "$graph" "$training" "$settings" "$checkpoint" --resume --max-new-updates 3
+ldp replay-literal-fit-stage "$graph" "$training" "$settings" "$checkpoint" \
+  --holdout "$holdout" --report-out calibration.resumed.fit.json
+ldp fit-literals "$graph" "$training" "$settings" calibration.direct.fit.json --holdout "$holdout"
+cmp calibration.resumed.fit.json calibration.direct.fit.json
+```
+
+Use `iter_literal_fit` and `complete_literal_fit` from `ldp` for the same
+checkpoint behavior through Python.
+
 ### Fit a calibration with outlying measurements
 
 Set `"loss": {"kind": "huber", "delta": 1}` to use quadratic loss within
