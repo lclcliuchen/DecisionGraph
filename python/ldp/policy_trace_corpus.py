@@ -104,6 +104,26 @@ def _visit_file(
     return digest
 
 
+def _lookup_episode(
+    path: Path,
+    policy: _TraceVerifier,
+    identity: str,
+    *,
+    expected_source_sha256: str | None = None,
+) -> tuple[PolicyEpisode | None, str]:
+    matched: PolicyEpisode | None = None
+
+    def select(episode: PolicyEpisode) -> None:
+        nonlocal matched
+        if episode.id == identity:
+            matched = episode
+
+    digest = _visit_file(
+        path, policy, select, expected_source_sha256=expected_source_sha256
+    )
+    return matched, digest
+
+
 def _read_file(
     path: Path, policy: _TraceVerifier
 ) -> tuple[tuple[PolicyEpisode, ...], str]:
@@ -117,6 +137,13 @@ def _export_digest(episodes: Sequence[PolicyEpisode]) -> str:
     for episode in episodes:
         digest.update((encode(episode.to_dict()) + "\n").encode("ascii"))
     return digest.hexdigest()
+
+
+def _source_fingerprints(digest: str, domain_sha256: str | None) -> dict[str, str]:
+    binding = {"source_trace_sha256": digest}
+    if domain_sha256 is not None:
+        binding["domain_sha256"] = domain_sha256
+    return binding
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,10 +229,7 @@ class PolicyTraceCorpus:
         )
 
     def _source_binding(self) -> dict[str, str]:
-        binding = {"source_trace_sha256": self.source_trace_sha256}
-        if self._domain_sha256 is not None:
-            binding["domain_sha256"] = self._domain_sha256
-        return binding
+        return _source_fingerprints(self.source_trace_sha256, self._domain_sha256)
 
     def _select(
         self, selection: PolicyCorpusFilter, unique_seeds: bool
@@ -387,14 +411,19 @@ def _commands() -> argparse.ArgumentParser:
     return parser
 
 
-def _neural_corpus(
+@dataclass(frozen=True, slots=True)
+class _PolicyBinding:
+    policy: PolicyDistribution
+    masks: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    domain_sha256: str | None = None
+
+
+def _neural_policy(
     checkpoint: Path,
     environment: object,
-    trace: Path,
     *,
     use_domain: bool,
-    expected_source_sha256: str | None = None,
-) -> PolicyTraceCorpus:
+) -> _PolicyBinding:
     try:
         from .neural import NeuralCheckpoint, NeuralRolloutDomain
     except ModuleNotFoundError as error:
@@ -406,17 +435,26 @@ def _neural_corpus(
     actor = NeuralCheckpoint.load(checkpoint).actor()
     if use_domain:
         domain = NeuralRolloutDomain.from_dict(environment)
-        return PolicyTraceCorpus._from_distribution(
-            domain.bind(actor),
-            trace,
-            masks=domain.masks,
-            domain_sha256=domain.fingerprint,
-            expected_source_sha256=expected_source_sha256,
-        )
-    policy = actor.bind(PolicyEnvironment.from_dict(environment))
-    return PolicyTraceCorpus._from_distribution(
-        policy, trace, expected_source_sha256=expected_source_sha256
+        return _PolicyBinding(domain.bind(actor), domain.masks, domain.fingerprint)
+    return _PolicyBinding(actor.bind(PolicyEnvironment.from_dict(environment)))
+
+
+def _load_policy(
+    policy_path: Path,
+    environment: object,
+    *,
+    neural: bool,
+    use_domain: bool,
+) -> _PolicyBinding:
+    from .cli import _read_bounded_json
+
+    if neural or use_domain:
+        return _neural_policy(policy_path, environment, use_domain=use_domain)
+    graph = DecisionGraph.from_dict(
+        _read_bounded_json(policy_path, label="policy graph")
     )
+    scalar = CategoricalPolicy(graph, PolicyEnvironment.from_dict(environment))
+    return _PolicyBinding(scalar._distribution)
 
 
 def _load_corpus(
@@ -428,25 +466,42 @@ def _load_corpus(
     use_domain: bool,
     expected_source_sha256: str | None = None,
 ) -> PolicyTraceCorpus:
-    from .cli import _read_bounded_json
-
-    if neural or use_domain:
-        return _neural_corpus(
-            policy_path,
-            environment,
-            trace,
-            use_domain=use_domain,
-            expected_source_sha256=expected_source_sha256,
-        )
-    graph = DecisionGraph.from_dict(
-        _read_bounded_json(policy_path, label="policy graph")
+    binding = _load_policy(
+        policy_path, environment, neural=neural, use_domain=use_domain
     )
-    return PolicyTraceCorpus.from_file(
-        graph,
-        PolicyEnvironment.from_dict(environment),
+    return PolicyTraceCorpus._from_distribution(
+        binding.policy,
         trace,
+        masks=binding.masks,
+        domain_sha256=binding.domain_sha256,
         expected_source_sha256=expected_source_sha256,
     )
+
+
+def _explain_file(
+    options: argparse.Namespace, environment: object
+) -> dict[str, object]:
+    binding = _load_policy(
+        options.policy_path,
+        environment,
+        neural=options.neural,
+        use_domain=options.neural_domain,
+    )
+    episode, digest = _lookup_episode(
+        options.trace,
+        binding.policy,
+        options.episode,
+        expected_source_sha256=options.expected_source_sha256,
+    )
+    identity = record_id(options.episode)
+    if episode is None:
+        raise FormatError(f"policy trace corpus has no episode {identity!r}")
+    return {
+        **_explain_policy_episode(
+            binding.policy, episode, step=options.step, masks=dict(binding.masks)
+        ),
+        **_source_fingerprints(digest, binding.domain_sha256),
+    }
 
 
 def _run(options: argparse.Namespace) -> dict[str, object]:
@@ -454,6 +509,8 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
 
     label = "neural rollout domain" if options.neural_domain else "policy environment"
     environment = _read_bounded_json(options.environment_path, label=label)
+    if options.command == "explain":
+        return _explain_file(options, environment)
     corpus = _load_corpus(
         options.policy_path,
         environment,
@@ -472,8 +529,6 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
             expected_source_sha256=options.expected_candidate_source_sha256,
         )
         return compare_policy_traces(corpus, candidate)
-    if options.command == "explain":
-        return corpus.explain(options.episode, step=options.step)
     if options.command == "coverage":
         return corpus.coverage(
             state=options.state, include_repeated_seeds=options.include_repeated_seeds

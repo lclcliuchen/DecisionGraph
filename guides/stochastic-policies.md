@@ -139,7 +139,8 @@ python -m ldp.policy_trace_corpus explain examples/service.policy.graph.json \
   --episode episode-1 --step 1
 ```
 
-The command first replays the source traces. For the requested visit, it
+The command retains the requested episode as it replays the entire source
+and checks the file's identity and requested digest. For the requested visit, it
 computes the exact expected discounted return for each available first
 action, averaging over its outcomes and following the original policy for
 the rest of the configured horizon. The action gap compares the chosen

@@ -15,7 +15,7 @@ from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
 from ldp.policy_corpus import PolicyCorpusFilter
 from ldp.policy_records import PolicyEpisode
 from ldp.policy_trace_corpus import PolicyTraceCorpus, main
-from ldp.records import read_records
+from ldp.records import read_records, write_document
 from ldp.values import FormatError
 
 _MANIFEST = Path(__file__).resolve().parents[1] / "examples/service.policy-batch.json"
@@ -183,6 +183,44 @@ def test_streaming_file_rechecks_utf8_identity_and_limits(
     monkeypatch.setattr(policy_trace_corpus, "_MAX_TRACE_BYTES", len(data) - 1)
     with pytest.raises(FormatError, match=rf"exceeds {len(data) - 1:,} bytes"):
         PolicyTraceCorpus.from_file(graph, environment, source)
+
+
+def test_streamed_scalar_explanation_matches_corpus_and_checks_the_last_episode(
+    sample, tmp_path, capsys
+):
+    raw_graph, raw_environment, graph, environment, episodes = sample
+    graph_path, environment_path, source = (
+        tmp_path / name for name in ("graph.json", "environment.json", "source.jsonl")
+    )
+    write_document(graph_path, raw_graph)
+    write_document(environment_path, raw_environment)
+    raw = _recorded(episodes).replace(b"\n", b"\r\n")
+    source.write_bytes(raw)
+    digest = sha256(raw).hexdigest()
+    expected = PolicyTraceCorpus.from_file(
+        graph, environment, source, expected_source_sha256=digest
+    ).explain(episodes[0].id, step=1)
+    args = (
+        "explain",
+        *map(str, (graph_path, environment_path, source)),
+        "--episode",
+        episodes[0].id,
+        "--step",
+        "1",
+        "--expected-source-sha256",
+        digest,
+    )
+    assert main(args) == 0
+    assert capsys.readouterr().out == encode(expected) + "\n"
+
+    source.write_bytes(
+        _recorded((*episodes[:-1], replace(episodes[-1], discounted_return=99)))
+    )
+    assert main(args) == 1
+    rejected = capsys.readouterr()
+    assert episodes[-1].id in rejected.err
+    assert "different discounted return" in rejected.err
+    assert not rejected.out
 
 
 @pytest.mark.parametrize("mutation", ["append", "rewrite"])

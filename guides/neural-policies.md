@@ -85,9 +85,11 @@ python -m ldp.policy_trace_corpus explain actor.json examples/service.neural.unc
 ```
 
 Inspection reports starting seeds, returns, terminations, and the selected
-trace hash. Explanation shows how the sampled action compares with the
-available first actions when the actor follows its fixed policy through the
-remaining horizon. See [standalone trace options](stochastic-policies.md#inspect-standalone-policy-traces).
+trace hash. Explanation retains the requested episode during full source
+verification, including for a masked rollout domain. It compares the sampled
+action with the available first actions when the actor follows its fixed
+policy through the remaining horizon.
+[Standalone trace options](stochastic-policies.md#inspect-standalone-policy-traces).
 
 ### Train from the actor's own rollouts
 

@@ -12,10 +12,10 @@ import pytest
 import ldp
 from ldp.cli import main as ldp_main
 from ldp.decision import DecisionGraph
-from ldp.formats import decode
+from ldp.formats import decode, encode
 from ldp.policy import CategoricalPolicy, PolicyEnvironment
 from ldp.policy_records import PolicyEpisode
-from ldp.policy_trace_corpus import main
+from ldp.policy_trace_corpus import PolicyTraceCorpus, main
 from ldp.records import read_records, write_document, write_traces
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -81,7 +81,12 @@ def test_neural_trace_reuse_matches_real_cli_and_frozen_actor(
     episode = next(read_records(trace, PolicyEpisode.from_dict))[1]
 
     assert main(("explain", *inputs, "--episode", episode.id, "--step", "1")) == 0
-    explanation = decode(capsys.readouterr().out.encode())
+    explanation_bytes = capsys.readouterr().out
+    materialized = PolicyTraceCorpus._from_distribution(frozen, trace).explain(
+        episode.id, step=1
+    )
+    assert explanation_bytes == encode(materialized) + "\n"
+    explanation = decode(explanation_bytes.encode())
     row = explanation["steps"][0]
     assert row["observed"] == episode.steps[0].to_dict()
     assert {
@@ -280,7 +285,12 @@ def test_masked_explanation_includes_legal_zero_probability_alternatives(
     domain, policy, episode, paths = masked_zero_action
     inputs = (*map(str, paths), "--neural-domain", "--episode", episode.id)
     assert main(("explain", *inputs)) == 0
-    report = decode(capsys.readouterr().out.encode())
+    report_bytes = capsys.readouterr().out
+    materialized = PolicyTraceCorpus._from_distribution(
+        policy, paths[2], masks=domain.masks, domain_sha256=domain.fingerprint
+    ).explain(episode.id)
+    assert report_bytes == encode(materialized) + "\n"
+    report = decode(report_bytes.encode())
     assert report["domain_sha256"] == domain.fingerprint
     assert report["graph_sha256"] == policy.fingerprint
     intro = report["steps"][0]
@@ -392,6 +402,15 @@ def test_graph_trace_audit_and_help_work_without_torch(tmp_path):
         check=True,
     )
     assert decode(scalar.stdout)["verified_episodes"] == 1
+    explained = subprocess.run(  # noqa: S603
+        [*command[:-1], "explain", *inputs, "--episode", "scalar-only"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    assert decode(explained.stdout)["id"] == "scalar-only"
     missing = subprocess.run(  # noqa: S603
         [*command, *inputs, "--neural"],
         cwd=tmp_path,

@@ -166,16 +166,11 @@ def _checked_explanation(
     step: int | None,
     expected: str | None,
 ) -> dict[str, object]:
-    from .policy_trace_corpus import _visit_file
+    from .policy_trace_corpus import _lookup_episode
 
-    matched: PolicyEpisode | None = None
-
-    def select(episode: PolicyEpisode) -> None:
-        nonlocal matched
-        if episode.id == identity:
-            matched = episode
-
-    digest = _visit_file(path, policy, select, expected_source_sha256=expected)
+    matched, digest = _lookup_episode(
+        path, policy, identity, expected_source_sha256=expected
+    )
     if matched is None:
         raise FormatError(f"adaptive traces have no episode {identity!r}")
     return {
