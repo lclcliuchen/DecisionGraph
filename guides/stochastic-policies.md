@@ -706,15 +706,32 @@ most 16,384 state steps and 1,000,000 transition terms. The caller can lower
 either limit. Rational mass is limited to 4,096 bits per numerator and
 denominator, and first-difference row JSON is limited to 16 MiB.
 
+Starting from `service.adaptive.json`, restrict `waiting` to `defer` at
+step 1 and audit the difference.
+
 ```sh
-python -m ldp.adaptive_divergence ENV BASE_SETTINGS BASE_PLAN CANDIDATE_SETTINGS CANDIDATE_PLAN \
-  --report divergence.json
+python - <<'PY'
+import json
+from pathlib import Path
+
+settings = json.loads(Path("examples/service.policy.adaptive.json").read_bytes())
+settings["available_actions_by_step"] = {"1": {"waiting": ["defer"]}}
+Path("service.scheduled.settings.json").write_text(json.dumps(settings) + "\n", encoding="utf-8")
+PY
+ldp policy-solve examples/service.neural.uncertain.json \
+  service.scheduled.settings.json service.scheduled.json
+python -m ldp.adaptive_divergence examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json \
+  service.scheduled.settings.json service.scheduled.json --report divergence.json
+python -m ldp.adaptive_divergence examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json \
+  service.scheduled.settings.json service.scheduled.json --verify-report divergence.json
 ```
 
-Use `--verify-report divergence.json` with the same inputs to recompute the
-divergence, including both sealed plans, and check the saved report. Both
-commands print the computed result. `--max-state-steps` and
-`--max-transition-terms` set lower limits for the comparison.
+`--verify-report` recomputes the divergence, including both sealed plans,
+and checks the saved report. Both commands print the computed result.
+`--max-state-steps` and `--max-transition-terms` set lower limits for the
+comparison.
 
 Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
 to inspect one decision after replaying the entire trace file. The command
