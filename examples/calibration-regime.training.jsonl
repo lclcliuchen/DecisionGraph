@@ -1,0 +1,2 @@
+{"id":"training-left","inputs":{"load_offset":-1},"expected":{"latency_delta":-1}}
+{"id":"training-right","inputs":{"load_offset":1},"expected":{"latency_delta":5}}

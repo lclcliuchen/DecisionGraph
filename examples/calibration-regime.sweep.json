@@ -1,0 +1,4 @@
+{
+  "schema": "ldp.sweep.v2",
+  "literals": {"linear": [false, true]}
+}

@@ -1,0 +1,2 @@
+{"id":"holdout-left","inputs":{"load_offset":-2},"expected":{"latency_delta":-4}}
+{"id":"holdout-right","inputs":{"load_offset":2},"expected":{"latency_delta":8}}
