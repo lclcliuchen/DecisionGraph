@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path
+from stat import S_ISREG
 from typing import Protocol
 
 from .adaptive import (
@@ -1749,9 +1750,16 @@ def _conservative_replay(command: argparse.Namespace) -> dict[str, object]:
 
 
 def _read_bounded_json(path: Path, *, label: str) -> object:
+    limit = _MAX_TOOL_DOCUMENT_BYTES + 1
     with path.open("rb") as handle:
-        payload = handle.read(_MAX_TOOL_DOCUMENT_BYTES + 1)
-    if len(payload) > _MAX_TOOL_DOCUMENT_BYTES:
+        opened = os.fstat(handle.fileno())
+        initial = min(opened.st_size + 1, limit) if S_ISREG(opened.st_mode) else limit
+        payload = handle.read(initial)
+        # The size hint avoids reserving the full limit for small files. A full
+        # initial read can mean the file grew or its size was unavailable.
+        if len(payload) == initial and initial < limit:
+            payload += handle.read(limit - initial)
+    if len(payload) >= limit:
         raise FormatError(f"{path}: {label} exceeds {_MAX_TOOL_DOCUMENT_BYTES:,} bytes")
     try:
         return decode(payload)
