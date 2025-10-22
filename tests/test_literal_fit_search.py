@@ -1,9 +1,21 @@
+import json
 import math
+from pathlib import Path
 
 import pytest
 
-from ldp import Case, DecisionGraph, EvaluationError, FormatError, ReplayMismatchError
-from ldp.literal_fit_search import search_literal_fits, verify_literal_fit_search
+from ldp import (
+    Case,
+    DecisionGraph,
+    EvaluationError,
+    FormatError,
+    ReplayMismatchError,
+    search_literal_fits,
+    verify_literal_fit_search,
+)
+from ldp.cli import main
+
+_EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 def _settings(*names):
@@ -151,3 +163,41 @@ def test_holdout_domain_failure_keeps_the_frozen_choice(selected_domain):
         assert "positive input" in report.holdout.baseline_error
         assert report.holdout.selected_loss == 0
     assert verify_literal_fit_search(*args, report.to_dict(), holdout=heldout) == report
+
+
+def test_cli_exports_a_verified_fitted_regime_and_protects_sources(tmp_path, capsys):
+    prefix = "calibration-regime"
+    inputs = [
+        _EXAMPLES / f"{prefix}{suffix}"
+        for suffix in (
+            ".graph.json",
+            ".training.jsonl",
+            ".literal-fit.json",
+            ".sweep.json",
+        )
+    ]
+    report = tmp_path / "search.json"
+    selected = tmp_path / "selected.graph.json"
+    holdout = _EXAMPLES / f"{prefix}.holdout.jsonl"
+    args = [*map(str, (*inputs, report)), "--holdout", str(holdout)]
+    assert main(["fit-literals-search", *args]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["baseline_fitted_training_loss"] == 9
+    assert summary["selected_fitted_training_loss"] == 0
+    replay = ["replay-literal-fit-search", *args, "--graph-out"]
+    original = inputs[0].read_bytes()
+    assert main([*replay, str(inputs[0])]) == 1
+    assert "overwrite input" in capsys.readouterr().err
+    assert inputs[0].read_bytes() == original
+    assert main([*replay, str(selected)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 2, **summary}
+    assert DecisionGraph.load(selected).evaluate({"load_offset": 2}).outputs == {
+        "latency_delta": 8,
+    }
+    original_report = json.loads(report.read_bytes())
+    original_report["trials"][0]["training_loss"] = 0
+    report.write_text(json.dumps(original_report), encoding="utf-8")
+    fitted = selected.read_bytes()
+    assert main([*replay, str(selected)]) == 1
+    assert "differs from deterministic replay" in capsys.readouterr().err
+    assert selected.read_bytes() == fitted

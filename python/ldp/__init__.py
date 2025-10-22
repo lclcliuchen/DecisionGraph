@@ -47,6 +47,13 @@ from .literal_fit_checkpoint import (
     complete_literal_fit,
     iter_literal_fit,
 )
+from .literal_fit_search import (
+    LiteralFitSearch,
+    LiteralFitSearchHoldout,
+    LiteralFitTrial,
+    search_literal_fits,
+    verify_literal_fit_search,
+)
 from .off_policy import (
     OffPolicyReport,
     OffPolicySettings,
@@ -118,7 +125,10 @@ __all__ = [
     "LiteralFitHoldout",
     "LiteralFitPoint",
     "LiteralFitReport",
+    "LiteralFitSearch",
+    "LiteralFitSearchHoldout",
     "LiteralFitStop",
+    "LiteralFitTrial",
     "ModuleGraph",
     "ModuleOrigin",
     "OffPolicyReport",
@@ -165,6 +175,7 @@ __all__ = [
     "run_policy_training",
     "score_episodes",
     "score_traces",
+    "search_literal_fits",
     "solve_adaptive_policy",
     "tune_literals",
     "verify_adaptive_policy",
@@ -172,6 +183,7 @@ __all__ = [
     "verify_episode",
     "verify_gradient_report",
     "verify_literal_fit",
+    "verify_literal_fit_search",
     "verify_off_policy",
     "verify_policy_batch",
     "verify_policy_training",

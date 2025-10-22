@@ -92,8 +92,13 @@ class LiteralFitSearch:
     holdout: LiteralFitSearchHoldout | None
 
     def summary(self) -> dict[str, object]:
+        point = self.selected.selected
         result: dict[str, object] = {
-            **self.selected.summary(),
+            "metric": point.metric,
+            "training_labels": self.selected.training_labels,
+            "baseline_fitted_training_loss": self.trials[0].loss,
+            "selected_fitted_training_loss": point.loss,
+            "parameters": dict(point.parameters),
             "trials": len(self.trials),
             "selected_index": self.selected_index,
             "fixed": dict(self.trials[self.selected_index].fixed),

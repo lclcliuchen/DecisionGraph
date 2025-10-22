@@ -33,6 +33,7 @@ from .literal_fit_checkpoint import (
     complete_literal_fit,
     iter_literal_fit,
 )
+from .literal_fit_search import search_literal_fits, verify_literal_fit_search
 from .off_policy import OffPolicySettings, evaluate_off_policy, verify_off_policy
 from .policy import CategoricalPolicy, PolicyEnvironment
 from .policy_batch import PolicyBatchManifest, run_policy_batch, verify_policy_batch
@@ -173,6 +174,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     _decision_parsers(commands.add_parser)
     _literal_fit_parsers(commands.add_parser)
+    _literal_fit_search_parsers(commands.add_parser)
     _rollout_parsers(commands.add_parser)
     _policy_parsers(commands.add_parser)
     _policy_batch_parsers(commands.add_parser)
@@ -274,6 +276,28 @@ def _literal_fit_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> 
     )
     replay_stage.add_argument(
         "--holdout", type=Path, help="score the completed fit on separate cases"
+    )
+
+
+def _literal_fit_search_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    search = add_parser(
+        "fit-literals-search", help="compare fixed graph choices with numeric fitting"
+    )
+    replay = add_parser(
+        "replay-literal-fit-search",
+        help="verify every training fit and the frozen selection",
+    )
+    for parser in (search, replay):
+        for name in ("graph", "training", "settings", "sweep", "report"):
+            parser.add_argument(name, type=Path)
+        parser.add_argument(
+            "--holdout", type=Path, help="score the frozen graph choices"
+        )
+        parser.set_defaults(handler=_graph_fit_search)
+    replay.add_argument(
+        "--graph-out", type=Path, help="write the verified fitted graph"
     )
 
 
@@ -2829,6 +2853,44 @@ def _graph_fit_stage(command: argparse.Namespace) -> dict[str, object]:
     if command.report_out is not None:
         write_document(command.report_out, report.to_dict())
     return report.summary()
+
+
+def _graph_fit_search(command: argparse.Namespace) -> dict[str, object]:
+    sources: tuple[Path, ...] = (
+        command.graph,
+        command.training,
+        command.settings,
+        command.sweep,
+    )
+    if command.holdout is not None:
+        sources = (*sources, command.holdout)
+    graph = _read_tool_json(command.graph)
+    settings = _read_tool_json(command.settings)
+    sweep = _read_tool_json(command.sweep)
+    training = (case for _, case in read_records(command.training, Case.from_dict))
+    holdout = (
+        (case for _, case in read_records(command.holdout, Case.from_dict))
+        if command.holdout is not None
+        else None
+    )
+    if command.command == "fit-literals-search":
+        _protect_inputs(command.report, *sources)
+        result = search_literal_fits(graph, training, settings, sweep, holdout=holdout)
+        _write_tool_document(command.report, result.to_dict(), "literal fit search")
+        return result.summary()
+    if command.graph_out is not None:
+        _protect_inputs(command.graph_out, *sources, command.report)
+    result = verify_literal_fit_search(
+        graph,
+        training,
+        settings,
+        sweep,
+        _read_tool_json(command.report),
+        holdout=holdout,
+    )
+    if command.graph_out is not None:
+        write_document(command.graph_out, result.selected.graph)
+    return {"verified": len(result.trials), **result.summary()}
 
 
 def _graph_gradient(command: argparse.Namespace) -> dict[str, object]:
