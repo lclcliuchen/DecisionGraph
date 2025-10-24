@@ -224,6 +224,33 @@ holdout cases, the selected graphs have mean squared errors of 625 and
 about 0.1111. Each fit report records the training and holdout
 loss under its configured objective.
 
+### Fit continuous values across fixed graph choices
+
+`fit-literals-search` takes the usual calibration settings and a
+`ldp.sweep.v2` declaration for fixed literals. Those literal IDs are
+separate from the bounded parameters fitted by gradients. It fits the
+original graph and up to 15 alternatives on the same training cases.
+The lowest fitted training loss selects the winner, with ties keeping
+the earlier variant. Holdout scoring runs after selection.
+
+```sh
+graph=examples/calibration-regime.graph.json
+training=examples/calibration-regime.training.jsonl
+settings=examples/calibration-regime.literal-fit.json
+sweep=examples/calibration-regime.sweep.json
+holdout=examples/calibration-regime.holdout.jsonl
+ldp fit-literals-search "$graph" "$training" "$settings" "$sweep" regime.fit.json --holdout "$holdout"
+ldp replay-literal-fit-search "$graph" "$training" "$settings" "$sweep" regime.fit.json \
+  --holdout "$holdout" --graph-out regime.fitted.graph.json
+```
+
+The original squared-offset feature loses the sign of the input. Its
+best fitted training mean squared error is 9. The signed linear
+feature fits both training cases and both holdout cases exactly. The
+report includes training loss for each variant, the selected fitted
+graph, and the original and selected fitted holdout losses. It records
+evaluation errors for a failed variant or held-out scoring pass.
+
 ## Run local episodes
 
 A rollout carries selected outputs into the next graph evaluation. A plan
