@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from math import fsum
 
 from .policy import PolicyDistribution, PolicyEnvironment
@@ -123,6 +124,67 @@ def _state_coverage(
     }
 
 
+@dataclass(slots=True)
+class _RecordedCoverage:
+    state: str | None
+    include_repeated_seeds: bool
+    seeds: set[int] = field(default_factory=set)
+    counts: dict[str, Counter[tuple[str, int]]] = field(
+        default_factory=lambda: defaultdict(Counter)
+    )
+    verified: int = 0
+    included: int = 0
+    terminal: int = 0
+    steps: int = 0
+
+    def visit(self, episode: PolicyEpisode) -> None:
+        self.verified += 1
+        if episode.seed in self.seeds and not self.include_repeated_seeds:
+            return
+        self.seeds.add(episode.seed)
+        self.included += 1
+        self.terminal += episode.terminated
+        self.steps += len(episode.steps)
+        for step in episode.steps:
+            if self.state is None or step.state == self.state:
+                self.counts[step.state][step.action, step.outcome] += 1
+
+
+def _coverage_report(
+    policy: PolicyDistribution,
+    recorded: _RecordedCoverage,
+    *,
+    masks: Mapping[str, tuple[str, ...]],
+) -> dict[str, object]:
+    names = _report_states(policy.environment, recorded.state)
+    size = recorded.included
+    masses, terminal_mass, cutoff_mass = _expected_visits(policy)
+    return {
+        "schema": "ldp.policy-trace-coverage.v2",
+        "horizon": policy.environment.horizon,
+        "state": recorded.state,
+        "verified_episodes": recorded.verified,
+        "distinct_seeds": len(recorded.seeds),
+        "included_episodes": size,
+        "include_repeated_seeds": recorded.include_repeated_seeds,
+        "excluded_repeated_episodes": recorded.verified - size,
+        "steps": _measure(fsum(masses.values()), recorded.steps, size),
+        "terminal": _measure(terminal_mass, recorded.terminal, size),
+        "horizon_cutoff": _measure(cutoff_mass, size - recorded.terminal, size),
+        "states": [
+            _state_coverage(
+                policy,
+                name,
+                masses.get(name),
+                recorded.counts[name],
+                size,
+                masks.get(name),
+            )
+            for name in names
+        ],
+    }
+
+
 def _coverage(
     policy: PolicyDistribution,
     episodes: Sequence[PolicyEpisode],
@@ -131,37 +193,7 @@ def _coverage(
     state: str | None,
     include_repeated_seeds: bool,
 ) -> dict[str, object]:
-    names = _report_states(policy.environment, state)
-    first_by_seed: dict[int, PolicyEpisode] = {}
+    recorded = _RecordedCoverage(state, include_repeated_seeds)
     for episode in episodes:
-        first_by_seed.setdefault(episode.seed, episode)
-    cohort = episodes if include_repeated_seeds else tuple(first_by_seed.values())
-    size = len(cohort)
-
-    counts: dict[str, Counter[tuple[str, int]]] = defaultdict(Counter)
-    for episode in cohort:
-        for step in episode.steps:
-            counts[step.state][step.action, step.outcome] += 1
-    terminal = sum(episode.terminated for episode in cohort)
-    masses, terminal_mass, cutoff_mass = _expected_visits(policy)
-    return {
-        "schema": "ldp.policy-trace-coverage.v2",
-        "horizon": policy.environment.horizon,
-        "state": state,
-        "verified_episodes": len(episodes),
-        "distinct_seeds": len(first_by_seed),
-        "included_episodes": size,
-        "include_repeated_seeds": include_repeated_seeds,
-        "excluded_repeated_episodes": len(episodes) - size,
-        "steps": _measure(
-            fsum(masses.values()), sum(len(episode.steps) for episode in cohort), size
-        ),
-        "terminal": _measure(terminal_mass, terminal, size),
-        "horizon_cutoff": _measure(cutoff_mass, size - terminal, size),
-        "states": [
-            _state_coverage(
-                policy, name, masses.get(name), counts[name], size, masks.get(name)
-            )
-            for name in names
-        ],
-    }
+        recorded.visit(episode)
+    return _coverage_report(policy, recorded, masks=masks)

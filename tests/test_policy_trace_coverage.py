@@ -1,13 +1,14 @@
 import math
 from collections import Counter, defaultdict
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
 from ldp.decision import DecisionGraph
 from ldp.formats import decode, encode
-from ldp.policy import CategoricalPolicy, PolicyEnvironment
+from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
 from ldp.policy_trace_corpus import PolicyTraceCorpus, main
 from ldp.records import write_document, write_traces
 from ldp.values import FormatError
@@ -190,7 +191,12 @@ def _assert_expected_outcomes(row, counts, recorded):
 def test_masked_expected_coverage_matches_exhaustive_paths(tmp_path, capsys):
     domain, policy, traces, paths = _masked_source(tmp_path)
     assert main(("coverage", *map(str, paths), "--neural-domain")) == 0
-    report = decode(capsys.readouterr().out.encode())
+    output = capsys.readouterr().out
+    materialized = PolicyTraceCorpus._from_distribution(
+        policy, paths[2], masks=domain.masks, domain_sha256=domain.fingerprint
+    ).coverage()
+    assert output == encode(materialized) + "\n"
+    report = decode(output.encode())
     assert report["domain_sha256"] == domain.fingerprint
     assert report["graph_sha256"] == policy.fingerprint
     counts, endings = _expected_counts(policy)
@@ -257,3 +263,37 @@ def test_coverage_limits_rows_and_replays_entire_source(
     paths[2].write_text("".join(encode(row) + "\n" for row in full), encoding="ascii")
     assert main((*args, "--state", "detour")) == 1
     assert "line 3" in capsys.readouterr().err
+
+
+def test_streamed_coverage_binds_raw_source_and_refuses_late_replacement(
+    scalar_source, monkeypatch, capsys
+):
+    corpus, traces, paths = scalar_source
+    source = paths[2]
+    raw = source.read_bytes()
+    pin = ("--expected-source-sha256", sha256(raw).hexdigest())
+    args = ("coverage", *map(str, paths), "--state", "intake", *pin)
+    assert main(args) == 0
+    assert capsys.readouterr().out == encode(corpus.coverage(state="intake")) + "\n"
+
+    source.write_bytes(raw.replace(b"\n", b"\r\n"))
+    assert main(args) == 1
+    refused = capsys.readouterr()
+    assert "source SHA-256 differs" in refused.err
+    assert not refused.out
+    source.write_bytes(raw)
+
+    original = PolicyDistribution.verify
+
+    def verify(policy, episode):
+        original(policy, episode)
+        if episode.id == traces[-1].id:
+            other = source.with_suffix(".replacement")
+            other.write_bytes(raw)
+            other.replace(source)
+
+    monkeypatch.setattr(PolicyDistribution, "verify", verify)
+    assert main(args) == 1
+    mutated = capsys.readouterr()
+    assert "policy trace source changed during replay" in mutated.err
+    assert not mutated.out

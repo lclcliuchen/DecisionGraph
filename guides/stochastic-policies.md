@@ -180,8 +180,9 @@ The report separately identifies unavailable mask arms, zero-probability
 legal actions, and states without a supported path within the horizon.
 Expected counts use binary64. A reachable path's mass can round to zero.
 
-The command replays the entire source and counts only the first record for
-each starting seed by default. Use `--include-repeated-seeds` to count repeated
+The command tallies visits during full-source replay and checks the requested
+digest before printing. By default, it counts the first record for each
+starting seed. Use `--include-repeated-seeds` to count repeated
 records as written. `--state` limits displayed rows and uses the same full
 corpus and policy for the totals. A report supports up to 16,384 action and
 outcome rows. These counts describe the supplied seeds and declared model.

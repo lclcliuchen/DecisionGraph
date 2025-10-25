@@ -24,7 +24,7 @@ from .policy_corpus import (
 )
 from .policy_records import PolicyEpisode, _digest
 from .policy_trace_compare import compare_policy_traces
-from .policy_trace_coverage import _coverage
+from .policy_trace_coverage import _coverage, _coverage_report, _RecordedCoverage
 from .policy_trace_diagnostics import _explain_policy_episode
 from .policy_trace_source import open_trace_source
 from .records import record_id, write_traces
@@ -504,6 +504,30 @@ def _explain_file(
     }
 
 
+def _coverage_file(
+    options: argparse.Namespace, environment: object
+) -> dict[str, object]:
+    binding = _load_policy(
+        options.policy_path,
+        environment,
+        neural=options.neural,
+        use_domain=options.neural_domain,
+    )
+    recorded = _RecordedCoverage(options.state, options.include_repeated_seeds)
+    digest = _visit_file(
+        options.trace,
+        binding.policy,
+        recorded.visit,
+        expected_source_sha256=options.expected_source_sha256,
+    )
+    return {
+        **_coverage_report(binding.policy, recorded, masks=dict(binding.masks)),
+        "graph_sha256": binding.policy.fingerprint,
+        "environment_sha256": binding.policy.environment.fingerprint,
+        **_source_fingerprints(digest, binding.domain_sha256),
+    }
+
+
 def _run(options: argparse.Namespace) -> dict[str, object]:
     from .cli import _protect_inputs, _read_bounded_json
 
@@ -511,6 +535,8 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
     environment = _read_bounded_json(options.environment_path, label=label)
     if options.command == "explain":
         return _explain_file(options, environment)
+    if options.command == "coverage":
+        return _coverage_file(options, environment)
     corpus = _load_corpus(
         options.policy_path,
         environment,
@@ -529,10 +555,6 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
             expected_source_sha256=options.expected_candidate_source_sha256,
         )
         return compare_policy_traces(corpus, candidate)
-    if options.command == "coverage":
-        return corpus.coverage(
-            state=options.state, include_repeated_seeds=options.include_repeated_seeds
-        )
     selection = _filter_arguments(options)
     if options.command == "inspect":
         return corpus.audit(selection, unique_seeds=options.unique_seeds)
