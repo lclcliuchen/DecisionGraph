@@ -57,6 +57,12 @@ from .workflow_batch_optimization import (
     verify_tool_workflow_batch_optimization,
 )
 from .workflow_batching import WorkflowBatchProposal, propose_tool_workflow_batches
+from .workflow_case_projection import (
+    ProjectedWorkflowCases,
+    WorkflowCaseProjection,
+    project_tool_workflow_cases,
+    verify_projected_workflow_cases,
+)
 from .workflow_comparison import (
     ToolWorkflowComparison,
     compare_tool_workflows,
@@ -150,6 +156,7 @@ __all__ = [
     "ModelErrorCode",
     "ModelRequest",
     "ModelTransport",
+    "ProjectedWorkflowCases",
     "RetrievalLimits",
     "StopReason",
     "ToolEpisode",
@@ -178,6 +185,7 @@ __all__ = [
     "WorkflowCallIssue",
     "WorkflowCallMismatch",
     "WorkflowCaseDiagnosis",
+    "WorkflowCaseProjection",
     "WorkflowOutcomeIssue",
     "WorkflowOutcomeMismatch",
     "WorkflowPathEnd",
@@ -206,6 +214,7 @@ __all__ = [
     "optimize_tool_workflow_batches",
     "optimize_tool_workflows",
     "plan_tool_workflow",
+    "project_tool_workflow_cases",
     "propose_tool_workflow_batches",
     "run_tool_episode",
     "run_tool_episode_async",
@@ -213,6 +222,7 @@ __all__ = [
     "run_tool_workflow_async",
     "search_tool_episode",
     "select_tool_workflow",
+    "verify_projected_workflow_cases",
     "verify_tool_episode",
     "verify_tool_fixture_progress",
     "verify_tool_search",

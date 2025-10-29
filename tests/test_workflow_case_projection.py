@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from ldp import fit_literals
+from ldp.cli import main
 from ldp.experiment import ReplayMismatchError
 from ldp.tooling import (
     ToolEpisode,
@@ -191,3 +192,49 @@ def test_projection_checks_each_case_has_the_requested_typed_value(delivery):
     )
     with pytest.raises(FormatError, match="undeclared workflow input"):
         project_tool_workflow_cases(episode, workflow, suite, unbound, report.to_dict())
+
+
+def test_projection_cli_exports_replayable_cases_and_preserves_inputs(tmp_path, capsys):
+    inputs = [
+        str(_EXAMPLES / file)
+        for file in (
+            "delivery.workflow-episode.json",
+            "delivery.graph-fee.tool-workflow.json",
+            "delivery.graph-fee.tool-workflow-suite.json",
+        )
+    ]
+    report = tmp_path / "report.json"
+    projection = tmp_path / "projection.json"
+    cases = tmp_path / "cases.jsonl"
+    projection.write_text(
+        json.dumps(
+            _projection({"fee": ("input", "fee")}, {"cost": ("metric", "model_turns")})
+        ),
+        encoding="utf-8",
+    )
+    assert main(["tool-workflow-evaluate", *inputs, str(report)]) == 0
+    capsys.readouterr()
+    sources = [*inputs, str(report), str(projection)]
+    export = ["tool-workflow-project-cases", *sources]
+    replay = ["replay-tool-workflow-projected-cases", *sources, str(cases)]
+    alias = tmp_path / "aliased-cases.jsonl"
+    alias.hardlink_to(report)
+    original = report.read_bytes()
+    assert main([*export, str(alias)]) == 1
+    assert "overwrite input" in capsys.readouterr().err
+    assert report.read_bytes() == original
+
+    assert main([*export, str(cases)]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["cases"] == 3
+    assert main(replay) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 3, **summary}
+    records = [json.loads(line) for line in cases.read_bytes().splitlines()]
+    assert [row["expected"]["cost"] for row in records] == [2, 1, 1]
+
+    records[0]["expected"]["cost"] = 1
+    cases.write_text(
+        "".join(json.dumps(row) + "\n" for row in records), encoding="utf-8"
+    )
+    assert main(replay) == 1
+    assert "projected cases differ" in capsys.readouterr().err

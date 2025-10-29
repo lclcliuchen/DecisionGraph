@@ -76,6 +76,7 @@ from .tooling import (
     ToolWorkflowSuite,
     ToolWorkflowSuiteProgress,
     ToolWorkflowTrace,
+    WorkflowCaseProjection,
     WorkflowSelectionLimits,
     bind_tool_workflow,
     bind_tool_workflow_suite,
@@ -94,9 +95,11 @@ from .tooling import (
     optimize_tool_workflow_batches,
     optimize_tool_workflows,
     plan_tool_workflow,
+    project_tool_workflow_cases,
     run_tool_episode,
     run_tool_workflow,
     select_tool_workflow,
+    verify_projected_workflow_cases,
     verify_tool_episode,
     verify_tool_fixture_progress,
     verify_tool_workflow,
@@ -786,6 +789,18 @@ def _workflow_suite_export_parsers(
     capture.add_argument("report", type=Path)
     capture.add_argument("cache", type=Path)
     capture.set_defaults(handler=_tool_workflow_evaluation_capture)
+    project = add_parser(
+        "tool-workflow-project-cases",
+        help="export graph cases from verified workflow observations",
+    )
+    verify_cases = add_parser(
+        "replay-tool-workflow-projected-cases",
+        help="verify graph cases against their workflow evaluation",
+    )
+    for parser in (project, verify_cases):
+        for name in ("episode", "workflow", "suite", "report", "projection", "cases"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_tool_workflow_projected_cases)
 
 
 def _tool_workflow_suite_parsers(
@@ -2459,6 +2474,31 @@ def _tool_workflow_evaluation_capture(command: argparse.Namespace) -> dict[str, 
         "suite_sha256": suite.fingerprint,
         "cases": len(suite.cases),
     }
+
+
+def _tool_workflow_projected_cases(command: argparse.Namespace) -> dict[str, object]:
+    exporting = command.command == "tool-workflow-project-cases"
+    if exporting:
+        _protect_inputs(
+            command.cases,
+            command.episode,
+            command.workflow,
+            command.suite,
+            command.report,
+            command.projection,
+        )
+    source = (
+        *_read_workflow_suite(command),
+        WorkflowCaseProjection.from_dict(_read_tool_json(command.projection)),
+        _read_tool_json(command.report),
+    )
+    if exporting:
+        projected = project_tool_workflow_cases(*source)
+        write_traces(command.cases, projected.cases)
+        return projected.summary()
+    cases = (case for _, case in read_records(command.cases, Case.from_dict))
+    checked = verify_projected_workflow_cases(*source, cases)
+    return {"verified": len(checked.cases), **checked.summary()}
 
 
 def _tool_workflow_evaluation(command: argparse.Namespace) -> dict[str, object]:
