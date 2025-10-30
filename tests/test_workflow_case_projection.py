@@ -54,10 +54,7 @@ def delivery():
 
 def test_verified_workflow_cost_cases_fit_and_hold_out_a_decision_graph(delivery):
     projection = WorkflowCaseProjection.from_dict(
-        _projection(
-            {"delivery": ("input", "delivery"), "fee": ("input", "fee")},
-            {"attempts": ("metric", "model_turns")},
-        )
+        _load("delivery.attempts.workflow-case-projection.json")
     )
     result = evaluate_tool_workflow(*delivery)
     projected = project_tool_workflow_cases(*delivery, projection, result.to_dict())
@@ -67,54 +64,18 @@ def test_verified_workflow_cost_cases_fit_and_hold_out_a_decision_graph(delivery
     ]
     assert WorkflowCaseProjection.from_dict(projection.to_dict()) == projection
 
-    graph = {
-        "schema": "ldp.graph.v2",
-        "nodes": [
-            {"id": "delivery", "op": "input", "name": "delivery", "type": "boolean"},
-            {"id": "fee", "op": "input", "name": "fee", "type": "number"},
-            {"id": "zero", "op": "literal", "value": 0},
-            {"id": "base", "op": "literal", "value": 1},
-            {"id": "extra", "op": "literal", "value": 0},
-            {"id": "waived", "op": "equals", "args": ["fee", "zero"]},
-            {"id": "due", "op": "negate", "args": ["waived"]},
-            {"id": "charge", "op": "both", "args": ["delivery", "due"]},
-            {"id": "plus", "op": "add", "args": ["base", "extra"]},
-            {"id": "attempts", "op": "select", "args": ["charge", "plus", "base"]},
-        ],
-        "outputs": {"attempts": "attempts"},
-    }
-    held = ToolWorkflowSuite.from_dict({
-        "schema": "ldp.tool-workflow-suite.v2",
-        "id": "delivery-held",
-        "cases": [
-            {
-                "id": "new-courier",
-                "inputs": {"delivery": True, "price": 20, "fee": 4},
-                "expected_outputs": {"delivery": True, "total": 24},
-                "expected_calls": [{"tool": "add", "value": 24}],
-            },
-            {
-                "id": "freight-included",
-                "inputs": {"delivery": True, "price": 26, "fee": 0},
-                "expected_outputs": {"delivery": True, "total": 26},
-                "expected_calls": [],
-            },
-        ],
-    })
+    held = ToolWorkflowSuite.from_dict(
+        _load("delivery.graph-fee.holdout.tool-workflow-suite.json")
+    )
     episode, workflow, _suite = delivery
     observed = evaluate_tool_workflow(episode, workflow, held)
     heldout = project_tool_workflow_cases(
         episode, workflow, held, projection, observed.to_dict()
     )
     fitted = fit_literals(
-        graph,
+        _load("delivery.attempts.graph.json"),
         projected.cases,
-        {
-            "schema": "ldp.literal-fit.v2",
-            "bounds": {"extra": {"lower": 0, "upper": 3}},
-            "iterations": 4,
-            "learning_rate": 1.5,
-        },
+        _load("delivery.attempts.literal-fit.json"),
         holdout=heldout.cases,
     )
     assert fitted.selected.parameters == {"extra": 1}

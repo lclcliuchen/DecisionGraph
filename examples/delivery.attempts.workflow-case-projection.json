@@ -1,0 +1,19 @@
+{
+  "schema": "ldp.tool-workflow-case-projection.v2",
+  "features": {
+    "delivery": {
+      "source": "input",
+      "name": "delivery"
+    },
+    "fee": {
+      "source": "input",
+      "name": "fee"
+    }
+  },
+  "targets": {
+    "attempts": {
+      "source": "metric",
+      "name": "model_turns"
+    }
+  }
+}

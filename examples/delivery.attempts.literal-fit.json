@@ -1,0 +1,11 @@
+{
+  "schema": "ldp.literal-fit.v2",
+  "bounds": {
+    "extra": {
+      "lower": 0,
+      "upper": 3
+    }
+  },
+  "iterations": 4,
+  "learning_rate": 1.5
+}

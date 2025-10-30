@@ -1,0 +1,75 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {
+      "id": "delivery",
+      "op": "input",
+      "name": "delivery",
+      "type": "boolean"
+    },
+    {
+      "id": "fee",
+      "op": "input",
+      "name": "fee",
+      "type": "number"
+    },
+    {
+      "id": "zero",
+      "op": "literal",
+      "value": 0
+    },
+    {
+      "id": "base",
+      "op": "literal",
+      "value": 1
+    },
+    {
+      "id": "extra",
+      "op": "literal",
+      "value": 0
+    },
+    {
+      "id": "waived",
+      "op": "equals",
+      "args": [
+        "fee",
+        "zero"
+      ]
+    },
+    {
+      "id": "due",
+      "op": "negate",
+      "args": [
+        "waived"
+      ]
+    },
+    {
+      "id": "charge",
+      "op": "both",
+      "args": [
+        "delivery",
+        "due"
+      ]
+    },
+    {
+      "id": "plus",
+      "op": "add",
+      "args": [
+        "base",
+        "extra"
+      ]
+    },
+    {
+      "id": "attempts",
+      "op": "select",
+      "args": [
+        "charge",
+        "plus",
+        "base"
+      ]
+    }
+  ],
+  "outputs": {
+    "attempts": "attempts"
+  }
+}

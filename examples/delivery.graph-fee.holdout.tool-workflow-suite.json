@@ -1,0 +1,37 @@
+{
+  "schema": "ldp.tool-workflow-suite.v2",
+  "id": "delivery-held",
+  "cases": [
+    {
+      "id": "new-courier",
+      "inputs": {
+        "delivery": true,
+        "price": 20,
+        "fee": 4
+      },
+      "expected_outputs": {
+        "delivery": true,
+        "total": 24
+      },
+      "expected_calls": [
+        {
+          "tool": "add",
+          "value": 24
+        }
+      ]
+    },
+    {
+      "id": "freight-included",
+      "inputs": {
+        "delivery": true,
+        "price": 26,
+        "fee": 0
+      },
+      "expected_outputs": {
+        "delivery": true,
+        "total": 26
+      },
+      "expected_calls": []
+    }
+  ]
+}
