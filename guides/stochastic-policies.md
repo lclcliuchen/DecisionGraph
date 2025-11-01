@@ -734,6 +734,26 @@ and checks the saved report. Both commands print the computed result.
 `--max-state-steps` and `--max-transition-terms` set lower limits for the
 comparison.
 
+Use `adaptive_reward_bounds(baseline, candidate, reward_radius=...)` from
+`ldp.adaptive_reward_bounds` to measure how bounded reward changes affect the
+return difference between two verified plans. Each plan keeps its selected
+actions and transition probabilities over the common horizon. A reward field
+is one environment state, action, and outcome ordinal. The same field uses one
+reward adjustment across all steps and both plans. Different fields may vary
+independently within the supplied radius.
+
+The comparison sums the discounted probability of visiting each field for
+each plan. Its coefficient is the candidate's sum minus the baseline's sum.
+A shared field cancels when both sums are equal. The exact expected change
+interval uses the nominal gap and the radius times the sum of absolute
+coefficients. A nonnegative lower endpoint certifies that the candidate's
+expected return stays at least as high throughout those reward intervals.
+
+The audit allows up to 32,768 state steps and 2,000,000 transition terms
+across the two plans. It limits accumulated reward fields to 16,384 and
+coefficient row JSON to 16 MiB. Rational numerators and denominators can each
+use up to 4,096 bits.
+
 Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
 to inspect one decision after replaying the entire trace file. The command
 keeps the requested episode while verifying the rest of the file and
