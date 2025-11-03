@@ -490,6 +490,51 @@ Use `ToolReplyCache.capture` and `ToolReplyCache.merge` for the same operations
 in Python. A transcript with a retrieved memory requires its original memory
 context for replay and cannot be captured into this cache format.
 
+#### Fit a decision graph to workflow observations
+
+`tool-workflow-project-cases` verifies a workflow evaluation and writes its
+cases in the JSONL format used by the graph trainer. A projection names the
+graph features and targets and identifies the source of each scalar column.
+Features can use case inputs, observed outputs, or measured counters. Targets
+can also use the suite's expected outputs. The four counters are
+`model_turns`, `model_errors`, `tool_calls`, and `tool_errors`. Cases keep
+their original order and IDs, including cases with a failing grade. The
+export fails if any selected field is missing or is a structured value.
+
+The delivery workflow uses one attempt to reply and an additional attempt
+when it calls the fee tool. The graph starts with a zero estimate for the
+additional work. Fit it using three recorded orders and check it against
+two separate orders.
+
+```sh
+episode=examples/delivery.workflow-episode.json
+workflow=examples/delivery.graph-fee.tool-workflow.json
+train=examples/delivery.graph-fee.tool-workflow-suite.json
+holdout=examples/delivery.graph-fee.holdout.tool-workflow-suite.json
+projection=examples/delivery.attempts.workflow-case-projection.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$train" delivery.train-report.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$holdout" delivery.holdout-report.json
+ldp tool-workflow-project-cases "$episode" "$workflow" "$train" \
+  delivery.train-report.json "$projection" delivery.train.jsonl
+ldp tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
+  delivery.holdout-report.json "$projection" delivery.holdout.jsonl
+ldp replay-tool-workflow-projected-cases "$episode" "$workflow" "$train" \
+  delivery.train-report.json "$projection" delivery.train.jsonl
+ldp replay-tool-workflow-projected-cases "$episode" "$workflow" "$holdout" \
+  delivery.holdout-report.json "$projection" delivery.holdout.jsonl
+ldp fit-literals examples/delivery.attempts.graph.json delivery.train.jsonl \
+  examples/delivery.attempts.literal-fit.json delivery.fit.json \
+  --holdout delivery.holdout.jsonl
+ldp replay-literal-fit examples/delivery.attempts.graph.json delivery.train.jsonl \
+  examples/delivery.attempts.literal-fit.json delivery.fit.json \
+  --holdout delivery.holdout.jsonl --graph-out delivery.fitted.graph.json
+```
+
+The fitted literal is 1. Held-out mean squared error falls from 0.5 to
+zero. Keep both evaluation reports and the projection to verify the
+JSONL later. Export and replay report digests for those sources and for
+the normalized case contents.
+
 ### Compare workflows on identical cases
 
 Run `tool-workflow-compare` with the baseline and candidate programs, one
