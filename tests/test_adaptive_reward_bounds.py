@@ -1,18 +1,21 @@
 from fractions import Fraction
 from itertools import product
+from pathlib import Path
 
 import pytest
 
 from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_reward_bounds import adaptive_reward_bounds
+from ldp.adaptive_reward_bounds import adaptive_reward_bounds, main
 from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
 from ldp.experiment import ReplayMismatch
+from ldp.formats import decode, document_hash, encode
 from ldp.policy import PolicyEnvironment
+from ldp.records import write_document
 from ldp.values import FormatError
 
 
-def _environment(discount=0.5):
-    return PolicyEnvironment.from_dict({
+def _environment_document(discount=0.5):
+    return {
         "schema": "ldp.policy-environment.v2",
         "initial": "loop",
         "horizon": 4,
@@ -31,20 +34,49 @@ def _environment(discount=0.5):
                 },
             },
         },
-    })
+    }
+
+
+def _environment(discount=0.5):
+    return PolicyEnvironment.from_dict(_environment_document(discount))
+
+
+def _settings(depth):
+    return (
+        AdaptivePolicySettings(depth, 8, 32),
+        AdaptivePolicySettings(
+            depth, 8, 32, available_actions_by_step=((1, (("loop", ("stop",)),)),)
+        ),
+    )
 
 
 def _plans(environment, depth=3):
-    baseline = AdaptivePolicySettings(depth, 8, 32)
-    candidate = AdaptivePolicySettings(
-        depth, 8, 32, available_actions_by_step=((1, (("loop", ("stop",)),)),)
-    )
     return tuple(
         AdaptiveRolloutPolicy(
             environment, item, solve_adaptive_policy(environment, item).to_dict()
         )
-        for item in (baseline, candidate)
+        for item in _settings(depth)
     )
+
+
+@pytest.fixture
+def plan_files(tmp_path):
+    before, after = _plans(_environment())
+    settings = _settings(3)
+    source = tmp_path / "environment.json"
+    write_document(source, _environment_document())
+    paths = [source]
+    for name, policy, configuration in zip(
+        ("baseline", "candidate"), (before, after), settings, strict=True
+    ):
+        settings_path, plan = (
+            tmp_path / f"{name}-settings.json",
+            tmp_path / f"{name}-plan.json",
+        )
+        write_document(settings_path, configuration.to_dict())
+        write_document(plan, policy.plan.to_dict())
+        paths.extend((settings_path, plan))
+    return tuple(map(str, paths)), before, after
 
 
 def _path_mean(actions, rewards, step=0):
@@ -155,3 +187,64 @@ def test_reward_bounds_limit_fraction_field_and_serialized_record_sizes(monkeypa
     monkeypatch.setattr("ldp.adaptive_reward_bounds._MAX_ROW_BYTES", 1)
     with pytest.raises(FormatError, match="coefficient rows exceed 1 bytes"):
         adaptive_reward_bounds(baseline, candidate, reward_radius=0)
+
+
+def test_reward_bound_receipt_recomputes_the_effective_radius_and_plans(
+    plan_files, tmp_path, capsys
+):
+    paths, baseline, candidate = plan_files
+    receipt = tmp_path / "bounds.json"
+    args = (*paths, "--reward-radius", "1/2")
+    assert main((*args, "--report", str(receipt))) == 0
+    stdout = capsys.readouterr().out
+    expected = adaptive_reward_bounds(baseline, candidate, reward_radius=Fraction(1, 2))
+    assert stdout == encode(expected) + "\n"
+    raw = receipt.read_bytes()
+    document = decode(raw)
+    assert document.pop("sha256") == document_hash(expected)
+    assert document == expected
+    assert main((*args, "--verify-report", str(receipt))) == 0
+    assert capsys.readouterr().out == stdout
+
+    assert (
+        main((*paths, "--reward-radius", "1/4", "--verify-report", str(receipt))) == 1
+    )
+    mismatch = capsys.readouterr()
+    assert "differs from verified inputs" in mismatch.err
+    assert not mismatch.out
+    assert receipt.read_bytes() == raw
+
+    document["lower_expected_change"] = "0"
+    write_document(receipt, {**document, "sha256": document_hash(document)})
+    assert main((*args, "--verify-report", str(receipt))) == 1
+    forged = capsys.readouterr()
+    assert "differs from verified inputs" in forged.err
+    assert not forged.out
+
+
+def test_reward_bound_save_protects_inputs_and_keeps_prior_report_on_plan_error(
+    plan_files, tmp_path, capsys
+):
+    paths, _, _ = plan_files
+    plan = Path(paths[-1])
+    inputs = {path: Path(path).read_bytes() for path in paths}
+    alias = tmp_path / "alias.json"
+    alias.hardlink_to(plan)
+    args = (*paths, "--reward-radius", "1/2", "--report")
+    for destination in (*paths, str(alias)):
+        assert main((*args, destination)) == 1
+        rejected = capsys.readouterr()
+        assert "output would overwrite input" in rejected.err
+        assert not rejected.out
+    assert {path: Path(path).read_bytes() for path in paths} == inputs
+
+    prior = tmp_path / "prior.json"
+    prior.write_bytes(b"previous result\n")
+    unsealed = decode(plan.read_bytes())
+    unsealed["sha256"] = "0" * 64
+    write_document(plan, unsealed)
+    assert main((*args, str(prior))) == 1
+    mismatch = capsys.readouterr()
+    assert "adaptive policy seal differs" in mismatch.err
+    assert not mismatch.out
+    assert prior.read_bytes() == b"previous result\n"

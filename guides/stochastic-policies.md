@@ -754,6 +754,20 @@ across the two plans. It limits accumulated reward fields to 16,384 and
 coefficient row JSON to 16 MiB. Rational numerators and denominators can each
 use up to 4,096 bits.
 
+The service plans above can be compared with a reward radius of 1/2.
+
+```sh
+python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json \
+  service.scheduled.settings.json service.scheduled.json --reward-radius 1/2 --report reward-bounds.json
+python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json \
+  service.scheduled.settings.json service.scheduled.json --reward-radius 1/2 --verify-report reward-bounds.json
+```
+
+Replay checks both verified plans and the supplied reward radius, then
+recomputes the coefficients and bounds before accepting the report.
+
 Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
 to inspect one decision after replaying the entire trace file. The command
 keeps the requested episode while verifying the rest of the file and

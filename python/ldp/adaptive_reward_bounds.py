@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import argparse
+import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
+from pathlib import Path
 from typing import TypeAlias
 
 from .adaptive import _MAX_STATE_STEPS, _MAX_TRANSITION_TERMS
-from .adaptive_rollouts import AdaptiveRolloutPolicy
+from .adaptive_rollouts import AdaptiveRolloutPolicy, _load_policy
 from .experiment import ReplayMismatch
-from .formats import encode
-from .policy_return_distribution import _weighted_edges
+from .formats import document_hash, encode
+from .policy_return_distribution import _rational_argument, _weighted_edges
+from .records import write_document
 from .values import FormatError, integer
 
 _MAX_COMBINED_STATES = 2 * _MAX_STATE_STEPS
@@ -184,3 +189,68 @@ def adaptive_reward_bounds(
         "transition_terms": exposure.transition_terms,
         **_evaluate(baseline, exposure, radius),
     }
+
+
+def _run(options: argparse.Namespace) -> dict[str, object]:
+    from .cli import _protect_inputs, _read_bounded_json
+
+    environment = options.environment
+    baseline = (options.baseline_settings, options.baseline_plan)
+    candidate = (options.candidate_settings, options.candidate_plan)
+    if options.report is not None:
+        _protect_inputs(options.report, environment, *baseline, *candidate)
+    report = adaptive_reward_bounds(
+        _load_policy(environment, *baseline),
+        _load_policy(environment, *candidate),
+        reward_radius=options.reward_radius,
+        max_state_steps=options.max_state_steps,
+        max_transition_terms=options.max_transition_terms,
+    )
+    if options.report is not None or options.verify_report is not None:
+        sealed = {**report, "sha256": document_hash(report)}
+        if options.report is not None:
+            write_document(options.report, sealed)
+        else:
+            saved = _read_bounded_json(
+                options.verify_report, label="adaptive reward bounds report"
+            )
+            if encode(saved) != encode(sealed):
+                raise ReplayMismatch(
+                    "adaptive reward bounds report differs from verified inputs"
+                )
+    return report
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m ldp.adaptive_reward_bounds", description=__doc__
+    )
+    for name in (
+        "environment",
+        "baseline_settings",
+        "baseline_plan",
+        "candidate_settings",
+        "candidate_plan",
+    ):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--reward-radius", type=_rational_argument, required=True)
+    parser.add_argument("--max-state-steps", type=int, default=_MAX_COMBINED_STATES)
+    parser.add_argument("--max-transition-terms", type=int, default=_MAX_COMBINED_TERMS)
+    reports = parser.add_mutually_exclusive_group()
+    reports.add_argument(
+        "--report", type=Path, help="save a sealed reward bounds report"
+    )
+    reports.add_argument(
+        "--verify-report", type=Path, help="recompute and check a saved report"
+    )
+    options = parser.parse_args(argv)
+    try:
+        print(encode(_run(options)))
+    except (OSError, ValueError) as error:
+        print(f"ldp adaptive reward bounds: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
