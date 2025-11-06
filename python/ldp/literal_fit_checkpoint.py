@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from .experiment import ReplayMismatchError
 from .formats import document_hash, encode, fields
 from .literal_fit import (
+    _BINARY_LOG_LOSS,
     _MAX_ITERATIONS,
     LiteralFitReport,
     LiteralFitStop,
@@ -20,7 +21,7 @@ from .records import _SHA256, Case
 from .values import FormatError, integer, number
 
 _SCHEMA = "ldp.literal-fit-checkpoint.v2"
-_METRICS = {"mean_squared_error", "huber_loss"}
+_METRICS = {"mean_squared_error", "huber_loss", _BINARY_LOG_LOSS}
 
 
 def _digest(value: object, label: str) -> str:

@@ -17,6 +17,7 @@ from .experiment import ReplayMismatchError
 from .formats import encode, fields
 from .gradients import ReverseGradient, _literal_values
 from .records import Case
+from .scalar_operations import sigmoid, softplus
 from .tuning import _case_set_sha256, _samples
 from .values import FormatError, Kind, Value, identifier, integer, number
 
@@ -26,7 +27,9 @@ _MAX_CASES = 128
 _MAX_LITERALS = 64
 _MAX_ITERATIONS = 128
 _HALVING_LIMIT = 16
+_BINARY_LOG_LOSS = "binary_log_loss"
 _Residual: TypeAlias = float | Fraction
+_LossInput: TypeAlias = tuple[_Residual, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,12 +53,18 @@ class _Interval:
 @dataclass(frozen=True, slots=True)
 class _FitLoss:
     delta: float | None = None
+    binary: bool = False
 
     @classmethod
     def from_dict(cls, raw: object) -> _FitLoss:
+        if isinstance(raw, dict) and raw.get("kind") == _BINARY_LOG_LOSS:
+            fields(raw, "literal fit loss", required={"kind"})
+            return cls(binary=True)
         document = fields(raw, "literal fit loss", required={"kind", "delta"})
         if document["kind"] != "huber":
-            raise FormatError("literal fit loss kind must be 'huber'")
+            raise FormatError(
+                "literal fit loss kind must be 'huber' or 'binary_log_loss'"
+            )
         delta = number(document["delta"], "Huber transition delta")
         if delta <= 0:
             raise FormatError("Huber transition delta must be positive")
@@ -63,14 +72,36 @@ class _FitLoss:
 
     @property
     def metric(self) -> str:
+        if self.binary:
+            return _BINARY_LOG_LOSS
         return "mean_squared_error" if self.delta is None else "huber_loss"
 
-    def mean(self, residuals: Sequence[_Residual], label: str) -> float:
+    def target(self, raw: Value, label: str) -> float:
+        if self.binary and isinstance(raw, bool):
+            return float(raw)
+        target = number(raw, label)
+        if self.binary and not 0 <= target <= 1:
+            raise FormatError(f"{label} must be in [0, 1] for binary log loss")
+        return target
+
+    def mean(self, inputs: Sequence[_LossInput], label: str) -> float:
+        if self.binary:
+            return _mean_binary_log_loss(inputs)
+        residuals = [value for value, _ in inputs]
         if self.delta is None:
             return _mean_squared_error(residuals, label)
         return _mean_huber_loss(residuals, self.delta, label)
 
-    def cotangent(self, residual: _Residual, labels: int) -> float:
+    def cotangent(self, operand: _LossInput, labels: int) -> float:
+        residual, target = operand
+        if self.binary:
+            logit = float(residual)
+            slope = (
+                (1 - target) - sigmoid(-logit)
+                if logit >= 0
+                else sigmoid(logit) - target
+            )
+            return slope / labels
         if self.delta is None:
             return 2.0 * (float(residual) / labels)
         return float(min(self.delta, max(-self.delta, residual))) / labels
@@ -124,7 +155,9 @@ class _FitSettings:
             "iterations": self.iterations,
             "learning_rate": self.learning_rate,
         }
-        if self.loss.delta is not None:
+        if self.loss.binary:
+            document["loss"] = {"kind": _BINARY_LOG_LOSS}
+        elif self.loss.delta is not None:
             document["loss"] = {"kind": "huber", "delta": self.loss.delta}
         return document
 
@@ -224,36 +257,42 @@ class _Dataset:
     fingerprint: str
 
 
-def _dataset(graph: DecisionGraph, cases: Iterable[Case], label: str) -> _Dataset:
+def _dataset(
+    graph: DecisionGraph, cases: Iterable[Case], label: str, loss: _FitLoss
+) -> _Dataset:
     rows = _samples(islice(cases, _MAX_CASES + 1), label)
     if len(rows) > _MAX_CASES:
         raise FormatError(f"{label} exceeds {_MAX_CASES} cases")
     for case in rows:
         if not case.expected:
-            raise FormatError(f"{label} case {case.id!r} requires numeric targets")
+            kind = "binary" if loss.binary else "numeric"
+            raise FormatError(f"{label} case {case.id!r} requires {kind} targets")
         for name, value in case.expected.items():
             if graph.output_kinds.get(name) is not Kind.NUMBER:
                 raise FormatError(
                     f"{label} target {name!r} must name a numeric graph output"
                 )
-            number(value, f"{label} target {name!r}")
+            loss.target(value, f"{label} target {name!r}")
     return _Dataset(
         rows, sum(len(case.expected) for case in rows), _case_set_sha256(rows)
     )
 
 
-def _residuals(
+def _loss_inputs(
     outputs: Mapping[str, Value], case: Case, loss: _FitLoss
-) -> dict[str, _Residual]:
-    result: dict[str, _Residual] = {}
+) -> dict[str, _LossInput]:
+    result: dict[str, _LossInput] = {}
     for name, raw_target in case.expected.items():
         predicted = number(outputs[name], f"output {name!r}")
-        target = number(raw_target, f"target {name!r}")
+        target = loss.target(raw_target, f"target {name!r}")
+        if loss.binary:
+            result[name] = predicted, target
+            continue
         difference = predicted - target
         if math.isfinite(difference):
-            result[name] = difference
+            result[name] = difference, target
         elif loss.delta is not None:
-            result[name] = Fraction(predicted) - Fraction(target)
+            result[name] = Fraction(predicted) - Fraction(target), target
         else:
             raise EvaluationError(f"case {case.id!r} residual is nonfinite")
     return result
@@ -315,6 +354,19 @@ def _mean_huber_loss(residuals: Sequence[_Residual], delta: float, label: str) -
         raise EvaluationError(f"{label} is nonfinite") from error
 
 
+def _binary_log_loss(logit: float, target: float) -> float:
+    penalty = (1 - target) * logit if logit >= 0 else -target * logit
+    return penalty + softplus(-abs(logit))
+
+
+def _mean_binary_log_loss(inputs: Sequence[_LossInput]) -> float:
+    losses = [_binary_log_loss(float(logit), target) for logit, target in inputs]
+    try:
+        return math.fsum(losses) / len(losses)
+    except OverflowError:
+        return float(sum(map(Fraction, losses)) / len(losses))
+
+
 def _point(
     graph: DecisionGraph,
     parameters: Mapping[str, float],
@@ -324,23 +376,23 @@ def _point(
 ) -> LiteralFitPoint:
     outputs = {name for case in data.cases for name in case.expected}
     plan = ReverseGradient(graph, literals=parameters, outputs=outputs)
-    errors: list[_Residual] = []
+    observations: list[_LossInput] = []
     gradients = []
     for case in data.cases:
         predicted = plan.evaluate(case.inputs)
-        residuals = _residuals(predicted.outputs, case, objective)
-        errors.extend(residuals.values())
+        terms = _loss_inputs(predicted.outputs, case, objective)
+        observations.extend(terms.values())
         try:
             row = predicted.pullback({
                 name: objective.cotangent(value, data.labels)
-                for name, value in residuals.items()
+                for name, value in terms.items()
             })
         except (EvaluationError, FormatError) as error:
             raise EvaluationError(
                 f"case {case.id!r} fit gradient failed: {error}"
             ) from error
         gradients.append(row.literals)
-    loss = objective.mean(errors, "training loss")
+    loss = objective.mean(observations, "training loss")
     gradient = {
         name: _finite_sum(
             [row[name] for row in gradients], f"fit gradient for {name!r}"
@@ -358,12 +410,12 @@ def _point(
 
 
 def _holdout_loss(graph: DecisionGraph, data: _Dataset, objective: _FitLoss) -> float:
-    errors: list[_Residual] = []
+    observations: list[_LossInput] = []
     for case in data.cases:
         predicted = graph.evaluate(case.inputs)
-        residuals = _residuals(predicted.outputs, case, objective)
-        errors.extend(residuals.values())
-    return objective.mean(errors, "holdout loss")
+        terms = _loss_inputs(predicted.outputs, case, objective)
+        observations.extend(terms.values())
+    return objective.mean(observations, "holdout loss")
 
 
 @dataclass(frozen=True, slots=True)
@@ -391,8 +443,12 @@ def _prepare(
             raise FormatError(
                 f"initial value for fit literal {name!r} is outside its bounds"
             )
-    train = _dataset(compiled, training, "training")
-    held = _dataset(compiled, holdout, "holdout") if holdout is not None else None
+    train = _dataset(compiled, training, "training", config.loss)
+    held = (
+        _dataset(compiled, holdout, "holdout", config.loss)
+        if holdout is not None
+        else None
+    )
     if held is not None:
         overlap = {case.id for case in train.cases}.intersection(
             case.id for case in held.cases
@@ -518,7 +574,7 @@ def fit_literals(
     *,
     holdout: Iterable[Case] | None = None,
 ) -> LiteralFitReport:
-    """Fit numeric literals by projected gradient descent on mean squared error."""
+    """Fit numeric literals by projected descent on a labeled objective."""
     return _fit(_prepare(graph, training, settings, holdout))
 
 
