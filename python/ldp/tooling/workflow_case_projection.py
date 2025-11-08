@@ -26,6 +26,7 @@ from .workflow_suite import (
 
 _SCHEMA = "ldp.tool-workflow-case-projection.v2"
 _METRICS = {"model_turns", "model_errors", "tool_calls", "tool_errors"}
+_GRADES = {"matched", "outcome_matched", "calls_matched"}
 
 
 class _Source(StrEnum):
@@ -33,6 +34,7 @@ class _Source(StrEnum):
     OUTPUT = "output"
     EXPECTED = "expected_output"
     METRIC = "metric"
+    GRADE = "grade"
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +52,8 @@ class _Column:
         name = identifier(value["name"], "workflow case column name")
         if source is _Source.METRIC and name not in _METRICS:
             raise FormatError(f"unknown workflow case metric {name!r}")
+        if source is _Source.GRADE and name not in _GRADES:
+            raise FormatError(f"unknown workflow case grade {name!r}")
         return cls(source, name)
 
     def to_dict(self) -> dict[str, object]:
@@ -81,7 +85,10 @@ class WorkflowCaseProjection:
             raise FormatError(f"workflow case projection schema must be {_SCHEMA!r}")
         features = _columns(value["features"], "features", 0)
         targets = _columns(value["targets"], "targets", 1)
-        if any(column.source is _Source.EXPECTED for column in features.values()):
+        if any(
+            column.source in {_Source.EXPECTED, _Source.GRADE}
+            for column in features.values()
+        ):
             raise FormatError(
                 "workflow features require observed inputs, outputs or metrics"
             )
@@ -126,6 +133,11 @@ def _project_case(
         _Source.OUTPUT: result.trace.outputs or {},
         _Source.EXPECTED: case.expected_outputs or {},
         _Source.METRIC: result.trace.transcript.summary(),
+        _Source.GRADE: {
+            "matched": result.matched,
+            "outcome_matched": result.outcome_matched,
+            "calls_matched": result.calls_matched,
+        },
     }
 
     def project(columns: Mapping[str, _Column]) -> dict[str, object]:
