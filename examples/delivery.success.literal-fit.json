@@ -1,0 +1,7 @@
+{
+  "schema": "ldp.literal-fit.v2",
+  "bounds": {"scale": {"lower": 0, "upper": 8}},
+  "iterations": 8,
+  "learning_rate": 1,
+  "loss": {"kind": "binary_log_loss"}
+}

@@ -1,0 +1,17 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {"id": "delivery", "op": "input", "name": "delivery", "type": "boolean"},
+    {"id": "fee", "op": "input", "name": "fee", "type": "number"},
+    {"id": "zero", "op": "literal", "value": 0},
+    {"id": "positive", "op": "literal", "value": 1},
+    {"id": "negative", "op": "literal", "value": -1},
+    {"id": "scale", "op": "literal", "value": 0},
+    {"id": "waived", "op": "equals", "args": ["fee", "zero"]},
+    {"id": "included", "op": "both", "args": ["delivery", "waived"]},
+    {"id": "signal", "op": "select", "args": ["included", "negative", "positive"]},
+    {"id": "score", "op": "multiply", "args": ["signal", "scale"]},
+    {"id": "chance", "op": "sigmoid", "args": ["score"]}
+  ],
+  "outputs": {"success_logit": "score", "success_probability": "chance"}
+}

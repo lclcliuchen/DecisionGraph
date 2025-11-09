@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from ldp import fit_literals
+from ldp import DecisionGraph, fit_literals
 from ldp.cli import main
 from ldp.experiment import ReplayMismatchError
 from ldp.tooling import (
@@ -186,6 +186,45 @@ def test_verified_grades_preserve_independent_answer_and_tool_failures(delivery)
         {"task": False, "answer": True, "calls": False},
     ]
     assert verify_projected_workflow_cases(*args, projected.cases) == projected
+
+
+def test_real_workflow_grades_train_a_binary_decision_graph(delivery):
+    episode, _workflow, training = delivery
+    baseline = ToolWorkflow.from_dict(_load("delivery.optional-fee.tool-workflow.json"))
+    projection = WorkflowCaseProjection.from_dict(
+        _load("delivery.success.workflow-case-projection.json")
+    )
+    holdout = ToolWorkflowSuite.from_dict(
+        _load("delivery.graph-fee.holdout.tool-workflow-suite.json")
+    )
+
+    def project(suite):
+        native = evaluate_tool_workflow(episode, baseline, suite)
+        return project_tool_workflow_cases(
+            episode, baseline, suite, projection, native.to_dict()
+        ).cases
+
+    training_cases, held_cases = project(training), project(holdout)
+    assert [case.expected["success_logit"] for case in training_cases] == [
+        True,
+        True,
+        False,
+    ]
+    assert [case.expected["success_logit"] for case in held_cases] == [True, False]
+    report = fit_literals(
+        _load("delivery.success.graph.json"),
+        training_cases,
+        _load("delivery.success.literal-fit.json"),
+        holdout=held_cases,
+    )
+    assert report.holdout.selected_loss < 0.13 < report.holdout.baseline_loss
+    selected = DecisionGraph.from_dict(report.graph)
+    probabilities = [
+        selected.evaluate(case.inputs).outputs["success_probability"]
+        for case in held_cases
+    ]
+    assert probabilities[1] < 0.5 < probabilities[0]
+    assert sum(probabilities) == pytest.approx(1)
 
 
 def test_projection_cli_exports_replayable_cases_and_preserves_inputs(tmp_path, capsys):
