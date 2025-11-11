@@ -8,7 +8,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
-from typing import TypeAlias
 
 from .adaptive import _MAX_STATE_STEPS, _MAX_TRANSITION_TERMS
 from .adaptive_rollouts import AdaptiveRolloutPolicy, _load_policy
@@ -16,15 +15,14 @@ from .experiment import ReplayMismatch
 from .formats import document_hash, encode
 from .policy_return_distribution import _rational_argument, _weighted_edges
 from .records import write_document
+from .reward_intervals import _MAX_REWARD_FIELDS, RewardChangeIntervals, RewardField
 from .values import FormatError, integer
 
 _MAX_COMBINED_STATES = 2 * _MAX_STATE_STEPS
 _MAX_COMBINED_TERMS = 2 * _MAX_TRANSITION_TERMS
-_MAX_REWARD_FIELDS = 16_384
 _MAX_ROW_BYTES = 16 * 1024 * 1024
 _MAX_RATIONAL_BITS = 4_096
 _ZERO = Fraction(0)
-_RewardField: TypeAlias = tuple[str, str, int]
 
 
 def _bounded(value: Fraction) -> Fraction:
@@ -56,11 +54,11 @@ def _radius(value: Fraction | float) -> Fraction:
 class _Exposure:
     state_limit: int
     transition_limit: int
-    coefficients: dict[_RewardField, Fraction] = field(default_factory=dict)
+    coefficients: dict[RewardField, Fraction] = field(default_factory=dict)
     state_steps: int = 0
     transition_terms: int = 0
 
-    def credit(self, position: _RewardField, change: Fraction) -> None:
+    def credit(self, position: RewardField, change: Fraction) -> None:
         previous = self.coefficients.get(position)
         if previous is None and len(self.coefficients) >= _MAX_REWARD_FIELDS:
             raise FormatError(
@@ -116,15 +114,25 @@ def _accumulate(policy: AdaptiveRolloutPolicy, sign: int, exposure: _Exposure) -
 
 
 def _evaluate(
-    policy: AdaptiveRolloutPolicy, exposure: _Exposure, radius: Fraction
+    policy: AdaptiveRolloutPolicy,
+    exposure: _Exposure,
+    radius: Fraction,
+    overrides: dict[RewardField, tuple[Fraction, Fraction]] | None,
 ) -> dict[str, object]:
     nominal = sensitivity = _ZERO
+    lower_change = upper_change = _ZERO
+    uniform = (-radius, radius)
     rows = []
     row_bytes = 0
     for (state, action, outcome), coefficient in sorted(exposure.coefficients.items()):
         reward = policy.environment.states[state].actions[action][outcome].reward
         nominal = _bounded(nominal + _bounded(coefficient * Fraction(reward)))
         sensitivity = _bounded(sensitivity + abs(coefficient))
+        if overrides is not None:
+            lower, upper = overrides.get((state, action, outcome), uniform)
+            first, last = _bounded(coefficient * lower), _bounded(coefficient * upper)
+            lower_change = _bounded(lower_change + min(first, last))
+            upper_change = _bounded(upper_change + max(first, last))
         row = {
             "state": state,
             "action": action,
@@ -137,12 +145,14 @@ def _evaluate(
                 f"adaptive reward coefficient rows exceed {_MAX_ROW_BYTES:,} bytes"
             )
         rows.append(row)
-    width = _bounded(radius * sensitivity)
+    if overrides is None:
+        width = _bounded(radius * sensitivity)
+        lower_change, upper_change = -width, width
     return {
         "reward_radius": str(radius),
         "nominal_expected_change": str(nominal),
-        "lower_expected_change": str(_bounded(nominal - width)),
-        "upper_expected_change": str(_bounded(nominal + width)),
+        "lower_expected_change": str(_bounded(nominal + lower_change)),
+        "upper_expected_change": str(_bounded(nominal + upper_change)),
         "absolute_coefficient_sum": str(sensitivity),
         "coefficients": rows,
     }
@@ -153,6 +163,7 @@ def adaptive_reward_bounds(
     candidate: AdaptiveRolloutPolicy,
     *,
     reward_radius: Fraction | float,
+    reward_intervals: RewardChangeIntervals | None = None,
     max_state_steps: int = _MAX_COMBINED_STATES,
     max_transition_terms: int = _MAX_COMBINED_TERMS,
 ) -> dict[str, object]:
@@ -175,6 +186,18 @@ def adaptive_reward_bounds(
     horizon = baseline.plan.horizon
     if horizon != candidate.plan.horizon:
         raise ReplayMismatch("adaptive plans have different effective horizons")
+    overrides = None
+    uncertainty: dict[str, object] = {}
+    if reward_intervals is not None:
+        if not isinstance(reward_intervals, RewardChangeIntervals):
+            raise FormatError(
+                "reward_intervals must be a RewardChangeIntervals document"
+            )
+        overrides = reward_intervals.resolve(baseline.environment)
+        uncertainty = {
+            "reward_intervals_sha256": reward_intervals.fingerprint,
+            "reward_interval_fields": len(overrides),
+        }
 
     exposure = _Exposure(state_limit, term_limit)
     _accumulate(baseline, -1, exposure)
@@ -187,7 +210,8 @@ def adaptive_reward_bounds(
         "horizon": horizon,
         "state_steps": exposure.state_steps,
         "transition_terms": exposure.transition_terms,
-        **_evaluate(baseline, exposure, radius),
+        **uncertainty,
+        **_evaluate(baseline, exposure, radius, overrides),
     }
 
 
@@ -197,12 +221,22 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
     environment = options.environment
     baseline = (options.baseline_settings, options.baseline_plan)
     candidate = (options.candidate_settings, options.candidate_plan)
+    intervals_path = options.reward_intervals
     if options.report is not None:
-        _protect_inputs(options.report, environment, *baseline, *candidate)
+        inputs = () if intervals_path is None else (intervals_path,)
+        _protect_inputs(options.report, environment, *baseline, *candidate, *inputs)
+    intervals = (
+        None
+        if intervals_path is None
+        else RewardChangeIntervals.from_dict(
+            _read_bounded_json(intervals_path, label="reward change intervals")
+        )
+    )
     report = adaptive_reward_bounds(
         _load_policy(environment, *baseline),
         _load_policy(environment, *candidate),
         reward_radius=options.reward_radius,
+        reward_intervals=intervals,
         max_state_steps=options.max_state_steps,
         max_transition_terms=options.max_transition_terms,
     )
@@ -234,6 +268,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         parser.add_argument(name, type=Path)
     parser.add_argument("--reward-radius", type=_rational_argument, required=True)
+    parser.add_argument(
+        "--reward-intervals",
+        type=Path,
+        help="override the radius for selected reward fields",
+    )
     parser.add_argument("--max-state-steps", type=int, default=_MAX_COMBINED_STATES)
     parser.add_argument("--max-transition-terms", type=int, default=_MAX_COMBINED_TERMS)
     reports = parser.add_mutually_exclusive_group()

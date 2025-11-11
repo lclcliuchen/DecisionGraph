@@ -768,6 +768,32 @@ python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
 Replay checks both verified plans and the supplied reward radius, then
 recomputes the coefficients and bounds before accepting the report.
 
+Use `--reward-intervals` when a field has its own additive lower and upper
+reward changes. Each field takes its specified interval. Fields absent from
+the document continue to use the supplied radius. Endpoints are exact
+fraction strings, and outcome ordinals start at zero. The report binds all
+declared intervals, including those for fields where both plans have the
+same discounted visit count.
+
+```sh
+cat > service.reward-intervals.json <<'JSON'
+{
+  "schema": "ldp.reward-change-intervals.v2",
+  "intervals": [
+    {"state": "waiting", "action": "defer", "outcome": 0, "lower": "0", "upper": "1/4"}
+  ]
+}
+JSON
+python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json \
+  service.scheduled.settings.json service.scheduled.json --reward-radius 1/2 \
+  --reward-intervals service.reward-intervals.json --report service.reward-intervals-report.json
+python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json \
+  service.scheduled.settings.json service.scheduled.json --reward-radius 1/2 \
+  --reward-intervals service.reward-intervals.json --verify-report service.reward-intervals-report.json
+```
+
 Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
 to inspect one decision after replaying the entire trace file. The command
 keeps the requested episode while verifying the rest of the file and

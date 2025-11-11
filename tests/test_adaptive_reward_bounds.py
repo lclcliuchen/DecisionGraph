@@ -11,11 +11,12 @@ from ldp.experiment import ReplayMismatch
 from ldp.formats import decode, document_hash, encode
 from ldp.policy import PolicyEnvironment
 from ldp.records import write_document
+from ldp.reward_intervals import RewardChangeInterval, RewardChangeIntervals
 from ldp.values import FormatError
 
 
-def _environment_document(discount=0.5):
-    return {
+def _environment_document(discount=0.5, *, unused_reward=False):
+    document = {
         "schema": "ldp.policy-environment.v2",
         "initial": "loop",
         "horizon": 4,
@@ -35,6 +36,9 @@ def _environment_document(discount=0.5):
             },
         },
     }
+    if unused_reward:
+        document["states"]["loop"]["actions"]["idle"] = {"reward": -5, "next": None}
+    return document
 
 
 def _environment(discount=0.5):
@@ -61,10 +65,11 @@ def _plans(environment, depth=3):
 
 @pytest.fixture
 def plan_files(tmp_path):
-    before, after = _plans(_environment())
+    document = _environment_document(unused_reward=True)
+    before, after = _plans(PolicyEnvironment.from_dict(document))
     settings = _settings(3)
     source = tmp_path / "environment.json"
-    write_document(source, _environment_document())
+    write_document(source, document)
     paths = [source]
     for name, policy, configuration in zip(
         ("baseline", "candidate"), (before, after), settings, strict=True
@@ -248,3 +253,118 @@ def test_reward_bound_save_protects_inputs_and_keeps_prior_report_on_plan_error(
     assert "adaptive policy seal differs" in mismatch.err
     assert not mismatch.out
     assert prior.read_bytes() == b"previous result\n"
+
+
+def _interval_document(*entries):
+    return {
+        "schema": "ldp.reward-change-intervals.v2",
+        "intervals": [
+            {
+                "state": "loop",
+                "action": action,
+                "outcome": outcome,
+                "lower": lower,
+                "upper": upper,
+            }
+            for action, outcome, lower, upper in entries
+        ],
+    }
+
+
+def test_reward_interval_overrides_match_heterogeneous_corner_extrema(plan_files):
+    _, baseline, candidate = plan_files
+    document = _interval_document(("stop", 0, "0", "1/4"), ("collect", 0, "-1/4", "1"))
+    intervals = RewardChangeIntervals.from_dict(document)
+    report = adaptive_reward_bounds(
+        baseline, candidate, reward_radius=Fraction(1, 2), reward_intervals=intervals
+    )
+    assert report["reward_intervals_sha256"] == intervals.fingerprint
+    assert report["reward_interval_fields"] == 2
+    assert report["nominal_expected_change"] == "-7/32"
+    independent = []
+    for first, second, final in product(
+        (Fraction(-1, 4), Fraction(1)),
+        (Fraction(-1, 2), Fraction(1, 2)),
+        (Fraction(0), Fraction(1, 4)),
+    ):
+        reward = (1 + first, 2 + second, 1 + final)
+        independent.append(
+            _path_mean(("collect", "stop"), reward)
+            - _path_mean(("collect", "collect", "collect"), reward)
+        )
+    assert report["lower_expected_change"] == str(min(independent)) == "-29/64"
+    assert report["upper_expected_change"] == str(max(independent)) == "-5/128"
+
+    reordered = _interval_document(
+        ("collect", 0, "-2/8", "1/1"), ("stop", 0, "0", "2/8")
+    )
+    assert (
+        RewardChangeIntervals.from_dict(reordered).fingerprint == intervals.fingerprint
+    )
+
+
+def test_reward_interval_receipt_binds_an_override_with_zero_exposure(
+    plan_files, tmp_path, capsys
+):
+    paths, baseline, candidate = plan_files
+    interval_path, receipt = tmp_path / "overrides.json", tmp_path / "result.json"
+    first = _interval_document(("idle", 0, "-9", "2"))
+    modified = _interval_document(("idle", 0, "-9", "3"))
+    write_document(interval_path, first)
+    args = (*paths, "--reward-radius", "1/2", "--reward-intervals", str(interval_path))
+    assert main((*args, "--report", str(receipt))) == 0
+    stdout = capsys.readouterr().out
+    assert main((*args, "--verify-report", str(receipt))) == 0
+    assert capsys.readouterr().out == stdout
+    saved = receipt.read_bytes()
+    first_report = decode(stdout.encode())
+    changed = adaptive_reward_bounds(
+        baseline,
+        candidate,
+        reward_radius=Fraction(1, 2),
+        reward_intervals=RewardChangeIntervals.from_dict(modified),
+    )
+    assert changed.pop("reward_intervals_sha256") != first_report.pop(
+        "reward_intervals_sha256"
+    )
+    assert changed == first_report
+
+    write_document(interval_path, modified)
+    assert main((*args, "--verify-report", str(receipt))) == 1
+    rejected = capsys.readouterr()
+    assert "differs from verified inputs" in rejected.err
+    assert not rejected.out
+    assert receipt.read_bytes() == saved
+    source = interval_path.read_bytes()
+    assert main((*args, "--report", str(interval_path))) == 1
+    assert "output would overwrite input" in capsys.readouterr().err
+    assert interval_path.read_bytes() == source
+
+
+def test_reward_interval_bounds_reject_invalid_and_unknown_fields(
+    plan_files, monkeypatch
+):
+    _, baseline, candidate = plan_files
+    with pytest.raises(FormatError, match="duplicate reward interval field"):
+        RewardChangeIntervals.from_dict(
+            _interval_document(("collect", 0, "0", "1"), ("collect", 0, "1", "2"))
+        )
+    with pytest.raises(
+        FormatError, match="lower bound must be at most its upper bound"
+    ):
+        RewardChangeIntervals.from_dict(_interval_document(("collect", 0, "2", "1")))
+    with pytest.raises(FormatError, match="bounded fraction string"):
+        RewardChangeIntervals.from_dict(_interval_document(("collect", 0, "0", "1/0")))
+    with pytest.raises(FormatError, match="4,096-bit rational limit"):
+        RewardChangeInterval("loop", "collect", 0, Fraction(0), Fraction(2**4096))
+    wrong = RewardChangeIntervals.from_dict(_interval_document(("stop", 1, "0", "1")))
+    with pytest.raises(FormatError, match="unknown reward interval field"):
+        adaptive_reward_bounds(
+            baseline, candidate, reward_radius=0, reward_intervals=wrong
+        )
+    for limit in (1, 8):
+        monkeypatch.setattr("ldp.reward_intervals._MAX_INTERVAL_ROW_BYTES", limit)
+        with pytest.raises(
+            FormatError, match=f"reward interval rows exceed {limit} bytes"
+        ):
+            RewardChangeIntervals.from_dict(_interval_document(("stop", 0, "0", "1")))
