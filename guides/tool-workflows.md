@@ -496,8 +496,9 @@ context for replay and cannot be captured into this cache format.
 cases in the JSONL format used by the graph trainer. A projection names the
 graph features and targets and identifies the source of each scalar column.
 Features can use case inputs, observed outputs, or measured counters. Targets
-can also use the suite's expected outputs. The four counters are
-`model_turns`, `model_errors`, `tool_calls`, and `tool_errors`. Cases keep
+can also use the suite's expected outputs and replayed grading flags. The
+four counters are `model_turns`, `model_errors`, `tool_calls`, and
+`tool_errors`. Cases keep
 their original order and IDs, including cases with a failing grade. The
 export fails if any selected field is missing or is a structured value.
 
@@ -534,6 +535,45 @@ The fitted literal is 1. Held-out mean squared error falls from 0.5 to
 zero. Keep both evaluation reports and the projection to verify the
 JSONL later. Export and replay report digests for those sources and for
 the normalized case contents.
+
+#### Fit a workflow success model
+
+Use the `grade` source for targets named `matched`, `outcome_matched`, or
+`calls_matched`. The first combines the answer and tool-call contracts.
+The delivery baseline below passes the answer contract on all five orders.
+It incurs an extra tool call on the waived-fee order in each split and
+fails that order's tool-call contract.
+
+```sh
+episode=examples/delivery.workflow-episode.json
+workflow=examples/delivery.optional-fee.tool-workflow.json
+train=examples/delivery.graph-fee.tool-workflow-suite.json
+holdout=examples/delivery.graph-fee.holdout.tool-workflow-suite.json
+projection=examples/delivery.success.workflow-case-projection.json
+graph=examples/delivery.success.graph.json
+settings=examples/delivery.success.literal-fit.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$train" delivery.success.train-report.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$holdout" delivery.success.holdout-report.json
+ldp tool-workflow-project-cases "$episode" "$workflow" "$train" \
+  delivery.success.train-report.json "$projection" delivery.success.train.jsonl
+ldp tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
+  delivery.success.holdout-report.json "$projection" delivery.success.holdout.jsonl
+ldp fit-literals-stage "$graph" delivery.success.train.jsonl "$settings" \
+  delivery.success.checkpoint.json --max-new-updates 2
+ldp fit-literals-stage "$graph" delivery.success.train.jsonl "$settings" \
+  delivery.success.checkpoint.json --resume --max-new-updates 6
+ldp replay-literal-fit-stage "$graph" delivery.success.train.jsonl "$settings" \
+  delivery.success.checkpoint.json --holdout delivery.success.holdout.jsonl \
+  --report-out delivery.success.fit.json
+ldp replay-literal-fit "$graph" delivery.success.train.jsonl "$settings" \
+  delivery.success.fit.json --holdout delivery.success.holdout.jsonl \
+  --graph-out delivery.success.fitted.graph.json
+```
+
+The fitted graph gives the two holdout orders success probabilities above
+and below 0.5, respectively. Use the `success_probability` output for
+predictions. The binary loss report scores the `success_logit` output
+against the recorded contract labels.
 
 ### Compare workflows on identical cases
 

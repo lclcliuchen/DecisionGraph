@@ -224,6 +224,20 @@ holdout cases, the selected graphs have mean squared errors of 625 and
 about 0.1111. Each fit report records the training and holdout
 loss under its configured objective.
 
+### Fit a binary outcome from graph logits
+
+Set `"loss": {"kind": "binary_log_loss"}` to train against boolean labels
+or numeric target probabilities from zero to one. Each labeled output must
+name a numeric graph output supplying an unrestricted logit. Add a
+`sigmoid` node to expose the corresponding probability alongside the logit.
+Training averages the negative log likelihood over the supplied labels.
+The loss and its gradient use stable formulas on either side of zero so an
+extreme, correctly classified logit can still retain a representable tail.
+
+The same settings work with staged training and holdout replay.
+[Fit to verified delivery grades](tool-workflows.md#fit-a-workflow-success-model)
+uses actual evaluations as the labels and exports the fitted graph.
+
 ### Fit continuous values across fixed graph choices
 
 `fit-literals-search` takes the usual calibration settings and a
