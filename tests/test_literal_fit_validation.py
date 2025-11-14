@@ -1,0 +1,160 @@
+import copy
+import math
+from fractions import Fraction
+
+import pytest
+
+from ldp import Case, DecisionGraph, EvaluationError, FormatError, ReplayMismatchError
+from ldp.literal_fit_validation import select_literal_fit, verify_literal_fit_selection
+
+
+def _constant():
+    return {
+        "schema": "ldp.graph.v2",
+        "nodes": [{"id": "gain", "op": "literal", "value": 0}],
+        "outputs": {"prediction": "gain"},
+    }
+
+
+def _logarithm():
+    return {
+        "schema": "ldp.graph.v2",
+        "nodes": [
+            {"id": "gain", "op": "literal", "value": 0},
+            {"id": "x", "op": "input", "name": "x", "type": "number"},
+            {"id": "sum", "op": "add", "args": ["gain", "x"]},
+            {"id": "log", "op": "log", "args": ["sum"]},
+        ],
+        "outputs": {"prediction": "log"},
+    }
+
+
+def _settings(*, iterations=4, learning_rate=0.25):
+    return {
+        "schema": "ldp.literal-fit.v2",
+        "bounds": {"gain": {"lower": -16, "upper": 16}},
+        "iterations": iterations,
+        "learning_rate": learning_rate,
+    }
+
+
+def _case(identity, expected, **inputs):
+    return Case.from_dict({
+        "id": identity,
+        "inputs": inputs,
+        "expected": {"prediction": expected},
+    })
+
+
+def _mse(prediction, targets):
+    return sum((prediction - Fraction(target)) ** 2 for target in targets) / len(
+        targets
+    )
+
+
+def test_validation_selects_a_frozen_checkpoint_before_training_loss_bottoms_out():
+    training = [_case("train-a", 7), _case("train-b", 9)]
+    validation = [_case("valid-a", 3), _case("valid-b", 5)]
+    holdout = [_case("test-a", 3.75), _case("test-b", 4.75)]
+    args = _constant(), training, validation, _settings()
+    fit = select_literal_fit(*args, holdout=holdout)
+    steps = [8 * (1 - Fraction(1, 2**step)) for step in range(5)]
+    assert [point.training.parameters["gain"] for point in fit.points] == steps
+    assert [point.training.loss for point in fit.points] == [
+        _mse(weight, (7, 9)) for weight in steps
+    ]
+    assert [point.validation.loss for point in fit.points] == [
+        _mse(weight, (3, 5)) for weight in steps
+    ]
+    assert fit.selected_index == 1
+    assert DecisionGraph.from_dict(fit.graph).evaluate({}).outputs == {"prediction": 4}
+    assert fit.holdout.baseline.loss == _mse(steps[0], (3.75, 4.75))
+    assert fit.holdout.training_final.loss == _mse(steps[-1], (3.75, 4.75))
+    assert fit.holdout.selected.loss == _mse(steps[1], (3.75, 4.75))
+    assert fit.holdout.selected.loss == 0.3125
+    assert fit.summary()["metric"] == "mean_squared_error"
+    assert verify_literal_fit_selection(*args, fit.to_dict(), holdout=holdout) == fit
+
+    changed_holdout = [_case("test-a", 7), _case("test-b", 8)]
+    changed = select_literal_fit(*args, holdout=changed_holdout)
+    assert changed.points == fit.points
+    assert changed.graph == fit.graph
+    assert changed.holdout.training_final.loss < changed.holdout.selected.loss
+    with pytest.raises(ReplayMismatchError, match="inputs differ"):
+        verify_literal_fit_selection(*args, fit.to_dict(), holdout=changed_holdout)
+
+
+def test_initial_checkpoint_wins_an_exact_validation_tie():
+    graph = _constant()
+    fit = select_literal_fit(
+        graph, [_case("train", 8)], [_case("valid", 2)], _settings(iterations=2)
+    )
+    assert [point.validation.loss for point in fit.points] == [4, 4, 16]
+    assert fit.selected_index == 0
+    assert fit.graph == graph
+    assert "holdout" not in fit.to_dict()
+
+
+def test_validation_omits_infeasible_points_and_keeps_holdout_errors_visible():
+    graph = _logarithm()
+    training = [_case("train", math.log(2), x=1)]
+    validation = [_case("valid", math.log(0.5), x=-1)]
+    holdout = [_case("test", 0, x=-16)]
+    settings = _settings(iterations=3, learning_rate=1)
+    fit = select_literal_fit(graph, training, validation, settings, holdout=holdout)
+    assert fit.points[0].validation.loss is None
+    assert "positive input" in fit.points[0].validation.error
+    assert fit.selected_index > 0
+    assert fit.selected.validation.loss is not None
+    for result in (
+        fit.holdout.baseline,
+        fit.holdout.training_final,
+        fit.holdout.selected,
+    ):
+        assert result.loss is None
+        assert "positive input" in result.error
+    with pytest.raises(EvaluationError, match="all literal fits failed validation"):
+        select_literal_fit(graph, training, holdout, settings)
+
+
+@pytest.mark.parametrize(
+    ("train", "valid", "held", "name"),
+    [
+        ("same", "same", "held", "validation"),
+        ("same", "valid", "same", "holdout"),
+        ("train", "same", "same", "holdout"),
+    ],
+)
+def test_fit_validation_rejects_overlap_between_any_two_cohorts(
+    train, valid, held, name
+):
+    training = [_case(train, 8)]
+    validation = [_case(valid, 4)]
+    holdout = [_case(held, 4)]
+    with pytest.raises(FormatError, match=rf"{name} overlaps"):
+        select_literal_fit(
+            _constant(), training, validation, _settings(), holdout=holdout
+        )
+
+
+def test_fit_validation_checks_data_shape_before_the_optimizer():
+    invalid_training = [_case("train", 1, x="wrong type")]
+    invalid_validation = [_case("valid", 0)]
+    with pytest.raises(
+        FormatError, match=r"validation case 'valid': missing inputs: x"
+    ):
+        select_literal_fit(
+            _logarithm(), invalid_training, invalid_validation, _settings()
+        )
+
+
+def test_selection_replay_rejects_a_forged_score_and_nonfinite_wire_values():
+    args = _constant(), [_case("train", 4)], [_case("valid", 2)], _settings()
+    original = select_literal_fit(*args).to_dict()
+    changed = copy.deepcopy(original)
+    changed["points"][1]["validation"]["loss"] = 0.02
+    with pytest.raises(ReplayMismatchError, match="differs from deterministic replay"):
+        verify_literal_fit_selection(*args, changed)
+    changed["points"][1]["validation"]["loss"] = math.nan
+    with pytest.raises(ReplayMismatchError, match="not finite JSON"):
+        verify_literal_fit_selection(*args, changed)
