@@ -36,17 +36,15 @@ def _bounded(value: Fraction) -> Fraction:
     return value
 
 
-def _radius(value: Fraction | float) -> Fraction:
+def _radius(value: Fraction | float, *, label: str = "reward radius") -> Fraction:
     if isinstance(value, bool) or not isinstance(value, (Fraction, int, float)):
-        raise FormatError("reward radius must be a finite number or fraction")
+        raise FormatError(f"{label} must be a finite number or fraction")
     try:
         exact = Fraction(value)
     except (OverflowError, ValueError) as error:
-        raise FormatError(
-            "reward radius must be a finite number or fraction"
-        ) from error
+        raise FormatError(f"{label} must be a finite number or fraction") from error
     if exact < 0:
-        raise FormatError("reward radius must be nonnegative")
+        raise FormatError(f"{label} must be nonnegative")
     return _bounded(exact)
 
 
@@ -113,11 +111,90 @@ def _accumulate(policy: AdaptiveRolloutPolicy, sign: int, exposure: _Exposure) -
         factor = _bounded(factor * discount)
 
 
+def _reward_witness(changes: dict[RewardField, Fraction]) -> dict[str, object]:
+    used = _ZERO
+    rows = []
+    row_bytes = 0
+    for (state, action, outcome), change in sorted(changes.items()):
+        row = {
+            "state": state,
+            "action": action,
+            "outcome": outcome,
+            "reward_change": str(change),
+        }
+        row_bytes += len(encode(row)) + 1
+        if row_bytes > _MAX_ROW_BYTES:
+            raise FormatError(
+                f"adaptive reward budget witness rows exceed {_MAX_ROW_BYTES:,} bytes"
+            )
+        rows.append(row)
+        used = _bounded(used + abs(change))
+    return {"used_reward_budget": str(used), "changes": rows}
+
+
+def _budget_endpoint(
+    order: Sequence[tuple[RewardField, Fraction]],
+    bounds: dict[RewardField, tuple[Fraction, Fraction]],
+    initial: dict[RewardField, Fraction],
+    remaining: Fraction,
+    direction: int,
+) -> tuple[Fraction, dict[str, object]]:
+    changes = initial.copy()
+    score = _ZERO
+    for position, coefficient in order:
+        start = changes.get(position, _ZERO)
+        lower, upper = bounds[position]
+        end = upper if direction * coefficient > 0 else lower
+        spend = _bounded(min(remaining, abs(end) - abs(start)))
+        if spend:
+            start = _bounded(start + (spend if end > start else -spend))
+            remaining = _bounded(remaining - spend)
+            changes[position] = start
+        score = _bounded(score + _bounded(coefficient * start))
+    return score, _reward_witness(changes)
+
+
+def _budget_offsets(
+    coefficients: dict[RewardField, Fraction],
+    overrides: dict[RewardField, tuple[Fraction, Fraction]],
+    uniform: tuple[Fraction, Fraction],
+    budget: Fraction,
+) -> tuple[Fraction, Fraction, dict[str, object]]:
+    initial = {}
+    required = _ZERO
+    for position, (lower, upper) in overrides.items():
+        nearest = max(lower, min(_ZERO, upper))
+        if nearest:
+            initial[position] = nearest
+            required = _bounded(required + abs(nearest))
+    if required > budget:
+        raise FormatError(
+            "total reward budget is below the required interval adjustments"
+        )
+    remaining = _bounded(budget - required)
+    # Each extra unit of change contributes the absolute coefficient to its endpoint.
+    order = sorted(coefficients.items(), key=lambda item: (-abs(item[1]), item[0]))
+    bounds = {position: overrides.get(position, uniform) for position in coefficients}
+    lower, lower_witness = _budget_endpoint(order, bounds, initial, remaining, -1)
+    upper, upper_witness = _budget_endpoint(order, bounds, initial, remaining, 1)
+    return (
+        lower,
+        upper,
+        {
+            "total_reward_budget": str(budget),
+            "required_reward_budget": str(required),
+            "lower_witness": lower_witness,
+            "upper_witness": upper_witness,
+        },
+    )
+
+
 def _evaluate(
     policy: AdaptiveRolloutPolicy,
     exposure: _Exposure,
     radius: Fraction,
     overrides: dict[RewardField, tuple[Fraction, Fraction]] | None,
+    budget: Fraction | None,
 ) -> dict[str, object]:
     nominal = sensitivity = _ZERO
     lower_change = upper_change = _ZERO
@@ -128,7 +205,7 @@ def _evaluate(
         reward = policy.environment.states[state].actions[action][outcome].reward
         nominal = _bounded(nominal + _bounded(coefficient * Fraction(reward)))
         sensitivity = _bounded(sensitivity + abs(coefficient))
-        if overrides is not None:
+        if overrides is not None and budget is None:
             lower, upper = overrides.get((state, action, outcome), uniform)
             first, last = _bounded(coefficient * lower), _bounded(coefficient * upper)
             lower_change = _bounded(lower_change + min(first, last))
@@ -145,7 +222,12 @@ def _evaluate(
                 f"adaptive reward coefficient rows exceed {_MAX_ROW_BYTES:,} bytes"
             )
         rows.append(row)
-    if overrides is None:
+    budget_report: dict[str, object] = {}
+    if budget is not None:
+        lower_change, upper_change, budget_report = _budget_offsets(
+            exposure.coefficients, overrides or {}, uniform, budget
+        )
+    elif overrides is None:
         width = _bounded(radius * sensitivity)
         lower_change, upper_change = -width, width
     return {
@@ -155,6 +237,7 @@ def _evaluate(
         "upper_expected_change": str(_bounded(nominal + upper_change)),
         "absolute_coefficient_sum": str(sensitivity),
         "coefficients": rows,
+        **budget_report,
     }
 
 
@@ -164,11 +247,17 @@ def adaptive_reward_bounds(
     *,
     reward_radius: Fraction | float,
     reward_intervals: RewardChangeIntervals | None = None,
+    total_reward_budget: Fraction | float | None = None,
     max_state_steps: int = _MAX_COMBINED_STATES,
     max_transition_terms: int = _MAX_COMBINED_TERMS,
 ) -> dict[str, object]:
     """Bound candidate-minus-baseline expected return for shared reward intervals."""
     radius = _radius(reward_radius)
+    budget = (
+        None
+        if total_reward_budget is None
+        else _radius(total_reward_budget, label="total reward budget")
+    )
     state_limit = integer(
         max_state_steps,
         "adaptive reward bound state step limit",
@@ -211,12 +300,12 @@ def adaptive_reward_bounds(
         "state_steps": exposure.state_steps,
         "transition_terms": exposure.transition_terms,
         **uncertainty,
-        **_evaluate(baseline, exposure, radius, overrides),
+        **_evaluate(baseline, exposure, radius, overrides, budget),
     }
 
 
 def _run(options: argparse.Namespace) -> dict[str, object]:
-    from .cli import _protect_inputs, _read_bounded_json
+    from .cli import _MAX_TOOL_DOCUMENT_BYTES, _protect_inputs, _read_bounded_json
 
     environment = options.environment
     baseline = (options.baseline_settings, options.baseline_plan)
@@ -237,12 +326,17 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
         _load_policy(environment, *candidate),
         reward_radius=options.reward_radius,
         reward_intervals=intervals,
+        total_reward_budget=options.total_reward_budget,
         max_state_steps=options.max_state_steps,
         max_transition_terms=options.max_transition_terms,
     )
     if options.report is not None or options.verify_report is not None:
         sealed = {**report, "sha256": document_hash(report)}
         if options.report is not None:
+            if len(encode(sealed)) + 1 > _MAX_TOOL_DOCUMENT_BYTES:
+                raise FormatError(
+                    f"adaptive reward bounds report exceeds {_MAX_TOOL_DOCUMENT_BYTES:,} bytes"
+                )
             write_document(options.report, sealed)
         else:
             saved = _read_bounded_json(
@@ -275,6 +369,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--max-state-steps", type=int, default=_MAX_COMBINED_STATES)
     parser.add_argument("--max-transition-terms", type=int, default=_MAX_COMBINED_TERMS)
+    parser.add_argument(
+        "--total-reward-budget",
+        type=_rational_argument,
+        help="cap the sum of absolute reward changes",
+    )
     reports = parser.add_mutually_exclusive_group()
     reports.add_argument(
         "--report", type=Path, help="save a sealed reward bounds report"

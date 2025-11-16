@@ -794,6 +794,21 @@ python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
   --reward-intervals service.reward-intervals.json --verify-report service.reward-intervals-report.json
 ```
 
+Apply `--total-reward-budget` to cap the sum of absolute changes across all
+reward fields. An interval that excludes zero uses budget for its smallest
+permitted change, including when the field has no visit difference. The
+calculation spends the remaining budget within the intervals in decreasing
+order of absolute visit coefficient. Equal coefficients use state, action,
+and outcome order. The report includes a feasible reward assignment for each
+endpoint. Replay recomputes both assignments with the supplied budget.
+
+```sh
+python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json \
+  service.scheduled.settings.json service.scheduled.json --reward-radius 1/2 \
+  --reward-intervals service.reward-intervals.json --total-reward-budget 1/4
+```
+
 Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
 to inspect one decision after replaying the entire trace file. The command
 keeps the requested episode while verifying the rest of the file and

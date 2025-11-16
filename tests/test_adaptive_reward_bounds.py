@@ -368,3 +368,151 @@ def test_reward_interval_bounds_reject_invalid_and_unknown_fields(
             FormatError, match=f"reward interval rows exceed {limit} bytes"
         ):
             RewardChangeIntervals.from_dict(_interval_document(("stop", 0, "0", "1")))
+
+
+def _budget_vertices(intervals, budget):
+    # Each orthant is a box cut by one linear inequality. Its vertices have at
+    # most one coordinate away from an endpoint of that box.
+    orthants = [
+        ((lower, Fraction(0)), (Fraction(0), upper))
+        if lower < 0 < upper
+        else ((lower, upper),)
+        for lower, upper in intervals
+    ]
+    return {
+        vertex for box in product(*orthants) for vertex in _box_vertices(box, budget)
+    }
+
+
+def _box_vertices(box, budget):
+    vertices = {point for point in product(*box) if sum(map(abs, point)) <= budget}
+    for free, (lower, upper) in enumerate(box):
+        for fixed in product(
+            *(bounds for axis, bounds in enumerate(box) if axis != free)
+        ):
+            remaining = budget - sum(map(abs, fixed))
+            if remaining >= 0:
+                vertices.update(
+                    (*fixed[:free], value, *fixed[free:])
+                    for value in (-remaining, remaining)
+                    if lower <= value <= upper
+                )
+    return vertices
+
+
+def _changed_mean(point):
+    rewards = tuple(
+        value + change for value, change in zip((1, 2, 1), point[:3], strict=True)
+    )
+    return _path_mean(("collect", "stop"), rewards) - _path_mean(
+        ("collect", "collect", "collect"), rewards
+    )
+
+
+def _witness_values(report, side):
+    witness = report[f"{side}_witness"]
+    changes = {
+        (row["action"], row["outcome"]): Fraction(row["reward_change"])
+        for row in witness["changes"]
+    }
+    order = (("collect", 0), ("collect", 1), ("stop", 0), ("idle", 0))
+    point = tuple(changes.get(key, Fraction(0)) for key in order)
+    assert sum(map(abs, point)) == Fraction(witness["used_reward_budget"])
+    assert _changed_mean(point) == Fraction(report[f"{side}_expected_change"])
+    return point
+
+
+def test_total_reward_budget_matches_exact_vertices_and_breaks_endpoint_ties(
+    plan_files,
+):
+    _, baseline, candidate = plan_files
+    radius, budget = Fraction(1, 2), Fraction(3, 4)
+    report = adaptive_reward_bounds(
+        baseline, candidate, reward_radius=radius, total_reward_budget=budget
+    )
+    oracle = [
+        _changed_mean(point)
+        for point in _budget_vertices([(-radius, radius)] * 3, budget)
+    ]
+    assert (
+        Fraction(report["lower_expected_change"]) == min(oracle) == Fraction(-49, 128)
+    )
+    assert Fraction(report["upper_expected_change"]) == max(oracle) == Fraction(-7, 128)
+    assert report["required_reward_budget"] == "0"
+    assert _witness_values(report, "lower") == (Fraction(1, 4), 0, Fraction(-1, 2), 0)
+    assert _witness_values(report, "upper") == (Fraction(-1, 4), 0, Fraction(1, 2), 0)
+
+
+def test_total_reward_budget_counts_every_forced_adjustment(plan_files):
+    _, baseline, candidate = plan_files
+    intervals = RewardChangeIntervals.from_dict(
+        _interval_document(
+            ("collect", 0, "1/4", "1/2"),
+            ("stop", 0, "-1/4", "-1/8"),
+            ("idle", 0, "1/8", "1/8"),
+        )
+    )
+    radius = Fraction(1, 2)
+    with pytest.raises(FormatError, match="below the required interval adjustments"):
+        adaptive_reward_bounds(
+            baseline,
+            candidate,
+            reward_radius=radius,
+            reward_intervals=intervals,
+            total_reward_budget=Fraction(3, 8),
+        )
+    options = {"reward_radius": radius, "reward_intervals": intervals}
+    forced = adaptive_reward_bounds(
+        baseline, candidate, total_reward_budget=Fraction(1, 2), **options
+    )
+    assert forced["required_reward_budget"] == "1/2"
+    assert (
+        forced["lower_expected_change"] == forced["upper_expected_change"] == "-37/128"
+    )
+    assert _witness_values(forced, "lower") == (
+        Fraction(1, 4),
+        0,
+        Fraction(-1, 8),
+        Fraction(1, 8),
+    )
+
+    budget = Fraction(5, 8)
+    report = adaptive_reward_bounds(
+        baseline, candidate, total_reward_budget=budget, **options
+    )
+    corners = _budget_vertices(
+        (
+            (Fraction(1, 4), Fraction(1, 2)),
+            (-radius, radius),
+            (Fraction(-1, 4), Fraction(-1, 8)),
+            (Fraction(1, 8), Fraction(1, 8)),
+        ),
+        budget,
+    )
+    values = [_changed_mean(point) for point in corners]
+    assert (
+        Fraction(report["lower_expected_change"]) == min(values) == Fraction(-41, 128)
+    )
+    assert (
+        Fraction(report["upper_expected_change"]) == max(values) == Fraction(-69, 256)
+    )
+    assert sum(map(abs, _witness_values(report, "lower"))) == budget
+    assert sum(map(abs, _witness_values(report, "upper"))) == budget
+
+
+def test_total_reward_budget_receipt_requires_the_original_budget(
+    plan_files, tmp_path, capsys
+):
+    paths, _, _ = plan_files
+    receipt = tmp_path / "budget.json"
+    args = (*paths, "--reward-radius", "1/2", "--total-reward-budget")
+    assert main((*args, "3/4", "--report", str(receipt))) == 0
+    stdout = capsys.readouterr().out
+    assert main((*args, "3/4", "--verify-report", str(receipt))) == 0
+    assert capsys.readouterr().out == stdout
+    saved = receipt.read_bytes()
+    assert main((*args, "1", "--verify-report", str(receipt))) == 1
+    refused = capsys.readouterr()
+    assert "differs from verified inputs" in refused.err
+    assert not refused.out
+    assert receipt.read_bytes() == saved
