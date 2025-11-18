@@ -1,11 +1,20 @@
 import copy
+import json
 import math
 from fractions import Fraction
 
 import pytest
 
-from ldp import Case, DecisionGraph, EvaluationError, FormatError, ReplayMismatchError
-from ldp.literal_fit_validation import select_literal_fit, verify_literal_fit_selection
+from ldp import (
+    Case,
+    DecisionGraph,
+    EvaluationError,
+    FormatError,
+    ReplayMismatchError,
+    select_literal_fit,
+    verify_literal_fit_selection,
+)
+from ldp.cli import main
 
 
 def _constant():
@@ -158,3 +167,51 @@ def test_selection_replay_rejects_a_forged_score_and_nonfinite_wire_values():
     changed["points"][1]["validation"]["loss"] = math.nan
     with pytest.raises(ReplayMismatchError, match="not finite JSON"):
         verify_literal_fit_selection(*args, changed)
+
+
+def test_cli_validation_replays_export_and_protects_all_cohorts(tmp_path, capsys):
+    graph, train, validation, settings, report, holdout, fitted = (
+        tmp_path / name
+        for name in (
+            "graph.json",
+            "train.jsonl",
+            "validation.jsonl",
+            "settings.json",
+            "report.json",
+            "holdout.jsonl",
+            "fitted.graph.json",
+        )
+    )
+    graph.write_text(json.dumps(_constant()), encoding="utf-8")
+    settings.write_text(json.dumps(_settings()), encoding="utf-8")
+    for path, name, label in (
+        (train, "train", 8),
+        (validation, "valid", 4),
+        (holdout, "holdout", 4.25),
+    ):
+        path.write_text(
+            json.dumps(_case(name, label).to_dict()) + "\n", encoding="utf-8"
+        )
+    sources = [*map(str, (graph, train, validation, settings))]
+    args = [*sources, str(report), "--holdout", str(holdout)]
+    assert main(["fit-literals-select", *args]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["selected_index"] == 1
+    assert summary["holdout"]["selected"]["loss"] == 0.0625
+
+    replay = ["replay-literal-fit-selection", *args, "--graph-out"]
+    original = validation.read_bytes()
+    assert main([*replay, str(validation)]) == 1
+    assert "overwrite input" in capsys.readouterr().err
+    assert validation.read_bytes() == original
+    assert main([*replay, str(fitted)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 5, **summary}
+    assert DecisionGraph.load(fitted).evaluate({}).outputs == {"prediction": 4}
+
+    sealed = fitted.read_bytes()
+    holdout.write_text(
+        json.dumps(_case("holdout", 8).to_dict()) + "\n", encoding="utf-8"
+    )
+    assert main([*replay, str(fitted)]) == 1
+    assert "inputs differ" in capsys.readouterr().err
+    assert fitted.read_bytes() == sealed

@@ -34,6 +34,7 @@ from .literal_fit_checkpoint import (
     iter_literal_fit,
 )
 from .literal_fit_search import search_literal_fits, verify_literal_fit_search
+from .literal_fit_validation import select_literal_fit, verify_literal_fit_selection
 from .off_policy import OffPolicySettings, evaluate_off_policy, verify_off_policy
 from .policy import CategoricalPolicy, PolicyEnvironment
 from .policy_batch import PolicyBatchManifest, run_policy_batch, verify_policy_batch
@@ -178,6 +179,7 @@ def _parser() -> argparse.ArgumentParser:
     _decision_parsers(commands.add_parser)
     _literal_fit_parsers(commands.add_parser)
     _literal_fit_search_parsers(commands.add_parser)
+    _literal_fit_selection_parsers(commands.add_parser)
     _rollout_parsers(commands.add_parser)
     _policy_parsers(commands.add_parser)
     _policy_batch_parsers(commands.add_parser)
@@ -301,6 +303,31 @@ def _literal_fit_search_parsers(
         parser.set_defaults(handler=_graph_fit_search)
     replay.add_argument(
         "--graph-out", type=Path, help="write the verified fitted graph"
+    )
+
+
+def _literal_fit_selection_parsers(
+    add_parser: Callable[..., argparse.ArgumentParser],
+) -> None:
+    fit = add_parser(
+        "fit-literals-select",
+        help="select the best gradient training point on separate validation cases",
+    )
+    replay = add_parser(
+        "replay-literal-fit-selection",
+        help="verify the training trajectory and selected validation point",
+    )
+    for parser in (fit, replay):
+        for name in ("graph", "training", "validation", "settings", "report"):
+            parser.add_argument(name, type=Path)
+        parser.add_argument(
+            "--holdout",
+            type=Path,
+            help="score frozen training points on a third cohort",
+        )
+        parser.set_defaults(handler=_graph_fit_selection)
+    replay.add_argument(
+        "--graph-out", type=Path, help="write the verified selected graph"
     )
 
 
@@ -2931,6 +2958,38 @@ def _graph_fit_search(command: argparse.Namespace) -> dict[str, object]:
     if command.graph_out is not None:
         write_document(command.graph_out, result.selected.graph)
     return {"verified": len(result.trials), **result.summary()}
+
+
+def _graph_fit_selection(command: argparse.Namespace) -> dict[str, object]:
+    sources: tuple[Path, ...] = (
+        command.graph,
+        command.training,
+        command.validation,
+        command.settings,
+    )
+    holdout = None
+    if command.holdout is not None:
+        sources = (*sources, command.holdout)
+        holdout = (case for _, case in read_records(command.holdout, Case.from_dict))
+    fitting = (
+        _read_tool_json(command.graph),
+        (case for _, case in read_records(command.training, Case.from_dict)),
+        (case for _, case in read_records(command.validation, Case.from_dict)),
+        _read_tool_json(command.settings),
+    )
+    if command.command == "fit-literals-select":
+        _protect_inputs(command.report, *sources)
+        result = select_literal_fit(*fitting, holdout=holdout)
+        _write_tool_document(command.report, result.to_dict(), "literal fit selection")
+        return result.summary()
+    if command.graph_out is not None:
+        _protect_inputs(command.graph_out, *sources, command.report)
+    result = verify_literal_fit_selection(
+        *fitting, _read_tool_json(command.report), holdout=holdout
+    )
+    if command.graph_out is not None:
+        write_document(command.graph_out, result.graph)
+    return {"verified": len(result.points), **result.summary()}
 
 
 def _graph_gradient(command: argparse.Namespace) -> dict[str, object]:
