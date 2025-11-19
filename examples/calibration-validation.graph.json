@@ -1,0 +1,5 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [{"id": "gain", "op": "literal", "value": 0}],
+  "outputs": {"prediction": "gain"}
+}

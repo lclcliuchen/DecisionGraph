@@ -1,0 +1,2 @@
+{"id":"test-normal-a","inputs":{},"expected":{"prediction":3.75}}
+{"id":"test-normal-b","inputs":{},"expected":{"prediction":4.75}}
