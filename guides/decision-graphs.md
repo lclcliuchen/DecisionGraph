@@ -265,6 +265,36 @@ report includes training loss for each variant, the selected fitted
 graph, and the original and selected fitted holdout losses. It records
 evaluation errors for a failed variant or held-out scoring pass.
 
+### Select a fit on a separate validation set
+
+`fit-literals-select` scores the initial graph and each accepted training
+update on a validation file. It selects the earliest point with the smallest
+validation loss. The report records both scores at each point and includes
+the evaluation error for an infeasible validation point. For a separate
+estimate of fit quality, supply a third file with `--holdout`. Keep case IDs
+distinct across the three cohorts. Holdout scoring runs after selection.
+
+```sh
+graph=examples/calibration-validation.graph.json
+training=examples/calibration-validation.training.jsonl
+validation=examples/calibration-validation.validation.jsonl
+settings=examples/calibration-validation.literal-fit.json
+holdout=examples/calibration-validation.holdout.jsonl
+ldp fit-literals-select "$graph" "$training" "$validation" "$settings" validation.fit.json \
+  --holdout "$holdout"
+ldp replay-literal-fit-selection "$graph" "$training" "$validation" "$settings" \
+  validation.fit.json --holdout "$holdout" --graph-out validation.fitted.graph.json
+ldp run validation.fitted.graph.json "$holdout" validation.trace.jsonl
+ldp replay validation.fitted.graph.json validation.trace.jsonl
+```
+
+The training cohort represents peak observations. The normal operating
+validation cohort selects the first update, with prediction 4 and mean
+squared error 1. Continuing training reaches prediction 7.5. On the two
+holdout cases, the validation choice scores 0.3125 and the final training
+point scores 10.8125. Python callers can use `select_literal_fit` and
+`verify_literal_fit_selection`.
+
 ## Run local episodes
 
 A rollout carries selected outputs into the next graph evaluation. A plan
