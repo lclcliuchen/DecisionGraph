@@ -683,7 +683,8 @@ The plans must verify against the same environment and have the same
 effective horizon. Each trace is replayed with its own plan and eligible
 actions. The comparison pairs the first episode for each shared seed,
 reports repeated and unmatched seeds, and measures candidate minus
-baseline return. Pass `--expected-source-sha256` and
+baseline return. It retains the first baseline episode per seed and records
+comparison rows as it replays the candidate file. Pass `--expected-source-sha256` and
 `--expected-candidate-source-sha256` to pin the two original files.
 
 Append `--report comparison.json` to save the comparison atomically. Run

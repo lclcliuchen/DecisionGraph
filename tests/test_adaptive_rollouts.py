@@ -480,6 +480,38 @@ def test_saved_adaptive_comparison_protects_every_input(paired_files, capsys):
     assert {path: Path(path).read_bytes() for path in args} == inputs
 
 
+@pytest.mark.parametrize("source_index", [3, 6])
+def test_streamed_adaptive_comparison_replays_ignored_repeated_seeds(
+    paired_files, tmp_path, capsys, source_index
+):
+    args, _ = paired_files
+    trace = Path(args[source_index])
+    raw = trace.read_bytes()
+    repeated = decode(raw.splitlines()[0])
+    repeated["id"] = "repeated-first-seed"
+    trace.write_bytes(raw + (encode(repeated) + "\n").encode("ascii"))
+    path = tmp_path / "paired.json"
+    command = ("compare", *args, "--report", str(path))
+    assert main(command) == 0
+    report = decode(capsys.readouterr().out.encode())
+    side = "baseline" if source_index == 3 else "candidate"
+    assert report["paired_episodes"] == 8
+    assert report[side]["verified_episodes"] == 9
+    assert report[side]["repeated_seeds"] == [
+        {"seed": 0, "included_id": "episode-1", "excluded_ids": ["repeated-first-seed"]}
+    ]
+    saved = path.read_bytes()
+
+    repeated["discounted_return"] += 1
+    trace.write_bytes(raw + (encode(repeated) + "\n").encode("ascii"))
+    assert main(command) == 1
+    refused = capsys.readouterr()
+    assert "policy trace line 9" in refused.err
+    assert "different discounted return" in refused.err
+    assert not refused.out
+    assert path.read_bytes() == saved
+
+
 def test_adaptive_explain_command_verifies_full_source_before_selecting(
     adaptive_files, capsys
 ):

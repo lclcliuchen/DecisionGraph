@@ -140,19 +140,8 @@ def _explain_verified(
     }
 
 
-def _checked_cohort(
-    policy: AdaptiveRolloutPolicy, path: Path, expected: str | None
-) -> tuple[tuple[PolicyEpisode, ...], dict[str, object]]:
-    from .policy_trace_corpus import _read_file
-
-    if expected is not None:
-        _digest(expected, "expected source SHA-256")
-    episodes, digest = _read_file(path, policy)
-    if expected is not None and digest != expected:
-        raise ReplayMismatch(
-            f"{path}: policy trace source SHA-256 differs from expected digest"
-        )
-    return episodes, {
+def _cohort_binding(policy: AdaptiveRolloutPolicy, digest: str) -> dict[str, object]:
+    return {
         "graph_sha256": policy.fingerprint,
         "settings_sha256": policy.plan.settings_fingerprint,
         "source_trace_sha256": digest,
@@ -189,24 +178,30 @@ def compare_adaptive_rollouts(
     expected_candidate_source_sha256: str | None = None,
 ) -> dict[str, object]:
     """Pair verified logs from two plans on the same environment and horizon."""
-    from .policy_trace_compare import _compare_verified
+    from .policy_trace_compare import _PairedTraces
+    from .policy_trace_corpus import _visit_file
 
     if baseline.environment.fingerprint != candidate.environment.fingerprint:
         raise ReplayMismatch("adaptive plans have different environment fingerprints")
     if baseline.plan.horizon != candidate.plan.horizon:
         raise ReplayMismatch("adaptive plans have different effective horizons")
-    first, first_source = _checked_cohort(
-        baseline, Path(baseline_trace), expected_source_sha256
+    pairing = _PairedTraces()
+    first_digest = _visit_file(
+        Path(baseline_trace),
+        baseline,
+        pairing.add_baseline,
+        expected_source_sha256=expected_source_sha256,
     )
-    second, second_source = _checked_cohort(
-        candidate, Path(candidate_trace), expected_candidate_source_sha256
+    second_digest = _visit_file(
+        Path(candidate_trace),
+        candidate,
+        pairing.add_candidate,
+        expected_source_sha256=expected_candidate_source_sha256,
     )
-    result = _compare_verified(
-        first,
-        second,
+    result = pairing.report(
         environment_sha256=baseline.environment.fingerprint,
-        baseline_source=first_source,
-        candidate_source=second_source,
+        baseline_source=_cohort_binding(baseline, first_digest),
+        candidate_source=_cohort_binding(candidate, second_digest),
     )
     return {
         **result,
