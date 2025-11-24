@@ -11,6 +11,7 @@ from .decision import DecisionGraph, EvaluationError, _with_literals
 from .experiment import ReplayMismatchError
 from .formats import document_hash, encode, fields
 from .literal_fit import (
+    _MAX_ITERATIONS,
     LiteralFitPoint,
     LiteralFitStop,
     _Dataset,
@@ -22,7 +23,7 @@ from .literal_fit import (
     _prepare,
 )
 from .records import Case
-from .values import FormatError
+from .values import FormatError, integer
 
 _SCHEMA = "ldp.literal-fit-selection.v2"
 _FIELDS = {
@@ -91,20 +92,25 @@ class LiteralFitSelection:
     selected_index: int
     training_labels: int
     validation_labels: int
-    stop: LiteralFitStop
+    stop: LiteralFitStop | None
     graph: dict[str, Any]
     holdout: _SelectionHoldout | None
+    patience: int | None = None
 
     @property
     def selected(self) -> LiteralValidationPoint:
         return self.points[self.selected_index]
+
+    @property
+    def stop_reason(self) -> str:
+        return self.stop or "validation_patience"
 
     def summary(self) -> dict[str, object]:
         data: dict[str, object] = {
             "metric": self.selected.training.metric,
             "training_labels": self.training_labels,
             "validation_labels": self.validation_labels,
-            "training_stop_reason": self.stop,
+            "training_stop_reason": self.stop_reason,
             "updates": len(self.points) - 1,
             "selected_index": self.selected_index,
             "parameters": dict(self.selected.training.parameters),
@@ -116,6 +122,8 @@ class LiteralFitSelection:
         }
         if self.holdout is not None:
             data["holdout"] = self.holdout.to_dict()
+        if self.patience is not None:
+            data["validation_patience"] = self.patience
         return data
 
     def to_dict(self) -> dict[str, object]:
@@ -127,11 +135,13 @@ class LiteralFitSelection:
             "validation_labels": self.validation_labels,
             "points": [point.to_dict() for point in self.points],
             "selected_index": self.selected_index,
-            "training_stop_reason": self.stop,
+            "training_stop_reason": self.stop_reason,
             "graph": self.graph,
         }
         if self.holdout is not None:
             data["holdout"] = self.holdout.to_dict()
+        if self.patience is not None:
+            data["validation_patience"] = self.patience
         return data
 
 
@@ -165,16 +175,22 @@ def _checked_cohorts(
 
 
 def _binding(
-    problem: _FitProblem, validation: _Dataset, holdout: _Dataset | None
+    problem: _FitProblem,
+    validation: _Dataset,
+    holdout: _Dataset | None,
+    patience: int | None,
 ) -> str:
-    return document_hash({
+    inputs: dict[str, object] = {
         "schema": _SCHEMA,
         "graph_sha256": problem.graph.fingerprint,
         "settings": problem.settings.to_dict(),
         "training_sha256": problem.training.fingerprint,
         "validation_sha256": validation.fingerprint,
         "holdout_sha256": holdout.fingerprint if holdout is not None else None,
-    })
+    }
+    if patience is not None:
+        inputs["validation_patience"] = patience
+    return document_hash(inputs)
 
 
 def _score(graph: DecisionGraph, data: _Dataset, objective: _FitLoss) -> _FitScore:
@@ -201,7 +217,11 @@ def _score_holdout(
 
 
 def _select(
-    problem: _FitProblem, validation: _Dataset, holdout: _Dataset | None, binding: str
+    problem: _FitProblem,
+    validation: _Dataset,
+    holdout: _Dataset | None,
+    binding: str,
+    patience: int | None,
 ) -> LiteralFitSelection:
     objective = problem.settings.loss
     run = _FitRun(problem)
@@ -216,6 +236,12 @@ def _select(
             best = score.loss
             selected_index = len(points) - 1
             selected_graph = run.graph
+        if (
+            patience is not None
+            and best is not None
+            and len(points) - 1 - selected_index >= patience
+        ):
+            break
         if run.advance() is None:
             break
     if best is None:
@@ -228,7 +254,6 @@ def _select(
         if selected_index
         else problem.declaration
     )
-    assert run.stop is not None
     return LiteralFitSelection(
         binding,
         tuple(points),
@@ -240,7 +265,14 @@ def _select(
         _score_holdout(holdout, objective, problem.graph, run.graph, selected_graph)
         if holdout is not None
         else None,
+        patience,
     )
+
+
+def _checked_patience(patience: int | None) -> int | None:
+    if patience is None:
+        return None
+    return integer(patience, "validation patience", 1, _MAX_ITERATIONS)
 
 
 def select_literal_fit(
@@ -250,11 +282,14 @@ def select_literal_fit(
     settings: object,
     *,
     holdout: Iterable[Case] | None = None,
+    patience: int | None = None,
 ) -> LiteralFitSelection:
     """Select the earliest best validation point, then evaluate frozen holdout models."""
+    patience = _checked_patience(patience)
     problem = _prepare(graph, training, settings, None)
     evaluation, test = _checked_cohorts(problem, validation, holdout)
-    return _select(problem, evaluation, test, _binding(problem, evaluation, test))
+    binding = _binding(problem, evaluation, test, patience)
+    return _select(problem, evaluation, test, binding, patience)
 
 
 def verify_literal_fit_selection(
@@ -265,23 +300,28 @@ def verify_literal_fit_selection(
     raw: object,
     *,
     holdout: Iterable[Case] | None = None,
+    patience: int | None = None,
 ) -> LiteralFitSelection:
     """Replay the training points, validation selection, and optional holdout scores."""
     document = fields(
-        raw, "literal fit selection", required=_FIELDS, optional={"holdout"}
+        raw,
+        "literal fit selection",
+        required=_FIELDS,
+        optional={"holdout", "validation_patience"},
     )
     if document["schema"] != _SCHEMA:
         raise FormatError(f"literal fit selection schema must be {_SCHEMA!r}")
+    patience = _checked_patience(patience)
     problem = _prepare(graph, training, settings, None)
     evaluation, test = _checked_cohorts(problem, validation, holdout)
-    binding = _binding(problem, evaluation, test)
+    binding = _binding(problem, evaluation, test, patience)
     if document["binding_sha256"] != binding:
         raise ReplayMismatchError("literal fit selection inputs differ")
     try:
         payload = encode(document)
     except (TypeError, ValueError, RecursionError) as error:
         raise ReplayMismatchError("literal fit selection is not finite JSON") from error
-    result = _select(problem, evaluation, test, binding)
+    result = _select(problem, evaluation, test, binding, patience)
     if encode(result.to_dict()) != payload:
         raise ReplayMismatchError(
             "literal fit selection differs from deterministic replay"

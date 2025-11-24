@@ -104,6 +104,70 @@ def test_initial_checkpoint_wins_an_exact_validation_tie():
     assert "holdout" not in fit.to_dict()
 
 
+def test_validation_patience_preserves_the_chosen_point_and_stops_training_work():
+    args = (
+        _constant(),
+        [_case("train", 8)],
+        [_case("validation", 4)],
+        _settings(iterations=12),
+    )
+    holdout = [_case("test", 4.25)]
+    complete = select_literal_fit(*args, holdout=holdout)
+    early = select_literal_fit(*args, holdout=holdout, patience=1)
+    assert early.stop_reason == "validation_patience"
+    assert early.summary()["updates"] == 2 < complete.summary()["updates"]
+    assert early.points == complete.points[:3]
+    assert early.selected_index == complete.selected_index == 1
+    assert early.graph == complete.graph
+    assert early.holdout.selected == complete.holdout.selected
+    assert early.summary()["validation_patience"] == 1
+    saved = early.to_dict()
+    assert (
+        verify_literal_fit_selection(*args, saved, holdout=holdout, patience=1) == early
+    )
+    with pytest.raises(ReplayMismatchError, match="inputs differ"):
+        verify_literal_fit_selection(*args, saved, holdout=holdout)
+
+
+def test_validation_patience_waits_until_the_first_feasible_point():
+    fit = select_literal_fit(
+        _logarithm(),
+        [_case("train", math.log(10), x=1)],
+        [_case("validation", math.log(0.25), x=-0.5)],
+        _settings(iterations=12, learning_rate=0.1),
+        patience=1,
+    )
+    assert [point.validation.loss for point in fit.points[:2]] == [None, None]
+    assert fit.selected_index == 2
+    assert fit.selected.validation.loss < 0.02
+    assert len(fit.points) == 4
+    assert fit.stop_reason == "validation_patience"
+
+
+def test_optimizer_completion_at_the_patience_boundary_keeps_its_stop_reason():
+    fit = select_literal_fit(
+        _constant(),
+        [_case("train", 8)],
+        [_case("validation", 4)],
+        _settings(iterations=2),
+        patience=1,
+    )
+    assert fit.selected_index == 1
+    assert fit.stop_reason == "iteration_limit"
+
+
+@pytest.mark.parametrize("value", [False, 0, 129, 1.5])
+def test_patience_requires_a_supported_positive_update_count(value):
+    with pytest.raises(FormatError, match="validation patience must be an integer"):
+        select_literal_fit(
+            _constant(),
+            [_case("train", 4)],
+            [_case("validation", 2)],
+            _settings(),
+            patience=value,
+        )
+
+
 def test_validation_omits_infeasible_points_and_keeps_holdout_errors_visible():
     graph = _logarithm()
     training = [_case("train", math.log(2), x=1)]
