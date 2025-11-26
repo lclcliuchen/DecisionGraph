@@ -325,6 +325,11 @@ def _literal_fit_selection_parsers(
             type=Path,
             help="score frozen training points on a third cohort",
         )
+        parser.add_argument(
+            "--patience",
+            type=int,
+            help="stop after this many updates without validation improvement",
+        )
         parser.set_defaults(handler=_graph_fit_selection)
     replay.add_argument(
         "--graph-out", type=Path, help="write the verified selected graph"
@@ -2979,13 +2984,18 @@ def _graph_fit_selection(command: argparse.Namespace) -> dict[str, object]:
     )
     if command.command == "fit-literals-select":
         _protect_inputs(command.report, *sources)
-        result = select_literal_fit(*fitting, holdout=holdout)
+        result = select_literal_fit(
+            *fitting, holdout=holdout, patience=command.patience
+        )
         _write_tool_document(command.report, result.to_dict(), "literal fit selection")
         return result.summary()
     if command.graph_out is not None:
         _protect_inputs(command.graph_out, *sources, command.report)
     result = verify_literal_fit_selection(
-        *fitting, _read_tool_json(command.report), holdout=holdout
+        *fitting,
+        _read_tool_json(command.report),
+        holdout=holdout,
+        patience=command.patience,
     )
     if command.graph_out is not None:
         write_document(command.graph_out, result.graph)

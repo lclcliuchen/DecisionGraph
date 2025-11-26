@@ -102,6 +102,15 @@ def test_initial_checkpoint_wins_an_exact_validation_tie():
     assert fit.selected_index == 0
     assert fit.graph == graph
     assert "holdout" not in fit.to_dict()
+    assert "holdout" not in fit.summary()
+    with_holdout = select_literal_fit(
+        graph,
+        [_case("train", 8)],
+        [_case("valid", 2)],
+        _settings(iterations=2),
+        holdout=[_case("test", 1)],
+    )
+    assert with_holdout.holdout.selected.loss == with_holdout.holdout.baseline.loss == 1
 
 
 def test_validation_patience_preserves_the_chosen_point_and_stops_training_work():
@@ -186,6 +195,16 @@ def test_validation_omits_infeasible_points_and_keeps_holdout_errors_visible():
     ):
         assert result.loss is None
         assert "positive input" in result.error
+    assert (
+        fit.to_dict()["points"][0]["validation"]["error"]
+        == fit.points[0].validation.error
+    )
+    assert (
+        verify_literal_fit_selection(
+            graph, training, validation, settings, fit.to_dict(), holdout=holdout
+        )
+        == fit
+    )
     with pytest.raises(EvaluationError, match="all literal fits failed validation"):
         select_literal_fit(graph, training, holdout, settings)
 
@@ -224,6 +243,8 @@ def test_fit_validation_checks_data_shape_before_the_optimizer():
 def test_selection_replay_rejects_a_forged_score_and_nonfinite_wire_values():
     args = _constant(), [_case("train", 4)], [_case("valid", 2)], _settings()
     original = select_literal_fit(*args).to_dict()
+    with pytest.raises(FormatError, match="literal fit selection schema"):
+        verify_literal_fit_selection(*args, {**original, "schema": "legacy"})
     changed = copy.deepcopy(original)
     changed["points"][1]["validation"]["loss"] = 0.02
     with pytest.raises(ReplayMismatchError, match="differs from deterministic replay"):
@@ -279,3 +300,36 @@ def test_cli_validation_replays_export_and_protects_all_cohorts(tmp_path, capsys
     assert main([*replay, str(fitted)]) == 1
     assert "inputs differ" in capsys.readouterr().err
     assert fitted.read_bytes() == sealed
+
+
+def test_cli_patience_changes_the_receipt_and_replays_its_own_boundary(
+    tmp_path, capsys
+):
+    graph, train, validation, settings, report = (
+        tmp_path / name
+        for name in (
+            "graph.json",
+            "train.jsonl",
+            "validation.jsonl",
+            "settings.json",
+            "report.json",
+        )
+    )
+    graph.write_text(json.dumps(_constant()), encoding="utf-8")
+    settings.write_text(json.dumps(_settings()), encoding="utf-8")
+    train.write_text(json.dumps(_case("train", 8).to_dict()) + "\n", encoding="utf-8")
+    validation.write_text(
+        json.dumps(_case("validation", 4).to_dict()) + "\n", encoding="utf-8"
+    )
+    args = list(map(str, (graph, train, validation, settings, report)))
+    assert main(["fit-literals-select", *args, "--patience", "1"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["training_stop_reason"] == "validation_patience"
+    assert summary["updates"] == 2
+    original = report.read_bytes()
+    assert main(["replay-literal-fit-selection", *args]) == 1
+    assert "inputs differ" in capsys.readouterr().err
+    replay = ["replay-literal-fit-selection", *args, "--patience", "1"]
+    assert main(replay) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 3, **summary}
+    assert report.read_bytes() == original
