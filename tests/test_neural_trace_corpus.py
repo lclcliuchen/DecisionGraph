@@ -318,6 +318,23 @@ def test_masked_explanation_includes_legal_zero_probability_alternatives(
     assert late["steps"] == report["steps"][1:]
 
 
+def test_neural_compare_preflights_both_actor_bindings_before_opening_traces(
+    masked_zero_action, neural_sample, tmp_path, capsys
+):
+    _, _, _, (baseline, domain, _) = masked_zero_action
+    candidate, _ = neural_sample
+    missing = tmp_path / "unopened.jsonl"
+    args = (
+        "compare",
+        *map(str, (baseline, domain, missing, candidate, missing)),
+        "--neural-domain",
+    )
+    assert main(args) == 1
+    refused = capsys.readouterr()
+    assert "actor actions must match the environment action names" in refused.err
+    assert not refused.out
+
+
 def test_changed_availability_rejected_even_when_probabilities_match(
     masked_zero_action, tmp_path, capsys
 ):

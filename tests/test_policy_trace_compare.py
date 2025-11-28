@@ -59,7 +59,17 @@ def scalar_pair(tmp_path, capsys):
 def test_pairing_counts_only_verified_distinct_shared_seeds(scalar_pair, capsys):
     args = ("compare", *map(str, scalar_pair))
     assert main(args) == 0
-    report = decode(capsys.readouterr().out.encode())
+    output = capsys.readouterr().out
+    environment = PolicyEnvironment.from_dict(decode(scalar_pair[1].read_bytes()))
+    materialized = [
+        PolicyTraceCorpus.from_file(DecisionGraph.load(graph), environment, trace)
+        for graph, trace in (
+            (scalar_pair[0], scalar_pair[2]),
+            (scalar_pair[3], scalar_pair[4]),
+        )
+    ]
+    assert output == encode(compare_policy_traces(*materialized)) + "\n"
+    report = decode(output.encode())
     left = _rows(scalar_pair[2])
     right = _rows(scalar_pair[4])
     left_by_seed = {row.seed: row for row in left[:4]}
@@ -114,13 +124,14 @@ def test_disjoint_seeds_return_unmatched_rows_and_null_statistics(scalar_pair, c
     assert [row["seed"] for row in result["candidate_only"]] == [6]
 
 
-def test_duplicate_with_corrupt_payload_is_replayed_before_pairing(scalar_pair, capsys):
-    candidate_path = scalar_pair[4]
-    rows = [row.to_dict() for row in _rows(candidate_path)]
+@pytest.mark.parametrize("source_index", [2, 4])
+def test_duplicate_with_corrupt_payload_is_replayed_before_pairing(
+    scalar_pair, capsys, source_index
+):
+    source = scalar_pair[source_index]
+    rows = [row.to_dict() for row in _rows(source)]
     rows[-1]["steps"][0]["reward"] = 99
-    candidate_path.write_text(
-        "".join(encode(row) + "\n" for row in rows), encoding="ascii"
-    )
+    source.write_text("".join(encode(row) + "\n" for row in rows), encoding="ascii")
     assert main(("compare", *map(str, scalar_pair))) == 1
     captured = capsys.readouterr()
     assert not captured.out

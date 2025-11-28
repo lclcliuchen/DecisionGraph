@@ -23,7 +23,7 @@ from .policy_corpus import (
     _trace_filter_arguments,
 )
 from .policy_records import PolicyEpisode, _digest
-from .policy_trace_compare import compare_policy_traces
+from .policy_trace_compare import _PairedTraces, compare_policy_traces  # noqa: F401
 from .policy_trace_coverage import _coverage, _coverage_report, _RecordedCoverage
 from .policy_trace_diagnostics import _explain_policy_episode
 from .policy_trace_source import open_trace_source
@@ -528,6 +528,47 @@ def _coverage_file(
     }
 
 
+def _compare_files(
+    options: argparse.Namespace, environment: object
+) -> dict[str, object]:
+    baseline = _load_policy(
+        options.policy_path,
+        environment,
+        neural=options.neural,
+        use_domain=options.neural_domain,
+    )
+    candidate = _load_policy(
+        options.candidate_policy,
+        environment,
+        neural=options.neural,
+        use_domain=options.neural_domain,
+    )
+    pairing = _PairedTraces()
+    baseline_digest = _visit_file(
+        options.trace,
+        baseline.policy,
+        pairing.add_baseline,
+        expected_source_sha256=options.expected_source_sha256,
+    )
+    candidate_digest = _visit_file(
+        options.candidate_trace,
+        candidate.policy,
+        pairing.add_candidate,
+        expected_source_sha256=options.expected_candidate_source_sha256,
+    )
+    return pairing.report(
+        environment_sha256=baseline.policy.environment.fingerprint,
+        baseline_source={
+            "graph_sha256": baseline.policy.fingerprint,
+            **_source_fingerprints(baseline_digest, baseline.domain_sha256),
+        },
+        candidate_source={
+            "graph_sha256": candidate.policy.fingerprint,
+            **_source_fingerprints(candidate_digest, candidate.domain_sha256),
+        },
+    )
+
+
 def _run(options: argparse.Namespace) -> dict[str, object]:
     from .cli import _protect_inputs, _read_bounded_json
 
@@ -537,6 +578,8 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
         return _explain_file(options, environment)
     if options.command == "coverage":
         return _coverage_file(options, environment)
+    if options.command == "compare":
+        return _compare_files(options, environment)
     corpus = _load_corpus(
         options.policy_path,
         environment,
@@ -545,16 +588,6 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
         use_domain=options.neural_domain,
         expected_source_sha256=options.expected_source_sha256,
     )
-    if options.command == "compare":
-        candidate = _load_corpus(
-            options.candidate_policy,
-            environment,
-            options.candidate_trace,
-            neural=options.neural,
-            use_domain=options.neural_domain,
-            expected_source_sha256=options.expected_candidate_source_sha256,
-        )
-        return compare_policy_traces(corpus, candidate)
     selection = _filter_arguments(options)
     if options.command == "inspect":
         return corpus.audit(selection, unique_seeds=options.unique_seeds)

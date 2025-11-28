@@ -175,6 +175,10 @@ its actor, environment, and action availability. Explanation compares legal
 first actions, including those with an action probability rounded to zero,
 under the original masked policy for the rest of the horizon.
 
+For `policy_trace_corpus compare --neural-domain`, both actors are bound
+to the supplied domain before either trace file is replayed. The baseline
+records are paired with candidate records as the candidate file is read.
+
 ### Reuse a frozen rollout batch
 
 `rollout_reuse` sets the number of optimizer updates per sampled batch, from

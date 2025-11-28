@@ -328,9 +328,10 @@ python -m ldp.policy_trace_corpus compare examples/service.policy.graph.json \
   service.trained.json service.trace.jsonl
 ```
 
-The command replays both complete files before matching their distinct
-starting seeds. It retains the first record for each seed on each side and
-lists duplicate IDs and unmatched seeds. Each pair records both returns,
+The command replays both complete files before reporting a result. It retains
+the first baseline episode for each seed until paired, and records pair summaries
+as it replays the candidate file. It lists duplicate IDs and unmatched seeds.
+Each pair records both returns,
 their difference, and the first changed state, action, outcome, or path
 length. The mean uses the matched pairs. With at least two pairs, the
 standard error is the sample standard deviation of the differences divided
