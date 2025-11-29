@@ -286,6 +286,11 @@ ldp replay-literal-fit-selection "$graph" "$training" "$validation" "$settings" 
   validation.fit.json --holdout "$holdout" --graph-out validation.fitted.graph.json
 ldp run validation.fitted.graph.json "$holdout" validation.trace.jsonl
 ldp replay validation.fitted.graph.json validation.trace.jsonl
+
+ldp fit-literals-select "$graph" "$training" "$validation" "$settings" patience.fit.json \
+  --holdout "$holdout" --patience 1
+ldp replay-literal-fit-selection "$graph" "$training" "$validation" "$settings" \
+  patience.fit.json --holdout "$holdout" --patience 1
 ```
 
 The training cohort represents peak observations. The normal operating
@@ -294,6 +299,12 @@ squared error 1. Continuing training reaches prediction 7.5. On the two
 holdout cases, the validation choice scores 0.3125 and the final training
 point scores 10.8125. Python callers can use `select_literal_fit` and
 `verify_literal_fit_selection`.
+
+To limit work, add `--patience 1` to both selection and replay. The count
+starts after the first feasible validation score. A strict improvement
+restarts it, and a tied or infeasible update counts toward the limit.
+Here the validation choice stays at offset 4 after two updates, with
+the same held-out loss of 0.3125.
 
 ## Run local episodes
 
