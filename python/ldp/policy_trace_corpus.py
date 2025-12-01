@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from io import BytesIO
@@ -18,7 +18,7 @@ from .formats import decode, encode
 from .policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
 from .policy_corpus import (
     PolicyCorpusFilter,
-    _episode_stats,
+    _EpisodeStats,
     _filter_arguments,
     _trace_filter_arguments,
 )
@@ -132,18 +132,78 @@ def _read_file(
     return tuple(episodes), digest
 
 
-def _export_digest(episodes: Sequence[PolicyEpisode]) -> str:
-    digest = sha256()
-    for episode in episodes:
-        digest.update((encode(episode.to_dict()) + "\n").encode("ascii"))
-    return digest.hexdigest()
-
-
 def _source_fingerprints(digest: str, domain_sha256: str | None) -> dict[str, str]:
     binding = {"source_trace_sha256": digest}
     if domain_sha256 is not None:
         binding["domain_sha256"] = domain_sha256
     return binding
+
+
+def _validate_selection(
+    selection: PolicyCorpusFilter,
+    unique_seeds: bool,
+    *,
+    states: Collection[str],
+    actions: Collection[str],
+) -> None:
+    if any(
+        value is not None
+        for value in (selection.split, selection.policy, selection.environment)
+    ):
+        raise FormatError(
+            "split, policy and environment filters require a policy batch report"
+        )
+    if not isinstance(unique_seeds, bool):
+        raise FormatError("unique_seeds must be a boolean")
+    if selection.state is not None and selection.state not in states:
+        raise FormatError(f"unknown policy trace state {selection.state!r}")
+    if selection.action is not None and selection.action not in actions:
+        raise FormatError(f"unknown policy trace action {selection.action!r}")
+
+
+class _CorpusAudit:
+    def __init__(self, selection: PolicyCorpusFilter, unique_seeds: bool) -> None:
+        self.selection = selection
+        self.unique_seeds = unique_seeds
+        self.seeds: Counter[int] = Counter()
+        self.selected_seeds: set[int] = set()
+        self.selected_digest = sha256()
+        self.stats = _EpisodeStats()
+
+    def add_selected(self, episode: PolicyEpisode) -> None:
+        if self.unique_seeds:
+            self.selected_seeds.add(episode.seed)
+        self.stats.visit(episode)
+        self.selected_digest.update((encode(episode.to_dict()) + "\n").encode("ascii"))
+
+    def visit(self, episode: PolicyEpisode) -> None:
+        self.seeds[episode.seed] += 1
+        if episode.seed not in self.selected_seeds and self.selection.matches_trace(
+            episode
+        ):
+            self.add_selected(episode)
+
+    def report(
+        self, graph_sha256: str, environment_sha256: str, source: dict[str, str]
+    ) -> dict[str, object]:
+        return {
+            "schema": "ldp.policy-trace-corpus-audit.v2",
+            "graph_sha256": graph_sha256,
+            "environment_sha256": environment_sha256,
+            **source,
+            "verified_episodes": self.seeds.total(),
+            "distinct_seeds": len(self.seeds),
+            "repeated_seeds": [
+                {"seed": seed, "episodes": count}
+                for seed, count in sorted(self.seeds.items())
+                if count > 1
+            ],
+            "filter": asdict(self.selection),
+            "unique_seeds": self.unique_seeds,
+            "selected_episodes": len(self.stats.returns),
+            "selected_trace_sha256": self.selected_digest.hexdigest(),
+            "metrics": self.stats.report() if self.stats.returns else None,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,19 +294,9 @@ class PolicyTraceCorpus:
     def _select(
         self, selection: PolicyCorpusFilter, unique_seeds: bool
     ) -> tuple[PolicyEpisode, ...]:
-        if any(
-            value is not None
-            for value in (selection.split, selection.policy, selection.environment)
-        ):
-            raise FormatError(
-                "split, policy and environment filters require a policy batch report"
-            )
-        if not isinstance(unique_seeds, bool):
-            raise FormatError("unique_seeds must be a boolean")
-        if selection.state is not None and selection.state not in self.states:
-            raise FormatError(f"unknown policy trace state {selection.state!r}")
-        if selection.action is not None and selection.action not in self.actions:
-            raise FormatError(f"unknown policy trace action {selection.action!r}")
+        _validate_selection(
+            selection, unique_seeds, states=self.states, actions=self.actions
+        )
         matches = tuple(
             episode for episode in self.episodes if selection.matches_trace(episode)
         )
@@ -263,25 +313,13 @@ class PolicyTraceCorpus:
         unique_seeds: bool,
         matches: tuple[PolicyEpisode, ...],
     ) -> dict[str, object]:
-        seeds = Counter(episode.seed for episode in self.episodes)
-        return {
-            "schema": "ldp.policy-trace-corpus-audit.v2",
-            "graph_sha256": self.graph_sha256,
-            "environment_sha256": self.environment_sha256,
-            **self._source_binding(),
-            "verified_episodes": len(self.episodes),
-            "distinct_seeds": len(seeds),
-            "repeated_seeds": [
-                {"seed": seed, "episodes": count}
-                for seed, count in sorted(seeds.items())
-                if count > 1
-            ],
-            "filter": asdict(selection),
-            "unique_seeds": unique_seeds,
-            "selected_episodes": len(matches),
-            "selected_trace_sha256": _export_digest(matches),
-            "metrics": _episode_stats(matches) if matches else None,
-        }
+        audit = _CorpusAudit(selection, unique_seeds)
+        audit.seeds.update(episode.seed for episode in self.episodes)
+        for episode in matches:
+            audit.add_selected(episode)
+        return audit.report(
+            self.graph_sha256, self.environment_sha256, self._source_binding()
+        )
 
     def audit(
         self, selection: PolicyCorpusFilter, *, unique_seeds: bool = False
@@ -569,6 +607,37 @@ def _compare_files(
     )
 
 
+def _inspect_file(
+    options: argparse.Namespace, environment: object
+) -> dict[str, object]:
+    binding = _load_policy(
+        options.policy_path,
+        environment,
+        neural=options.neural,
+        use_domain=options.neural_domain,
+    )
+    selection = _filter_arguments(options)
+    declared = binding.policy.environment
+    _validate_selection(
+        selection,
+        options.unique_seeds,
+        states=declared.states,
+        actions=declared.actions,
+    )
+    audit = _CorpusAudit(selection, options.unique_seeds)
+    digest = _visit_file(
+        options.trace,
+        binding.policy,
+        audit.visit,
+        expected_source_sha256=options.expected_source_sha256,
+    )
+    return audit.report(
+        binding.policy.fingerprint,
+        declared.fingerprint,
+        _source_fingerprints(digest, binding.domain_sha256),
+    )
+
+
 def _run(options: argparse.Namespace) -> dict[str, object]:
     from .cli import _protect_inputs, _read_bounded_json
 
@@ -580,6 +649,8 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
         return _coverage_file(options, environment)
     if options.command == "compare":
         return _compare_files(options, environment)
+    if options.command == "inspect":
+        return _inspect_file(options, environment)
     corpus = _load_corpus(
         options.policy_path,
         environment,
@@ -589,8 +660,6 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
         expected_source_sha256=options.expected_source_sha256,
     )
     selection = _filter_arguments(options)
-    if options.command == "inspect":
-        return corpus.audit(selection, unique_seeds=options.unique_seeds)
     _protect_inputs(
         options.output, options.policy_path, options.environment_path, options.trace
     )

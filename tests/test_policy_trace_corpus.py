@@ -223,6 +223,47 @@ def test_streamed_scalar_explanation_matches_corpus_and_checks_the_last_episode(
     assert not rejected.out
 
 
+def test_streamed_inspection_keeps_first_matching_seed_order_and_checks_late_exclusions(
+    sample, tmp_path, capsys
+):
+    raw_graph, raw_environment, graph, environment, episodes = sample
+    graph_path, environment_path, source = (
+        tmp_path / name for name in ("policy.json", "environment.json", "trace.jsonl")
+    )
+    write_document(graph_path, raw_graph)
+    write_document(environment_path, raw_environment)
+    ordered = (episodes[3], episodes[1], episodes[0], episodes[2], episodes[4])
+    raw = _recorded(ordered).replace(b"\n", b"\r\n")
+    source.write_bytes(raw)
+    digest = sha256(raw).hexdigest()
+    selected = (episodes[3], episodes[0])
+    report = PolicyTraceCorpus.from_file(graph, environment, source).audit(
+        PolicyCorpusFilter(max_seed=3), unique_seeds=True
+    )
+    args = (
+        "inspect",
+        *map(str, (graph_path, environment_path, source)),
+        "--max-seed",
+        "3",
+        "--unique-seeds",
+        "--expected-source-sha256",
+        digest,
+    )
+    assert main(args) == 0
+    assert capsys.readouterr().out == encode(report) + "\n"
+    assert report["verified_episodes"] == 5
+    assert report["selected_episodes"] == 2
+    assert report["selected_trace_sha256"] == sha256(_recorded(selected)).hexdigest()
+
+    damaged = replace(ordered[-1], discounted_return=99.0)
+    source.write_bytes(_recorded((*ordered[:-1], damaged)))
+    assert main(args) == 1
+    rejected = capsys.readouterr()
+    assert "policy trace line 5" in rejected.err
+    assert "different discounted return" in rejected.err
+    assert not rejected.out
+
+
 @pytest.mark.parametrize("mutation", ["append", "rewrite"])
 def test_cli_rejects_source_revision_changes_before_publishing(
     sample, tmp_path, monkeypatch, capsys, mutation

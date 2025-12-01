@@ -6,7 +6,7 @@ import argparse
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
 from statistics import mean
@@ -122,33 +122,56 @@ class PolicyCorpusFilter:
         )
 
 
+@dataclass(slots=True)
+class _EpisodeStats:
+    returns: list[float] = field(default_factory=list)
+    actions: Counter[str] = field(default_factory=Counter)
+    terminal: int = 0
+    minimum_probability: float | None = None
+
+    def visit(self, episode: PolicyEpisode) -> None:
+        self.returns.append(episode.discounted_return)
+        self.terminal += episode.terminated
+        for step in episode.steps:
+            self.actions[step.action] += 1
+            if (
+                self.minimum_probability is None
+                or step.probability < self.minimum_probability
+            ):
+                self.minimum_probability = step.probability
+
+    def report(self) -> dict[str, object]:
+        returns = sorted(self.returns)
+        middle = len(returns) // 2
+        central = (
+            returns[middle]
+            if len(returns) % 2
+            else mean(returns[middle - 1 : middle + 1])
+        )
+        return {
+            "episodes": len(returns),
+            "steps": self.actions.total(),
+            "termination_counts": {
+                "terminal": self.terminal,
+                "horizon": len(returns) - self.terminal,
+            },
+            "negative_returns": sum(value < 0 for value in returns),
+            "discounted_return": {
+                "min": returns[0],
+                "median": central,
+                "max": returns[-1],
+                "mean": mean(returns),
+            },
+            "action_counts": dict(self.actions),
+            "minimum_action_probability": self.minimum_probability,
+        }
+
+
 def _episode_stats(episodes: Sequence[PolicyEpisode]) -> dict[str, object]:
-    returns = sorted(episode.discounted_return for episode in episodes)
-    middle = len(returns) // 2
-    central = (
-        returns[middle] if len(returns) % 2 else mean(returns[middle - 1 : middle + 1])
-    )
-    actions = Counter(step.action for episode in episodes for step in episode.steps)
-    terminal = sum(episode.terminated for episode in episodes)
-    return {
-        "episodes": len(episodes),
-        "steps": actions.total(),
-        "termination_counts": {
-            "terminal": terminal,
-            "horizon": len(episodes) - terminal,
-        },
-        "negative_returns": sum(value < 0 for value in returns),
-        "discounted_return": {
-            "min": returns[0],
-            "median": central,
-            "max": returns[-1],
-            "mean": mean(returns),
-        },
-        "action_counts": dict(actions),
-        "minimum_action_probability": min(
-            step.probability for episode in episodes for step in episode.steps
-        ),
-    }
+    statistics = _EpisodeStats()
+    for episode in episodes:
+        statistics.visit(episode)
+    return statistics.report()
 
 
 @dataclass(frozen=True, slots=True)

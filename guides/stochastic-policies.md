@@ -109,14 +109,15 @@ ldp replay-policy examples/service.policy.graph.json examples/service.policy.env
 
 The audit includes the source JSONL SHA-256 and a deterministic SHA-256
 for the selection. Run `inspect` with the same filters and seed option to
-compute the export hash before writing a file. Episode IDs must be unique
+compute the export hash before writing a file. Inspection tallies statistics
+and hashes selected episodes during replay. Episode IDs must be unique
 within the source. Repeated seeds with distinct episode IDs are valid and
 appear in the diagnostics. The same inclusive seed and return limits,
 terminal or horizon rules, and state-action predicates apply as in batch
 inspection below.
 
-File-based replay reads and hashes each JSONL record before retaining the
-verified episode. The source hash includes whitespace and line endings.
+File-based replay verifies and hashes each JSONL record. The source hash
+includes whitespace and line endings.
 Exports use canonical JSONL. Replay accepts up to 4,096 records and 32 MiB
 of source bytes. If the opened file changes during replay, the command stops
 before publishing a selection.
