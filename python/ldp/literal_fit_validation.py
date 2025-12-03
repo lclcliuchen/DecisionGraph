@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -16,12 +16,12 @@ from .literal_fit import (
     LiteralFitStop,
     _Dataset,
     _dataset,
-    _FitLoss,
+    _evaluate_loss,
     _FitProblem,
     _FitRun,
-    _holdout_loss,
     _prepare,
 )
+from .literal_fit_objective import _FitObjective, _output_details, _OutputScore
 from .records import Case
 from .values import FormatError, integer
 
@@ -43,11 +43,14 @@ _FIELDS = {
 class _FitScore:
     loss: float | None
     error: str | None = None
+    outputs: Mapping[str, _OutputScore] | None = None
 
     def to_dict(self) -> dict[str, object]:
         row: dict[str, object] = {"loss": self.loss}
         if self.error is not None:
             row["error"] = self.error
+        if self.outputs is not None:
+            row["output_losses"] = _output_details(self.outputs)
         return row
 
 
@@ -193,16 +196,17 @@ def _binding(
     return document_hash(inputs)
 
 
-def _score(graph: DecisionGraph, data: _Dataset, objective: _FitLoss) -> _FitScore:
+def _score(graph: DecisionGraph, data: _Dataset, objective: _FitObjective) -> _FitScore:
     try:
-        return _FitScore(_holdout_loss(graph, data, objective))
+        score = _evaluate_loss(graph, data, objective)
     except EvaluationError as error:
         return _FitScore(None, str(error))
+    return _FitScore(score.loss, outputs=score.outputs)
 
 
 def _score_holdout(
     data: _Dataset,
-    objective: _FitLoss,
+    objective: _FitObjective,
     baseline: DecisionGraph,
     final: DecisionGraph,
     selected: DecisionGraph,

@@ -10,14 +10,25 @@ from enum import StrEnum
 from fractions import Fraction
 from itertools import islice
 from types import MappingProxyType
-from typing import Any, TypeAlias
+from typing import Any
 
 from .decision import DecisionGraph, EvaluationError, _with_literals
 from .experiment import ReplayMismatchError
 from .formats import encode, fields
 from .gradients import ReverseGradient, _literal_values
+from .literal_fit_objective import (
+    _FitLoss,
+    _FitMeasurement,
+    _FitObjective,
+    _loss_for_output,
+    _LossInput,
+    _measure_loss,
+    _output_details,
+    _OutputScore,
+    _parse_fit_objective,
+    _WeightedLoss,
+)
 from .records import Case
-from .scalar_operations import sigmoid, softplus
 from .tuning import _case_set_sha256, _samples
 from .values import FormatError, Kind, Value, identifier, integer, number
 
@@ -27,9 +38,6 @@ _MAX_CASES = 128
 _MAX_LITERALS = 64
 _MAX_ITERATIONS = 128
 _HALVING_LIMIT = 16
-_BINARY_LOG_LOSS = "binary_log_loss"
-_Residual: TypeAlias = float | Fraction
-_LossInput: TypeAlias = tuple[_Residual, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,68 +59,11 @@ class _Interval:
 
 
 @dataclass(frozen=True, slots=True)
-class _FitLoss:
-    delta: float | None = None
-    binary: bool = False
-
-    @classmethod
-    def from_dict(cls, raw: object) -> _FitLoss:
-        if isinstance(raw, dict) and raw.get("kind") == _BINARY_LOG_LOSS:
-            fields(raw, "literal fit loss", required={"kind"})
-            return cls(binary=True)
-        document = fields(raw, "literal fit loss", required={"kind", "delta"})
-        if document["kind"] != "huber":
-            raise FormatError(
-                "literal fit loss kind must be 'huber' or 'binary_log_loss'"
-            )
-        delta = number(document["delta"], "Huber transition delta")
-        if delta <= 0:
-            raise FormatError("Huber transition delta must be positive")
-        return cls(delta)
-
-    @property
-    def metric(self) -> str:
-        if self.binary:
-            return _BINARY_LOG_LOSS
-        return "mean_squared_error" if self.delta is None else "huber_loss"
-
-    def target(self, raw: Value, label: str) -> float:
-        if self.binary and isinstance(raw, bool):
-            return float(raw)
-        target = number(raw, label)
-        if self.binary and not 0 <= target <= 1:
-            raise FormatError(f"{label} must be in [0, 1] for binary log loss")
-        return target
-
-    def mean(self, inputs: Sequence[_LossInput], label: str) -> float:
-        if self.binary:
-            return _mean_binary_log_loss(inputs)
-        residuals = [value for value, _ in inputs]
-        if self.delta is None:
-            return _mean_squared_error(residuals, label)
-        return _mean_huber_loss(residuals, self.delta, label)
-
-    def cotangent(self, operand: _LossInput, labels: int) -> float:
-        residual, target = operand
-        if self.binary:
-            logit = float(residual)
-            slope = (
-                (1 - target) - sigmoid(-logit)
-                if logit >= 0
-                else sigmoid(logit) - target
-            )
-            return slope / labels
-        if self.delta is None:
-            return 2.0 * (float(residual) / labels)
-        return float(min(self.delta, max(-self.delta, residual))) / labels
-
-
-@dataclass(frozen=True, slots=True)
 class _FitSettings:
     bounds: Mapping[str, _Interval]
     iterations: int
     learning_rate: float
-    loss: _FitLoss
+    loss: _FitObjective
 
     @classmethod
     def from_dict(cls, raw: object) -> _FitSettings:
@@ -142,7 +93,9 @@ class _FitSettings:
                 document["iterations"], "literal fit iterations", 1, _MAX_ITERATIONS
             ),
             rate,
-            _FitLoss.from_dict(document["loss"]) if "loss" in document else _FitLoss(),
+            _parse_fit_objective(document["loss"])
+            if "loss" in document
+            else _FitLoss(),
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -155,10 +108,8 @@ class _FitSettings:
             "iterations": self.iterations,
             "learning_rate": self.learning_rate,
         }
-        if self.loss.binary:
-            document["loss"] = {"kind": _BINARY_LOG_LOSS}
-        elif self.loss.delta is not None:
-            document["loss"] = {"kind": "huber", "delta": self.loss.delta}
+        if self.loss.metric != "mean_squared_error":
+            document["loss"] = self.loss.to_dict()
         return document
 
 
@@ -178,15 +129,19 @@ class LiteralFitPoint:
     gradient: Mapping[str, float]
     step_size: float | None
     metric: str = "mean_squared_error"
+    output_losses: Mapping[str, _OutputScore] | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "graph_sha256": self.graph_fingerprint,
             "parameters": dict(self.parameters),
             self.metric: self.loss,
             "gradient": dict(self.gradient),
             "step_size": self.step_size,
         }
+        if self.output_losses is not None:
+            result["output_losses"] = _output_details(self.output_losses)
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,14 +151,21 @@ class LiteralFitHoldout:
     baseline_loss: float
     selected_loss: float
     metric: str = "mean_squared_error"
+    baseline_outputs: Mapping[str, _OutputScore] | None = None
+    selected_outputs: Mapping[str, _OutputScore] | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "holdout_sha256": self.fingerprint,
             "labels": self.labels,
             f"baseline_{self.metric}": self.baseline_loss,
             self.metric: self.selected_loss,
         }
+        if self.baseline_outputs is not None:
+            result["baseline_output_losses"] = _output_details(self.baseline_outputs)
+        if self.selected_outputs is not None:
+            result["output_losses"] = _output_details(self.selected_outputs)
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +194,8 @@ class LiteralFitReport:
         }
         if self.holdout is not None:
             result["holdout"] = self.holdout.to_dict()
+        if self.selected.output_losses is not None:
+            result["output_losses"] = _output_details(self.selected.output_losses)
         return result
 
     def to_dict(self) -> dict[str, object]:
@@ -255,34 +219,44 @@ class _Dataset:
     cases: tuple[Case, ...]
     labels: int
     fingerprint: str
+    output_counts: Mapping[str, int]
 
 
 def _dataset(
-    graph: DecisionGraph, cases: Iterable[Case], label: str, loss: _FitLoss
+    graph: DecisionGraph, cases: Iterable[Case], label: str, loss: _FitObjective
 ) -> _Dataset:
     rows = _samples(islice(cases, _MAX_CASES + 1), label)
     if len(rows) > _MAX_CASES:
         raise FormatError(f"{label} exceeds {_MAX_CASES} cases")
+    counts: dict[str, int] = {}
     for case in rows:
         if not case.expected:
-            kind = "binary" if loss.binary else "numeric"
+            kind = "binary" if isinstance(loss, _FitLoss) and loss.binary else "numeric"
             raise FormatError(f"{label} case {case.id!r} requires {kind} targets")
         for name, value in case.expected.items():
             if graph.output_kinds.get(name) is not Kind.NUMBER:
                 raise FormatError(
                     f"{label} target {name!r} must name a numeric graph output"
                 )
-            loss.target(value, f"{label} target {name!r}")
+            _loss_for_output(loss, name).target(value, f"{label} target {name!r}")
+            counts[name] = counts.get(name, 0) + 1
+    if isinstance(loss, _WeightedLoss) and (
+        missing := loss.outputs.keys() - counts.keys()
+    ):
+        raise FormatError(
+            f"{label} requires labels for weighted output {min(missing)!r}"
+        )
     return _Dataset(
-        rows, sum(len(case.expected) for case in rows), _case_set_sha256(rows)
+        rows, sum(counts.values()), _case_set_sha256(rows), MappingProxyType(counts)
     )
 
 
 def _loss_inputs(
-    outputs: Mapping[str, Value], case: Case, loss: _FitLoss
+    outputs: Mapping[str, Value], case: Case, objective: _FitObjective
 ) -> dict[str, _LossInput]:
     result: dict[str, _LossInput] = {}
     for name, raw_target in case.expected.items():
+        loss = _loss_for_output(objective, name)
         predicted = number(outputs[name], f"output {name!r}")
         target = loss.target(raw_target, f"target {name!r}")
         if loss.binary:
@@ -310,61 +284,20 @@ def _finite_sum(terms: Sequence[float], label: str) -> float:
             raise EvaluationError(f"{label} is nonfinite") from error
 
 
-def _mean_squared_error(residuals: Sequence[_Residual], label: str) -> float:
-    try:
-        squared = math.fsum(value * value for value in residuals)
-    except OverflowError:
-        squared = math.inf
-    if math.isfinite(squared):
-        return squared / len(residuals)
-    try:
-        return float(sum(Fraction(value) ** 2 for value in residuals) / len(residuals))
-    except OverflowError as error:
-        raise EvaluationError(f"{label} is nonfinite") from error
-
-
-def _mean_huber_loss(residuals: Sequence[_Residual], delta: float, label: str) -> float:
-    magnitudes: list[_Residual] = [
-        value if value >= 0 else -value for value in residuals
-    ]
-
-    def term(value: float) -> float:
-        if value <= delta:
-            return (0.5 * value) * value
-        return delta * (value - delta / 2)
-
-    try:
-        total = math.fsum(term(float(value)) for value in magnitudes)
-    except OverflowError:
-        total = math.inf
-    if math.isfinite(total):
-        return total / len(residuals)
-    threshold = Fraction(delta)
-    exact = []
-    for raw in magnitudes:
-        value = Fraction(raw)
-        exact.append(
-            value * value / 2
-            if value <= threshold
-            else threshold * (value - threshold / 2)
+def _cotangents(
+    terms: Mapping[str, _LossInput], data: _Dataset, objective: _FitObjective
+) -> dict[str, float]:
+    if isinstance(objective, _FitLoss):
+        return {
+            name: objective.cotangent(value, data.labels)
+            for name, value in terms.items()
+        }
+    return {
+        name: objective.outputs[name].loss.weighted_cotangent(
+            value, data.output_counts[name], objective.outputs[name].fraction
         )
-    try:
-        return float(sum(exact) / len(residuals))
-    except OverflowError as error:
-        raise EvaluationError(f"{label} is nonfinite") from error
-
-
-def _binary_log_loss(logit: float, target: float) -> float:
-    penalty = (1 - target) * logit if logit >= 0 else -target * logit
-    return penalty + softplus(-abs(logit))
-
-
-def _mean_binary_log_loss(inputs: Sequence[_LossInput]) -> float:
-    losses = [_binary_log_loss(float(logit), target) for logit, target in inputs]
-    try:
-        return math.fsum(losses) / len(losses)
-    except OverflowError:
-        return float(sum(map(Fraction, losses)) / len(losses))
+        for name, value in terms.items()
+    }
 
 
 def _point(
@@ -372,27 +305,24 @@ def _point(
     parameters: Mapping[str, float],
     data: _Dataset,
     step_size: float | None,
-    objective: _FitLoss,
+    objective: _FitObjective,
 ) -> LiteralFitPoint:
     outputs = {name for case in data.cases for name in case.expected}
     plan = ReverseGradient(graph, literals=parameters, outputs=outputs)
-    observations: list[_LossInput] = []
+    observations: list[dict[str, _LossInput]] = []
     gradients = []
     for case in data.cases:
         predicted = plan.evaluate(case.inputs)
         terms = _loss_inputs(predicted.outputs, case, objective)
-        observations.extend(terms.values())
+        observations.append(terms)
         try:
-            row = predicted.pullback({
-                name: objective.cotangent(value, data.labels)
-                for name, value in terms.items()
-            })
-        except (EvaluationError, FormatError) as error:
+            row = predicted.pullback(_cotangents(terms, data, objective))
+        except (EvaluationError, FormatError, OverflowError) as error:
             raise EvaluationError(
                 f"case {case.id!r} fit gradient failed: {error}"
             ) from error
         gradients.append(row.literals)
-    loss = objective.mean(observations, "training loss")
+    measured = _measure_loss(observations, objective, "training loss")
     gradient = {
         name: _finite_sum(
             [row[name] for row in gradients], f"fit gradient for {name!r}"
@@ -402,20 +332,22 @@ def _point(
     return LiteralFitPoint(
         graph.fingerprint,
         MappingProxyType(dict(parameters)),
-        loss,
+        measured.loss,
         MappingProxyType(gradient),
         step_size,
         objective.metric,
+        measured.outputs,
     )
 
 
-def _holdout_loss(graph: DecisionGraph, data: _Dataset, objective: _FitLoss) -> float:
-    observations: list[_LossInput] = []
+def _evaluate_loss(
+    graph: DecisionGraph, data: _Dataset, objective: _FitObjective
+) -> _FitMeasurement:
+    observations: list[dict[str, _LossInput]] = []
     for case in data.cases:
         predicted = graph.evaluate(case.inputs)
-        terms = _loss_inputs(predicted.outputs, case, objective)
-        observations.extend(terms.values())
-    return objective.mean(observations, "holdout loss")
+        observations.append(_loss_inputs(predicted.outputs, case, objective))
+    return _measure_loss(observations, objective, "holdout loss")
 
 
 @dataclass(frozen=True, slots=True)
@@ -538,10 +470,16 @@ def _finished_report(run: _FitRun) -> LiteralFitReport:
     objective = problem.settings.loss
     holdout = None
     if (data := problem.holdout) is not None:
-        before = _holdout_loss(problem.graph, data, objective)
-        after = _holdout_loss(run.graph, data, objective) if run.updates else before
+        before = _evaluate_loss(problem.graph, data, objective)
+        after = _evaluate_loss(run.graph, data, objective) if run.updates else before
         holdout = LiteralFitHoldout(
-            data.fingerprint, data.labels, before, after, objective.metric
+            data.fingerprint,
+            data.labels,
+            before.loss,
+            after.loss,
+            objective.metric,
+            before.outputs,
+            after.outputs,
         )
     selected = (
         _with_literals(problem.declaration, run.current.parameters)

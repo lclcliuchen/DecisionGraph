@@ -13,11 +13,16 @@ from .formats import document_hash, encode, fields
 from .literal_fit import (
     LiteralFitReport,
     _Dataset,
+    _evaluate_loss,
     _fit,
-    _FitLoss,
     _FitProblem,
-    _holdout_loss,
     _prepare,
+)
+from .literal_fit_objective import (
+    _FitMeasurement,
+    _FitObjective,
+    _output_details,
+    _OutputScore,
 )
 from .records import Case
 from .tuning import _read_axes
@@ -44,6 +49,7 @@ class LiteralFitTrial:
     loss: float | None
     updates: int
     error: str | None = None
+    output_losses: Mapping[str, _OutputScore] | None = None
 
     def to_dict(self) -> dict[str, object]:
         result: dict[str, object] = {
@@ -55,6 +61,8 @@ class LiteralFitTrial:
         }
         if self.error is not None:
             result["error"] = self.error
+        if self.output_losses is not None:
+            result["output_losses"] = _output_details(self.output_losses)
         return result
 
 
@@ -67,6 +75,8 @@ class LiteralFitSearchHoldout:
     metric: str
     baseline_error: str | None
     selected_error: str | None
+    baseline_outputs: Mapping[str, _OutputScore] | None = None
+    selected_outputs: Mapping[str, _OutputScore] | None = None
 
     def to_dict(self) -> dict[str, object]:
         result: dict[str, object] = {
@@ -80,6 +90,10 @@ class LiteralFitSearchHoldout:
             result["baseline_error"] = self.baseline_error
         if self.selected_error is not None:
             result["selected_error"] = self.selected_error
+        if self.baseline_outputs is not None:
+            result["baseline_output_losses"] = _output_details(self.baseline_outputs)
+        if self.selected_outputs is not None:
+            result["output_losses"] = _output_details(self.selected_outputs)
         return result
 
 
@@ -105,6 +119,8 @@ class LiteralFitSearch:
         }
         if self.holdout is not None:
             result["holdout"] = self.holdout.to_dict()
+        if point.output_losses is not None:
+            result["output_losses"] = _output_details(point.output_losses)
         return result
 
     def to_dict(self) -> dict[str, object]:
@@ -182,16 +198,17 @@ def _trial(
             result.selected.graph_fingerprint,
             result.selected.loss,
             len(result.updates),
+            output_losses=result.selected.output_losses,
         ),
         result,
     )
 
 
 def _score_frozen(
-    report: LiteralFitReport, data: _Dataset, loss: _FitLoss
-) -> tuple[float | None, str | None]:
+    report: LiteralFitReport, data: _Dataset, loss: _FitObjective
+) -> tuple[_FitMeasurement | None, str | None]:
     try:
-        return _holdout_loss(DecisionGraph.from_dict(report.graph), data, loss), None
+        return _evaluate_loss(DecisionGraph.from_dict(report.graph), data, loss), None
     except EvaluationError as error:
         return None, str(error)
 
@@ -202,18 +219,24 @@ def _holdout(
     if (data := problem.holdout) is None:
         return None
     loss = problem.settings.loss
-    initial = (
+    before, before_error = (
         _score_frozen(baseline, data, loss) if baseline is not None else (None, None)
     )
-    final = initial if baseline is selected else _score_frozen(selected, data, loss)
+    after, after_error = (
+        (before, before_error)
+        if baseline is selected
+        else _score_frozen(selected, data, loss)
+    )
     return LiteralFitSearchHoldout(
         data.fingerprint,
         data.labels,
-        initial[0],
-        final[0],
+        before.loss if before is not None else None,
+        after.loss if after is not None else None,
         loss.metric,
-        initial[1],
-        final[1],
+        before_error,
+        after_error,
+        before.outputs if before is not None else None,
+        after.outputs if after is not None else None,
     )
 
 
