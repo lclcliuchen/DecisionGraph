@@ -5,7 +5,8 @@ from __future__ import annotations
 import argparse
 import sys
 from collections import Counter
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Generator, Iterator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from io import BytesIO
@@ -38,11 +39,10 @@ class _TraceVerifier(Protocol):
     def verify(self, trace: PolicyEpisode) -> None: ...
 
 
-def _visit_episodes(
-    source: BinaryIO, policy: _TraceVerifier, visit: Callable[[PolicyEpisode], None]
-) -> str:
+def _trace_records(
+    source: BinaryIO, policy: _TraceVerifier, update_digest: Callable[[bytes], None]
+) -> Iterator[PolicyEpisode]:
     identities: set[str] = set()
-    digest = sha256()
     remaining = _MAX_TRACE_BYTES
     ordinal = 0
     while line := source.readline(remaining + 1):
@@ -67,41 +67,58 @@ def _visit_episodes(
         except ReplayMismatch as error:
             raise ReplayMismatch(f"policy trace line {ordinal}: {error}") from error
         identities.add(episode.id)
-        visit(episode)
-        digest.update(line)
+        update_digest(line)
+        yield episode
     if not ordinal:
         raise FormatError("policy trace corpus contains no episodes")
-    return digest.hexdigest()
 
 
 def _read_episodes(
     source: BinaryIO, policy: _TraceVerifier
 ) -> tuple[tuple[PolicyEpisode, ...], str]:
-    episodes: list[PolicyEpisode] = []
-    digest = _visit_episodes(source, policy, episodes.append)
-    return tuple(episodes), digest
+    digest = sha256()
+    episodes = tuple(_trace_records(source, policy, digest.update))
+    return episodes, digest.hexdigest()
 
 
-def _visit_file(
+@contextmanager
+def _verified_file(
     path: Path,
     policy: _TraceVerifier,
-    visit: Callable[[PolicyEpisode], None],
     *,
     expected_source_sha256: str | None = None,
-) -> str:
+) -> Iterator[tuple[Iterator[PolicyEpisode], Callable[[], str]]]:
     if expected_source_sha256 is not None:
         _digest(expected_source_sha256, "expected source SHA-256")
+    digest = sha256()
     with open_trace_source(
         path,
         max_bytes=_MAX_TRACE_BYTES,
         limit_error=f"policy trace corpus exceeds {_MAX_TRACE_BYTES:,} bytes",
     ) as source:
-        digest = _visit_episodes(source, policy, visit)
-    if expected_source_sha256 is not None and digest != expected_source_sha256:
+        yield _trace_records(source, policy, digest.update), digest.hexdigest
+    if (
+        expected_source_sha256 is not None
+        and digest.hexdigest() != expected_source_sha256
+    ):
         raise ReplayMismatch(
             f"{path}: policy trace source SHA-256 differs from expected digest"
         )
-    return digest
+
+
+def _visit_file(
+    path: Path,
+    policy: _TraceVerifier,
+    visit: Callable[[PolicyEpisode], object],
+    *,
+    expected_source_sha256: str | None = None,
+) -> str:
+    with _verified_file(
+        path, policy, expected_source_sha256=expected_source_sha256
+    ) as (records, digest):
+        for episode in records:
+            visit(episode)
+    return digest()
 
 
 def _lookup_episode(
@@ -176,12 +193,14 @@ class _CorpusAudit:
         self.stats.visit(episode)
         self.selected_digest.update((encode(episode.to_dict()) + "\n").encode("ascii"))
 
-    def visit(self, episode: PolicyEpisode) -> None:
+    def visit(self, episode: PolicyEpisode) -> bool:
         self.seeds[episode.seed] += 1
-        if episode.seed not in self.selected_seeds and self.selection.matches_trace(
+        if episode.seed in self.selected_seeds or not self.selection.matches_trace(
             episode
         ):
-            self.add_selected(episode)
+            return False
+        self.add_selected(episode)
+        return True
 
     def report(
         self, graph_sha256: str, environment_sha256: str, source: dict[str, str]
@@ -495,27 +514,6 @@ def _load_policy(
     return _PolicyBinding(scalar._distribution)
 
 
-def _load_corpus(
-    policy_path: Path,
-    environment: object,
-    trace: Path,
-    *,
-    neural: bool,
-    use_domain: bool,
-    expected_source_sha256: str | None = None,
-) -> PolicyTraceCorpus:
-    binding = _load_policy(
-        policy_path, environment, neural=neural, use_domain=use_domain
-    )
-    return PolicyTraceCorpus._from_distribution(
-        binding.policy,
-        trace,
-        masks=binding.masks,
-        domain_sha256=binding.domain_sha256,
-        expected_source_sha256=expected_source_sha256,
-    )
-
-
 def _explain_file(
     options: argparse.Namespace, environment: object
 ) -> dict[str, object]:
@@ -607,9 +605,9 @@ def _compare_files(
     )
 
 
-def _inspect_file(
+def _audit_binding(
     options: argparse.Namespace, environment: object
-) -> dict[str, object]:
+) -> tuple[_PolicyBinding, _CorpusAudit]:
     binding = _load_policy(
         options.policy_path,
         environment,
@@ -624,22 +622,61 @@ def _inspect_file(
         states=declared.states,
         actions=declared.actions,
     )
-    audit = _CorpusAudit(selection, options.unique_seeds)
+    return binding, _CorpusAudit(selection, options.unique_seeds)
+
+
+def _audit_report(
+    binding: _PolicyBinding, audit: _CorpusAudit, digest: str
+) -> dict[str, object]:
+    return audit.report(
+        binding.policy.fingerprint,
+        binding.policy.environment.fingerprint,
+        _source_fingerprints(digest, binding.domain_sha256),
+    )
+
+
+def _inspect_file(
+    options: argparse.Namespace, environment: object
+) -> dict[str, object]:
+    binding, audit = _audit_binding(options, environment)
     digest = _visit_file(
         options.trace,
         binding.policy,
         audit.visit,
         expected_source_sha256=options.expected_source_sha256,
     )
-    return audit.report(
-        binding.policy.fingerprint,
-        declared.fingerprint,
-        _source_fingerprints(digest, binding.domain_sha256),
+    return _audit_report(binding, audit, digest)
+
+
+def _select_file(options: argparse.Namespace, environment: object) -> dict[str, object]:
+    from .cli import _protect_inputs
+
+    _protect_inputs(
+        options.output, options.policy_path, options.environment_path, options.trace
     )
+    binding, audit = _audit_binding(options, environment)
+    report: dict[str, object] = {}
+
+    def selected() -> Generator[PolicyEpisode, None, None]:
+        with _verified_file(
+            options.trace,
+            binding.policy,
+            expected_source_sha256=options.expected_source_sha256,
+        ) as (records, digest):
+            for episode in records:
+                if audit.visit(episode):
+                    yield episode
+        if not audit.stats.returns:
+            raise FormatError("policy trace corpus selection contains no episodes")
+        report.update(_audit_report(binding, audit, digest()))
+
+    with closing(selected()) as records:
+        written = write_traces(options.output, records)
+    return {**report, "written": written}
 
 
 def _run(options: argparse.Namespace) -> dict[str, object]:
-    from .cli import _protect_inputs, _read_bounded_json
+    from .cli import _read_bounded_json
 
     label = "neural rollout domain" if options.neural_domain else "policy environment"
     environment = _read_bounded_json(options.environment_path, label=label)
@@ -651,19 +688,7 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
         return _compare_files(options, environment)
     if options.command == "inspect":
         return _inspect_file(options, environment)
-    corpus = _load_corpus(
-        options.policy_path,
-        environment,
-        options.trace,
-        neural=options.neural,
-        use_domain=options.neural_domain,
-        expected_source_sha256=options.expected_source_sha256,
-    )
-    selection = _filter_arguments(options)
-    _protect_inputs(
-        options.output, options.policy_path, options.environment_path, options.trace
-    )
-    return corpus.export(selection, options.output, unique_seeds=options.unique_seeds)
+    return _select_file(options, environment)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

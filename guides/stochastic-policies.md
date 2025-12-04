@@ -118,9 +118,10 @@ inspection below.
 
 File-based replay verifies and hashes each JSONL record. The source hash
 includes whitespace and line endings.
-Exports use canonical JSONL. Replay accepts up to 4,096 records and 32 MiB
-of source bytes. If the opened file changes during replay, the command stops
-before publishing a selection.
+`select` writes canonical JSONL to a temporary file in the destination
+directory during replay. It publishes the selection after checking the
+entire source, file identity, and any requested digest. Replay accepts up
+to 4,096 records and 32 MiB of source bytes.
 
 Pass the previously recorded `source_trace_sha256` to
 `--expected-source-sha256` to require the same raw bytes on a later run.

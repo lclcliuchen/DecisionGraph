@@ -307,7 +307,9 @@ def test_cli_rejects_source_revision_changes_before_publishing(
         assert source.stat().st_mtime_ns == before.st_mtime_ns
 
 
-def test_cli_checks_excluded_source_and_preserves_files(sample, tmp_path, capsys):
+def test_cli_checks_excluded_source_and_preserves_files(
+    sample, tmp_path, monkeypatch, capsys
+):
     raw_graph, raw_environment, _, _, episodes = sample
     graph, environment, source, output = (
         tmp_path / name
@@ -325,22 +327,39 @@ def test_cli_checks_excluded_source_and_preserves_files(sample, tmp_path, capsys
     assert result["selected_trace_sha256"] == sha256(output.read_bytes()).hexdigest()
     assert main(("select", *inputs, str(source))) == 1
     assert "overwrite input" in capsys.readouterr().err
+    before = output.read_bytes()
+    assert main(("select", *inputs, str(output), "--min-seed", "999")) == 1
+    assert "selection contains no episodes" in capsys.readouterr().err
+    assert output.read_bytes() == before
+    assert not list(tmp_path.glob(".ldp-trace-*"))
 
     broken = episodes[-1].to_dict()
     broken["discounted_return"] = 1234
     source.write_bytes(_recorded(episodes[:-1]) + (encode(broken) + "\n").encode())
-    before = output.read_bytes()
+    original = PolicyDistribution.verify
+    staged = []
+
+    def verify(policy, episode):
+        if episode.id == episodes[-1].id:
+            staged.extend(tmp_path.glob(".ldp-trace-*"))
+            assert output.read_bytes() == before
+        original(policy, episode)
+
+    monkeypatch.setattr(PolicyDistribution, "verify", verify)
     assert (
         main(("select", *inputs, str(output), "--min-seed", "2", "--max-seed", "2"))
         == 1
     )
     assert "line 5" in capsys.readouterr().err
     assert output.read_bytes() == before
+    assert len(staged) == 1
+    assert not staged[0].exists()
 
 
 def test_cli_source_digest_pin_preserves_selection_after_valid_crlf_rewrite(
     sample,
     tmp_path,
+    monkeypatch,
     capsys,
 ):
     raw_graph, raw_environment, _, _, episodes = sample
@@ -362,11 +381,23 @@ def test_cli_source_digest_pin_preserves_selection_after_valid_crlf_rewrite(
 
     formatted = recorded.replace(b"\n", b"\r\n").removesuffix(b"\r\n")
     source.write_bytes(formatted)
-    assert main(("select", *inputs, str(output), *pinned)) == 1
+    original = PolicyDistribution.verify
+    staged = []
+
+    def verify(policy, episode):
+        original(policy, episode)
+        if episode.id == episodes[-1].id:
+            staged.extend(tmp_path.glob(".ldp-trace-*"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PolicyDistribution, "verify", verify)
+        assert main(("select", *inputs, str(output), *pinned)) == 1
     failed = capsys.readouterr()
     assert "source SHA-256 differs from expected digest" in failed.err
     assert not failed.out
     assert output.read_bytes() == b"previous published selection\n"
+    assert len(staged) == 1
+    assert not staged[0].exists()
 
     assert (
         main((
