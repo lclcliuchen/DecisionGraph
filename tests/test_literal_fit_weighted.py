@@ -133,6 +133,33 @@ def test_weight_extremes_keep_exact_ratios_and_finite_combined_losses():
     assert tiny.baseline.loss == table["cost"]["weighted_loss"]
 
 
+def test_tiny_weighted_seed_keeps_representable_graph_gradient_and_update():
+    graph = _graph()
+    graph["nodes"].extend([
+        {"id": "scale", "op": "literal", "value": 1e308},
+        {"id": "scaled", "op": "multiply", "args": ["offset", "scale"]},
+        {"id": "certain", "op": "literal", "value": 1000},
+    ])
+    graph["outputs"].update(cost="scaled", success="certain")
+    config = _settings(1e-300, 1e200)
+    config["learning_rate"] = 5e-117
+    data = [_case("weighted", cost=1e150, success=True)]
+    fitted = fit_literals(graph, data, config)
+    ratio = Fraction(1e-300) / (Fraction(1e-300) + Fraction(1e200))
+    seed = -2 * Fraction(1e150) * ratio
+    assert float(seed) == 0
+    gradient = float(seed * Fraction(1e308))
+    assert fitted.baseline.gradient["offset"] == pytest.approx(
+        gradient, rel=1e-14, abs=0
+    )
+    assert fitted.updates
+    assert fitted.selected.parameters["offset"] == pytest.approx(
+        1e-158, rel=1e-14, abs=0
+    )
+    assert fitted.selected.loss < 1e-224
+    assert verify_literal_fit(graph, data, config, fitted.to_dict()) == fitted
+
+
 def test_selection_and_resume_measure_the_same_weighted_objective():
     graph, training, config = _graph(), _training(), _settings()
     validation = [

@@ -15,7 +15,7 @@ from typing import Any
 from .decision import DecisionGraph, EvaluationError, _with_literals
 from .experiment import ReplayMismatchError
 from .formats import encode, fields
-from .gradients import ReverseGradient, _literal_values
+from .gradients import EvaluatedGradient, ReverseGradient, _literal_values
 from .literal_fit_objective import (
     _FitLoss,
     _FitMeasurement,
@@ -284,19 +284,47 @@ def _finite_sum(terms: Sequence[float], label: str) -> float:
             raise EvaluationError(f"{label} is nonfinite") from error
 
 
-def _cotangents(
-    terms: Mapping[str, _LossInput], data: _Dataset, objective: _FitObjective
-) -> dict[str, float]:
+def _case_fit_gradient(
+    frame: EvaluatedGradient,
+    terms: Mapping[str, _LossInput],
+    data: _Dataset,
+    objective: _FitObjective,
+) -> Mapping[str, float]:
     if isinstance(objective, _FitLoss):
-        return {
+        return frame.pullback({
             name: objective.cotangent(value, data.labels)
             for name, value in terms.items()
-        }
-    return {
+        }).literals
+    exact = {
         name: objective.outputs[name].loss.weighted_cotangent(
             value, data.output_counts[name], objective.outputs[name].fraction
         )
         for name, value in terms.items()
+    }
+    usual = {name: float(value) for name, value in exact.items()}
+    primary = frame.pullback(usual).literals
+    tiny = {name: value for name, value in exact.items() if value and not usual[name]}
+    if not tiny:
+        return primary
+    return _restore_tiny_gradients(frame, primary, tiny)
+
+
+def _restore_tiny_gradients(
+    frame: EvaluatedGradient, primary: Mapping[str, float], tiny: Mapping[str, Fraction]
+) -> dict[str, float]:
+    # A seed can underflow while a downstream product with a large partial
+    # remains representable. Backpropagate a representable seed, then restore
+    # the exact weight after the graph has multiplied its partial derivatives.
+    probe = math.ulp(0.0)
+    scaled = [
+        (frame.pullback({output: probe}).literals, weight / Fraction(probe))
+        for output, weight in tiny.items()
+    ]
+    return {
+        name: float(
+            Fraction(value) + sum(Fraction(row[name]) * ratio for row, ratio in scaled)
+        )
+        for name, value in primary.items()
     }
 
 
@@ -316,12 +344,12 @@ def _point(
         terms = _loss_inputs(predicted.outputs, case, objective)
         observations.append(terms)
         try:
-            row = predicted.pullback(_cotangents(terms, data, objective))
+            row = _case_fit_gradient(predicted, terms, data, objective)
         except (EvaluationError, FormatError, OverflowError) as error:
             raise EvaluationError(
                 f"case {case.id!r} fit gradient failed: {error}"
             ) from error
-        gradients.append(row.literals)
+        gradients.append(row)
     measured = _measure_loss(observations, objective, "training loss")
     gradient = {
         name: _finite_sum(

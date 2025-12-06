@@ -93,9 +93,9 @@ class _FitLoss:
 
     def weighted_cotangent(
         self, operand: _LossInput, labels: int, fraction: Fraction
-    ) -> float:
+    ) -> Fraction:
         derivative, factor = self._derivative(operand)
-        return float(Fraction(derivative) * factor * fraction / labels)
+        return Fraction(derivative) * factor * fraction / labels
 
 
 @dataclass(frozen=True, slots=True)
