@@ -1,0 +1,23 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {"id": "delivery", "op": "input", "name": "delivery", "type": "boolean"},
+    {"id": "fee", "op": "input", "name": "fee", "type": "number"},
+    {"id": "zero", "op": "literal", "value": 0},
+    {"id": "one", "op": "literal", "value": 1},
+    {"id": "negative", "op": "literal", "value": -1},
+    {"id": "strength", "op": "literal", "value": 0},
+    {"id": "delivery_attempts", "op": "add", "args": ["one", "strength"]},
+    {"id": "attempts", "op": "select", "args": ["delivery", "delivery_attempts", "one"]},
+    {"id": "waived", "op": "equals", "args": ["fee", "zero"]},
+    {"id": "included", "op": "both", "args": ["delivery", "waived"]},
+    {"id": "direction", "op": "select", "args": ["included", "negative", "one"]},
+    {"id": "success_logit", "op": "multiply", "args": ["direction", "strength"]},
+    {"id": "success_probability", "op": "sigmoid", "args": ["success_logit"]}
+  ],
+  "outputs": {
+    "attempts": "attempts",
+    "success_logit": "success_logit",
+    "success_probability": "success_probability"
+  }
+}

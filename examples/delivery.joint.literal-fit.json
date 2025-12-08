@@ -1,0 +1,13 @@
+{
+  "schema": "ldp.literal-fit.v2",
+  "bounds": {"strength": {"lower": 0, "upper": 4}},
+  "iterations": 8,
+  "learning_rate": 0.75,
+  "loss": {
+    "kind": "weighted_outputs",
+    "outputs": {
+      "attempts": {"loss": {"kind": "mean_squared_error"}, "weight": 3},
+      "success_logit": {"loss": {"kind": "binary_log_loss"}, "weight": 1}
+    }
+  }
+}
