@@ -238,6 +238,22 @@ The same settings work with staged training and holdout replay.
 [Fit to verified delivery grades](tool-workflows.md#fit-a-workflow-success-model)
 uses actual evaluations as the labels and exports the fitted graph.
 
+### Combine objectives across graph outputs
+
+Use `"kind": "weighted_outputs"` in the fit loss and supply a positive
+weight and a loss for each named output. A component can use
+`mean_squared_error`, `huber`, or `binary_log_loss`. Each case can contain
+any subset of those labels. Every output requires at least one label in
+each supplied cohort, so training and validation optimize the same set
+of objectives.
+
+The fit computes a mean over the available labels for each output, then
+combines those means using the declared weights divided by their sum.
+The report includes each label count, mean loss, exact normalized weight
+and weighted contribution. For a complete example that learns resource
+cost and task outcome together, see
+[the delivery workflow fit](tool-workflows.md#fit-resource-use-and-task-success-together).
+
 ### Fit continuous values across fixed graph choices
 
 `fit-literals-search` takes the usual calibration settings and a

@@ -575,6 +575,40 @@ and below 0.5, respectively. Use the `success_probability` output for
 predictions. The binary loss report scores the `success_logit` output
 against the recorded contract labels.
 
+#### Fit resource use and task success together
+
+A shared graph parameter can predict both the model attempt count and the
+probability of meeting a task contract. The joint delivery fit gives the
+attempt prediction three times the weight of the binary success loss.
+The source report supplies both the resource measurement and the verified
+grade for each order.
+
+```sh
+episode=examples/delivery.workflow-episode.json
+workflow=examples/delivery.optional-fee.tool-workflow.json
+train=examples/delivery.graph-fee.tool-workflow-suite.json
+holdout=examples/delivery.graph-fee.holdout.tool-workflow-suite.json
+projection=examples/delivery.joint.workflow-case-projection.json
+graph=examples/delivery.joint.graph.json
+settings=examples/delivery.joint.literal-fit.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$train" delivery.joint.train-report.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$holdout" delivery.joint.holdout-report.json
+ldp tool-workflow-project-cases "$episode" "$workflow" "$train" \
+  delivery.joint.train-report.json "$projection" delivery.joint.train.jsonl
+ldp tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
+  delivery.joint.holdout-report.json "$projection" delivery.joint.holdout.jsonl
+ldp replay-tool-workflow-projected-cases "$episode" "$workflow" "$holdout" \
+  delivery.joint.holdout-report.json "$projection" delivery.joint.holdout.jsonl
+ldp fit-literals "$graph" delivery.joint.train.jsonl "$settings" delivery.joint.fit.json \
+  --holdout delivery.joint.holdout.jsonl
+ldp replay-literal-fit "$graph" delivery.joint.train.jsonl "$settings" delivery.joint.fit.json \
+  --holdout delivery.joint.holdout.jsonl --graph-out delivery.joint.fitted.graph.json
+```
+
+On the two holdout orders, mean squared attempt error falls from 1 to
+about 0.00411. Binary log loss falls from about 0.693 to 0.296. The
+combined held-out loss falls from about 0.923 to 0.0772.
+
 ### Compare workflows on identical cases
 
 Run `tool-workflow-compare` with the baseline and candidate programs, one
