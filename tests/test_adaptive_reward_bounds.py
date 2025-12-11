@@ -4,8 +4,14 @@ from pathlib import Path
 
 import pytest
 
+from ldp import adaptive_reward_bounds as reward_runtime
 from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_reward_bounds import adaptive_reward_bounds, main
+from ldp.adaptive_reward_bounds import (
+    RewardBoundQuery,
+    adaptive_reward_bounds,
+    adaptive_reward_bounds_many,
+    main,
+)
 from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
 from ldp.experiment import ReplayMismatch
 from ldp.formats import decode, document_hash, encode
@@ -516,3 +522,83 @@ def test_total_reward_budget_receipt_requires_the_original_budget(
     assert "differs from verified inputs" in refused.err
     assert not refused.out
     assert receipt.read_bytes() == saved
+
+
+def test_grouped_reward_bounds_share_one_exposure_and_keep_query_order(
+    plan_files, monkeypatch
+):
+    _, baseline, candidate = plan_files
+    intervals = RewardChangeIntervals.from_dict(
+        _interval_document(("stop", 0, "0", "1/4"))
+    )
+    first = RewardBoundQuery(Fraction(1, 2))
+    queries = (
+        first,
+        RewardBoundQuery(0, intervals),
+        RewardBoundQuery(Fraction(1, 4), intervals, Fraction(1, 8)),
+        first,
+    )
+    single = [
+        adaptive_reward_bounds(
+            baseline,
+            candidate,
+            reward_radius=item.reward_radius,
+            reward_intervals=item.reward_intervals,
+            total_reward_budget=item.total_reward_budget,
+        )
+        for item in queries
+    ]
+    original = reward_runtime._accumulate
+    observed = []
+
+    def accumulate(policy, sign, exposure):
+        observed.append((policy.fingerprint, sign))
+        original(policy, sign, exposure)
+
+    monkeypatch.setattr(reward_runtime, "_accumulate", accumulate)
+    report = adaptive_reward_bounds_many(
+        baseline, candidate, queries, max_state_steps=5, max_transition_terms=9
+    )
+    assert observed == [(baseline.fingerprint, -1), (candidate.fingerprint, 1)]
+    assert report["transition_terms"] == 9
+    assert report["schema"] == "ldp.adaptive-reward-bounds-queries.v2"
+    shared = {
+        field: value
+        for field, value in report.items()
+        if field not in {"schema", "queries"}
+    }
+    reconstructed = [
+        {"schema": "ldp.adaptive-reward-bounds.v2", **shared, **row}
+        for row in report["queries"]
+    ]
+    assert [encode(row) for row in reconstructed] == [encode(row) for row in single]
+    assert [row["reward_radius"] for row in report["queries"]] == [
+        "1/2",
+        "0",
+        "1/4",
+        "1/2",
+    ]
+
+
+def test_grouped_reward_bounds_identify_infeasible_query_and_bound_work(
+    plan_files, monkeypatch
+):
+    _, baseline, candidate = plan_files
+    query = RewardBoundQuery(1)
+    for outside in ((), (query,) * 65):
+        with pytest.raises(
+            FormatError, match="query count must be an integer between 1 and 64"
+        ):
+            adaptive_reward_bounds_many(baseline, candidate, outside)
+    required = RewardChangeIntervals.from_dict(
+        _interval_document(("idle", 0, "1", "1"))
+    )
+    impossible = RewardBoundQuery(0, required, 0)
+    with pytest.raises(FormatError, match="query 2: total reward budget is below"):
+        adaptive_reward_bounds_many(baseline, candidate, (query, impossible))
+    with pytest.raises(FormatError, match="query 1: reward radius must be nonnegative"):
+        adaptive_reward_bounds_many(baseline, candidate, (RewardBoundQuery(-1),))
+
+    monkeypatch.setattr(reward_runtime, "_MAX_ROW_BYTES", 1)
+    with pytest.raises(FormatError, match="query rows exceed 1 bytes"):
+        adaptive_reward_bounds_many(baseline, baseline, (query,))

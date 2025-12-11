@@ -813,6 +813,14 @@ python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
   --reward-intervals service.reward-intervals.json --total-reward-budget 1/4
 ```
 
+For several uncertainty settings on the same pair, pass a sequence of
+`RewardBoundQuery` values to `adaptive_reward_bounds_many` in
+`ldp.adaptive_reward_bounds`. The function computes discounted visit
+coefficients once. Its `queries` list follows input order, including
+repeated settings. The common fields include the nominal change and
+discounted visit coefficients. A group supports up to 64 queries and
+16 MiB of query rows. Errors in a query identify its one-based position.
+
 Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
 to inspect one decision after replaying the entire trace file. The command
 keeps the requested episode while verifying the rest of the file and

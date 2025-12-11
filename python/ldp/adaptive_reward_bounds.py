@@ -13,6 +13,7 @@ from .adaptive import _MAX_STATE_STEPS, _MAX_TRANSITION_TERMS
 from .adaptive_rollouts import AdaptiveRolloutPolicy, _load_policy
 from .experiment import ReplayMismatch
 from .formats import document_hash, encode
+from .policy import PolicyEnvironment
 from .policy_return_distribution import _rational_argument, _weighted_edges
 from .records import write_document
 from .reward_intervals import _MAX_REWARD_FIELDS, RewardChangeIntervals, RewardField
@@ -21,6 +22,7 @@ from .values import FormatError, integer
 _MAX_COMBINED_STATES = 2 * _MAX_STATE_STEPS
 _MAX_COMBINED_TERMS = 2 * _MAX_TRANSITION_TERMS
 _MAX_ROW_BYTES = 16 * 1024 * 1024
+_MAX_QUERIES = 64
 _MAX_RATIONAL_BITS = 4_096
 _ZERO = Fraction(0)
 
@@ -189,27 +191,44 @@ def _budget_offsets(
     )
 
 
-def _evaluate(
-    policy: AdaptiveRolloutPolicy,
-    exposure: _Exposure,
-    radius: Fraction,
-    overrides: dict[RewardField, tuple[Fraction, Fraction]] | None,
-    budget: Fraction | None,
-) -> dict[str, object]:
+@dataclass(frozen=True, slots=True)
+class RewardBoundQuery:
+    """Reward changes to evaluate against a fixed pair of plans."""
+
+    reward_radius: Fraction | float
+    reward_intervals: RewardChangeIntervals | None = None
+    total_reward_budget: Fraction | float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _RewardModel:
+    coefficients: dict[RewardField, Fraction]
+    rows: list[dict[str, object]]
+    nominal: Fraction
+    sensitivity: Fraction
+    state_steps: int
+    transition_terms: int
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedQuery:
+    radius: Fraction
+    overrides: dict[RewardField, tuple[Fraction, Fraction]] | None
+    budget: Fraction | None
+    binding: dict[str, object]
+
+
+def _summarize_exposure(
+    policy: AdaptiveRolloutPolicy, exposure: _Exposure
+) -> _RewardModel:
     nominal = sensitivity = _ZERO
-    lower_change = upper_change = _ZERO
-    uniform = (-radius, radius)
-    rows = []
+    rows: list[dict[str, object]] = []
     row_bytes = 0
-    for (state, action, outcome), coefficient in sorted(exposure.coefficients.items()):
+    coefficients = dict(sorted(exposure.coefficients.items()))
+    for (state, action, outcome), coefficient in coefficients.items():
         reward = policy.environment.states[state].actions[action][outcome].reward
         nominal = _bounded(nominal + _bounded(coefficient * Fraction(reward)))
         sensitivity = _bounded(sensitivity + abs(coefficient))
-        if overrides is not None and budget is None:
-            lower, upper = overrides.get((state, action, outcome), uniform)
-            first, last = _bounded(coefficient * lower), _bounded(coefficient * upper)
-            lower_change = _bounded(lower_change + min(first, last))
-            upper_change = _bounded(upper_change + max(first, last))
         row = {
             "state": state,
             "action": action,
@@ -222,42 +241,76 @@ def _evaluate(
                 f"adaptive reward coefficient rows exceed {_MAX_ROW_BYTES:,} bytes"
             )
         rows.append(row)
+    return _RewardModel(
+        coefficients,
+        rows,
+        nominal,
+        sensitivity,
+        exposure.state_steps,
+        exposure.transition_terms,
+    )
+
+
+def _prepare_query(
+    query: RewardBoundQuery, environment: PolicyEnvironment
+) -> _PreparedQuery:
+    radius = _radius(query.reward_radius)
+    budget = (
+        None
+        if query.total_reward_budget is None
+        else _radius(query.total_reward_budget, label="total reward budget")
+    )
+    specified = query.reward_intervals
+    if specified is None:
+        return _PreparedQuery(radius, None, budget, {})
+    if not isinstance(specified, RewardChangeIntervals):
+        raise FormatError("reward_intervals must be a RewardChangeIntervals document")
+    overrides = specified.resolve(environment)
+    return _PreparedQuery(
+        radius,
+        overrides,
+        budget,
+        {
+            "reward_intervals_sha256": specified.fingerprint,
+            "reward_interval_fields": len(overrides),
+        },
+    )
+
+
+def _evaluate(model: _RewardModel, query: _PreparedQuery) -> dict[str, object]:
+    radius, overrides, budget = query.radius, query.overrides, query.budget
+    uniform = (-radius, radius)
     budget_report: dict[str, object] = {}
     if budget is not None:
         lower_change, upper_change, budget_report = _budget_offsets(
-            exposure.coefficients, overrides or {}, uniform, budget
+            model.coefficients, overrides or {}, uniform, budget
         )
     elif overrides is None:
-        width = _bounded(radius * sensitivity)
+        width = _bounded(radius * model.sensitivity)
         lower_change, upper_change = -width, width
+    else:
+        lower_change = upper_change = _ZERO
+        for position, coefficient in model.coefficients.items():
+            lower, upper = overrides.get(position, uniform)
+            first, last = _bounded(coefficient * lower), _bounded(coefficient * upper)
+            lower_change = _bounded(lower_change + min(first, last))
+            upper_change = _bounded(upper_change + max(first, last))
     return {
         "reward_radius": str(radius),
-        "nominal_expected_change": str(nominal),
-        "lower_expected_change": str(_bounded(nominal + lower_change)),
-        "upper_expected_change": str(_bounded(nominal + upper_change)),
-        "absolute_coefficient_sum": str(sensitivity),
-        "coefficients": rows,
+        "lower_expected_change": str(_bounded(model.nominal + lower_change)),
+        "upper_expected_change": str(_bounded(model.nominal + upper_change)),
+        **query.binding,
         **budget_report,
     }
 
 
-def adaptive_reward_bounds(
+def _build_model(
     baseline: AdaptiveRolloutPolicy,
     candidate: AdaptiveRolloutPolicy,
     *,
-    reward_radius: Fraction | float,
-    reward_intervals: RewardChangeIntervals | None = None,
-    total_reward_budget: Fraction | float | None = None,
-    max_state_steps: int = _MAX_COMBINED_STATES,
-    max_transition_terms: int = _MAX_COMBINED_TERMS,
-) -> dict[str, object]:
-    """Bound candidate-minus-baseline expected return for shared reward intervals."""
-    radius = _radius(reward_radius)
-    budget = (
-        None
-        if total_reward_budget is None
-        else _radius(total_reward_budget, label="total reward budget")
-    )
+    max_state_steps: int,
+    max_transition_terms: int,
+) -> _RewardModel:
     state_limit = integer(
         max_state_steps,
         "adaptive reward bound state step limit",
@@ -272,35 +325,97 @@ def adaptive_reward_bounds(
     )
     if baseline.environment.fingerprint != candidate.environment.fingerprint:
         raise ReplayMismatch("adaptive plans have different environment fingerprints")
-    horizon = baseline.plan.horizon
-    if horizon != candidate.plan.horizon:
+    if baseline.plan.horizon != candidate.plan.horizon:
         raise ReplayMismatch("adaptive plans have different effective horizons")
-    overrides = None
-    uncertainty: dict[str, object] = {}
-    if reward_intervals is not None:
-        if not isinstance(reward_intervals, RewardChangeIntervals):
-            raise FormatError(
-                "reward_intervals must be a RewardChangeIntervals document"
-            )
-        overrides = reward_intervals.resolve(baseline.environment)
-        uncertainty = {
-            "reward_intervals_sha256": reward_intervals.fingerprint,
-            "reward_interval_fields": len(overrides),
-        }
-
     exposure = _Exposure(state_limit, term_limit)
     _accumulate(baseline, -1, exposure)
     _accumulate(candidate, 1, exposure)
+    return _summarize_exposure(baseline, exposure)
+
+
+def _model_binding(
+    baseline: AdaptiveRolloutPolicy,
+    candidate: AdaptiveRolloutPolicy,
+    model: _RewardModel,
+) -> dict[str, object]:
     return {
-        "schema": "ldp.adaptive-reward-bounds.v2",
         "environment_sha256": baseline.environment.fingerprint,
         "baseline_policy_sha256": baseline.fingerprint,
         "candidate_policy_sha256": candidate.fingerprint,
-        "horizon": horizon,
-        "state_steps": exposure.state_steps,
-        "transition_terms": exposure.transition_terms,
-        **uncertainty,
-        **_evaluate(baseline, exposure, radius, overrides, budget),
+        "horizon": baseline.plan.horizon,
+        "state_steps": model.state_steps,
+        "transition_terms": model.transition_terms,
+        "nominal_expected_change": str(model.nominal),
+        "absolute_coefficient_sum": str(model.sensitivity),
+        "coefficients": model.rows,
+    }
+
+
+def adaptive_reward_bounds(
+    baseline: AdaptiveRolloutPolicy,
+    candidate: AdaptiveRolloutPolicy,
+    *,
+    reward_radius: Fraction | float,
+    reward_intervals: RewardChangeIntervals | None = None,
+    total_reward_budget: Fraction | float | None = None,
+    max_state_steps: int = _MAX_COMBINED_STATES,
+    max_transition_terms: int = _MAX_COMBINED_TERMS,
+) -> dict[str, object]:
+    """Bound candidate-minus-baseline expected return for shared reward intervals."""
+    query = _prepare_query(
+        RewardBoundQuery(reward_radius, reward_intervals, total_reward_budget),
+        baseline.environment,
+    )
+    model = _build_model(
+        baseline,
+        candidate,
+        max_state_steps=max_state_steps,
+        max_transition_terms=max_transition_terms,
+    )
+    return {
+        "schema": "ldp.adaptive-reward-bounds.v2",
+        **_model_binding(baseline, candidate, model),
+        **_evaluate(model, query),
+    }
+
+
+def adaptive_reward_bounds_many(
+    baseline: AdaptiveRolloutPolicy,
+    candidate: AdaptiveRolloutPolicy,
+    queries: Sequence[RewardBoundQuery],
+    *,
+    max_state_steps: int = _MAX_COMBINED_STATES,
+    max_transition_terms: int = _MAX_COMBINED_TERMS,
+) -> dict[str, object]:
+    """Evaluate ordered reward queries using one discounted exposure calculation."""
+    integer(len(queries), "adaptive reward bound query count", 1, _MAX_QUERIES)
+    model = _build_model(
+        baseline,
+        candidate,
+        max_state_steps=max_state_steps,
+        max_transition_terms=max_transition_terms,
+    )
+    rows = []
+    row_bytes = 0
+    for ordinal, query in enumerate(queries, 1):
+        if not isinstance(query, RewardBoundQuery):
+            raise FormatError(
+                f"reward bound query {ordinal} must be a RewardBoundQuery"
+            )
+        try:
+            result = _evaluate(model, _prepare_query(query, baseline.environment))
+        except FormatError as error:
+            raise FormatError(f"reward bound query {ordinal}: {error}") from error
+        row_bytes += len(encode(result)) + 1
+        if row_bytes > _MAX_ROW_BYTES:
+            raise FormatError(
+                f"adaptive reward bound query rows exceed {_MAX_ROW_BYTES:,} bytes"
+            )
+        rows.append(result)
+    return {
+        "schema": "ldp.adaptive-reward-bounds-queries.v2",
+        **_model_binding(baseline, candidate, model),
+        "queries": rows,
     }
 
 
