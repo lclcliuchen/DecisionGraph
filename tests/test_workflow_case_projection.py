@@ -227,6 +227,62 @@ def test_real_workflow_grades_train_a_binary_decision_graph(delivery):
     assert sum(probabilities) == pytest.approx(1)
 
 
+@pytest.mark.parametrize("source", ["output", "expected_output"])
+def test_projection_omits_only_absent_optional_targets_from_real_inventory_cases(
+    source,
+):
+    episode = ToolEpisode.from_dict(_load("inventory.workflow-episode.json"))
+    workflow = ToolWorkflow.from_dict(
+        _load("inventory.availability-json.tool-workflow.json")
+    )
+    suite = ToolWorkflowSuite.from_dict(
+        _load("inventory.availability-json.tool-workflow-suite.json")
+    )
+    grade = evaluate_tool_workflow(episode, workflow, suite)
+    source_config = _projection(
+        {"product": ("input", "product")},
+        {"stock": (source, "stock"), "availability": (source, "available")},
+    )
+    strict = WorkflowCaseProjection.from_dict(source_config)
+    with pytest.raises(FormatError, match=r"unknown-two.*stock"):
+        project_tool_workflow_cases(episode, workflow, suite, strict, grade.to_dict())
+
+    source_config["targets"]["stock"]["on_missing"] = "omit"
+    request = WorkflowCaseProjection.from_dict(source_config)
+    assert request.fingerprint != strict.fingerprint
+    assert WorkflowCaseProjection.from_dict(request.to_dict()) == request
+    args = episode, workflow, suite, request, grade.to_dict()
+    projected = project_tool_workflow_cases(*args)
+    assert [item.id for item in projected.cases] == [case.id for case in suite.cases]
+    assert projected.cases[0].expected["stock"] == pytest.approx(12)
+    assert projected.cases[0].expected["availability"] is True
+    assert projected.cases[1].expected == {"stock": 6.0, "availability": False}
+    assert projected.cases[2].expected == {"availability": False}
+    assert verify_projected_workflow_cases(*args, iter(projected.cases)) == projected
+
+
+def test_missing_target_policy_needs_a_retained_label_and_valid_column_shape():
+    episode = ToolEpisode.from_dict(_load("inventory.workflow-episode.json"))
+    workflow = ToolWorkflow.from_dict(
+        _load("inventory.availability-json.tool-workflow.json")
+    )
+    suite = ToolWorkflowSuite.from_dict(
+        _load("inventory.availability-json.tool-workflow-suite.json")
+    )
+    source = evaluate_tool_workflow(episode, workflow, suite).to_dict()
+    raw = _projection({"product": ("input", "product")}, {"stock": ("output", "stock")})
+    raw["targets"]["stock"]["on_missing"] = "skip"
+    with pytest.raises(FormatError, match="on_missing must be 'omit'"):
+        WorkflowCaseProjection.from_dict(raw)
+    raw["targets"]["stock"]["on_missing"] = "omit"
+    request = WorkflowCaseProjection.from_dict(raw)
+    with pytest.raises(FormatError, match=r"unknown-two.*no projected targets"):
+        project_tool_workflow_cases(episode, workflow, suite, request, source)
+    raw["features"]["product"]["on_missing"] = "omit"
+    with pytest.raises(FormatError, match="only valid on projected targets"):
+        WorkflowCaseProjection.from_dict(raw)
+
+
 def test_projection_cli_exports_replayable_cases_and_preserves_inputs(tmp_path, capsys):
     inputs = [
         str(_EXAMPLES / file)

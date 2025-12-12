@@ -41,10 +41,16 @@ class _Source(StrEnum):
 class _Column:
     source: _Source
     name: str
+    omit_missing: bool = False
 
     @classmethod
     def from_dict(cls, raw: object) -> _Column:
-        value = fields(raw, "workflow case column", required={"source", "name"})
+        value = fields(
+            raw,
+            "workflow case column",
+            required={"source", "name"},
+            optional={"on_missing"},
+        )
         try:
             source = _Source(value["source"])
         except ValueError as error:
@@ -54,10 +60,15 @@ class _Column:
             raise FormatError(f"unknown workflow case metric {name!r}")
         if source is _Source.GRADE and name not in _GRADES:
             raise FormatError(f"unknown workflow case grade {name!r}")
-        return cls(source, name)
+        if "on_missing" in value and value["on_missing"] != "omit":
+            raise FormatError("workflow case column on_missing must be 'omit'")
+        return cls(source, name, "on_missing" in value)
 
     def to_dict(self) -> dict[str, object]:
-        return {"source": self.source, "name": self.name}
+        value: dict[str, object] = {"source": self.source, "name": self.name}
+        if self.omit_missing:
+            value["on_missing"] = "omit"
+        return value
 
 
 def _columns(raw: object, label: str, minimum: int) -> Mapping[str, _Column]:
@@ -92,6 +103,8 @@ class WorkflowCaseProjection:
             raise FormatError(
                 "workflow features require observed inputs, outputs or metrics"
             )
+        if any(column.omit_missing for column in features.values()):
+            raise FormatError("on_missing is only valid on projected targets")
         return cls(features, targets)
 
     def to_dict(self) -> dict[str, object]:
@@ -144,17 +157,22 @@ def _project_case(
         values = {}
         for alias, column in columns.items():
             origin = observed[column.source]
-            if column.name not in origin:
+            if column.name in origin:
+                values[alias] = origin[column.name]
+            elif not column.omit_missing:
                 raise FormatError(
                     f"workflow case {case.id!r} has no {column.source} {column.name!r}"
                 )
-            values[alias] = origin[column.name]
         return values
 
+    inputs = project(projection.features)
+    targets = project(projection.targets)
+    if not targets:
+        raise FormatError(f"workflow case {case.id!r} has no projected targets")
     return Case.from_dict({
         "id": case.id,
-        "inputs": project(projection.features),
-        "expected": project(projection.targets),
+        "inputs": inputs,
+        "expected": targets,
     })
 
 
