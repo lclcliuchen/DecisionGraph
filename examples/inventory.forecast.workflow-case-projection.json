@@ -1,0 +1,11 @@
+{
+  "schema": "ldp.tool-workflow-case-projection.v2",
+  "features": {
+    "product": {"source": "input", "name": "product"},
+    "quantity": {"source": "input", "name": "quantity"}
+  },
+  "targets": {
+    "estimated_stock": {"source": "output", "name": "stock", "on_missing": "omit"},
+    "availability_logit": {"source": "output", "name": "available"}
+  }
+}

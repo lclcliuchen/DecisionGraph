@@ -1,0 +1,31 @@
+{
+  "schema": "ldp.graph.v2",
+  "nodes": [
+    {"id": "product", "op": "input", "name": "product", "type": "label"},
+    {"id": "quantity", "op": "input", "name": "quantity", "type": "number"},
+    {"id": "starter", "op": "literal", "value": "starter"},
+    {"id": "sensor", "op": "literal", "value": "sensor"},
+    {"id": "zero", "op": "literal", "value": 0},
+    {"id": "one", "op": "literal", "value": 1},
+    {"id": "starter_stock", "op": "literal", "value": 8},
+    {"id": "sensor_stock", "op": "literal", "value": 8},
+    {"id": "availability_scale", "op": "literal", "value": 1},
+    {"id": "unknown_score", "op": "literal", "value": -1},
+    {"id": "is_starter", "op": "equals", "args": ["product", "starter"]},
+    {"id": "is_sensor", "op": "equals", "args": ["product", "sensor"]},
+    {"id": "known", "op": "either", "args": ["is_starter", "is_sensor"]},
+    {"id": "positive", "op": "at_least", "args": ["quantity", "one"]},
+    {"id": "can_order", "op": "both", "args": ["known", "positive"]},
+    {"id": "sensor_or_zero", "op": "select", "args": ["is_sensor", "sensor_stock", "zero"]},
+    {"id": "stock", "op": "select", "args": ["is_starter", "starter_stock", "sensor_or_zero"]},
+    {"id": "margin", "op": "subtract", "args": ["stock", "quantity"]},
+    {"id": "scaled_margin", "op": "multiply", "args": ["margin", "availability_scale"]},
+    {"id": "logit", "op": "select", "args": ["can_order", "scaled_margin", "unknown_score"]},
+    {"id": "probability", "op": "sigmoid", "args": ["logit"]}
+  ],
+  "outputs": {
+    "estimated_stock": "stock",
+    "availability_logit": "logit",
+    "availability_probability": "probability"
+  }
+}

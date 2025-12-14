@@ -1,0 +1,18 @@
+{
+  "schema": "ldp.literal-fit.v2",
+  "bounds": {
+    "starter_stock": {"lower": 0, "upper": 20},
+    "sensor_stock": {"lower": 0, "upper": 20},
+    "availability_scale": {"lower": 0, "upper": 3},
+    "unknown_score": {"lower": -6, "upper": 0}
+  },
+  "iterations": 12,
+  "learning_rate": 0.5,
+  "loss": {
+    "kind": "weighted_outputs",
+    "outputs": {
+      "estimated_stock": {"loss": {"kind": "mean_squared_error"}, "weight": 3},
+      "availability_logit": {"loss": {"kind": "binary_log_loss"}, "weight": 1}
+    }
+  }
+}

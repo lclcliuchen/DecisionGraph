@@ -1,0 +1,24 @@
+{
+  "schema": "ldp.tool-workflow-suite.v2",
+  "id": "inventory-json-availability-held",
+  "cases": [
+    {
+      "id": "starter-thirteen",
+      "inputs": {"product": "starter", "quantity": 13},
+      "expected_outputs": {"available": false, "stock": 12},
+      "expected_calls": [{"tool": "stock"}, {"tool": "eligible"}]
+    },
+    {
+      "id": "sensor-five",
+      "inputs": {"product": "sensor", "quantity": 5},
+      "expected_outputs": {"available": true, "stock": 6},
+      "expected_calls": [{"tool": "stock"}, {"tool": "eligible"}]
+    },
+    {
+      "id": "prototype-three",
+      "inputs": {"product": "prototype", "quantity": 3},
+      "expected_outputs": {"available": false},
+      "expected_calls": [{"tool": "stock", "error": "unknown_key"}]
+    }
+  ]
+}
