@@ -12,7 +12,7 @@ from pathlib import Path
 from .adaptive import _MAX_STATE_STEPS, _MAX_TRANSITION_TERMS
 from .adaptive_rollouts import AdaptiveRolloutPolicy, _load_policy
 from .experiment import ReplayMismatch
-from .formats import document_hash, encode
+from .formats import document_hash, encode, fields
 from .policy import PolicyEnvironment
 from .policy_return_distribution import _rational_argument, _weighted_edges
 from .records import write_document
@@ -23,6 +23,7 @@ _MAX_COMBINED_STATES = 2 * _MAX_STATE_STEPS
 _MAX_COMBINED_TERMS = 2 * _MAX_TRANSITION_TERMS
 _MAX_ROW_BYTES = 16 * 1024 * 1024
 _MAX_QUERIES = 64
+_QUERY_SCHEMA = "ldp.adaptive-reward-queries.v2"
 _MAX_RATIONAL_BITS = 4_096
 _ZERO = Fraction(0)
 
@@ -198,6 +199,53 @@ class RewardBoundQuery:
     reward_radius: Fraction | float
     reward_intervals: RewardChangeIntervals | None = None
     total_reward_budget: Fraction | float | None = None
+
+    @classmethod
+    def from_dict(cls, raw: object) -> RewardBoundQuery:
+        value = fields(
+            raw,
+            "reward bound query",
+            required={"reward_radius"},
+            optional={"reward_intervals", "total_reward_budget"},
+        )
+        radius = _query_fraction(value["reward_radius"], "reward radius")
+        intervals = (
+            RewardChangeIntervals.from_dict(value["reward_intervals"])
+            if "reward_intervals" in value
+            else None
+        )
+        budget = (
+            _query_fraction(value["total_reward_budget"], "total reward budget")
+            if "total_reward_budget" in value
+            else None
+        )
+        return cls(radius, intervals, budget)
+
+
+def _query_fraction(raw: object, label: str) -> Fraction:
+    if not isinstance(raw, str):
+        raise FormatError(f"{label} must be a fraction string")
+    try:
+        return _rational_argument(raw)
+    except argparse.ArgumentTypeError as error:
+        raise FormatError(f"{label} must be a bounded fraction string") from error
+
+
+def _query_document(raw: object) -> tuple[RewardBoundQuery, ...]:
+    document = fields(raw, "reward bound queries", required={"schema", "queries"})
+    if document["schema"] != _QUERY_SCHEMA:
+        raise FormatError(f"reward bound query schema must be {_QUERY_SCHEMA!r}")
+    entries = document["queries"]
+    if not isinstance(entries, list):
+        raise FormatError("reward bound queries must be an array")
+    integer(len(entries), "adaptive reward bound query count", 1, _MAX_QUERIES)
+    queries = []
+    for ordinal, raw_query in enumerate(entries, 1):
+        try:
+            queries.append(RewardBoundQuery.from_dict(raw_query))
+        except FormatError as error:
+            raise FormatError(f"reward bound query {ordinal}: {error}") from error
+    return tuple(queries)
 
 
 @dataclass(frozen=True, slots=True)
@@ -426,25 +474,40 @@ def _run(options: argparse.Namespace) -> dict[str, object]:
     baseline = (options.baseline_settings, options.baseline_plan)
     candidate = (options.candidate_settings, options.candidate_plan)
     intervals_path = options.reward_intervals
+    queries_path = options.queries
     if options.report is not None:
-        inputs = () if intervals_path is None else (intervals_path,)
-        _protect_inputs(options.report, environment, *baseline, *candidate, *inputs)
-    intervals = (
-        None
-        if intervals_path is None
-        else RewardChangeIntervals.from_dict(
-            _read_bounded_json(intervals_path, label="reward change intervals")
+        inputs = tuple(
+            path for path in (intervals_path, queries_path) if path is not None
         )
-    )
-    report = adaptive_reward_bounds(
-        _load_policy(environment, *baseline),
-        _load_policy(environment, *candidate),
-        reward_radius=options.reward_radius,
-        reward_intervals=intervals,
-        total_reward_budget=options.total_reward_budget,
-        max_state_steps=options.max_state_steps,
-        max_transition_terms=options.max_transition_terms,
-    )
+        _protect_inputs(options.report, environment, *baseline, *candidate, *inputs)
+    if queries_path is not None:
+        queries = _query_document(
+            _read_bounded_json(queries_path, label="reward bound queries")
+        )
+        report = adaptive_reward_bounds_many(
+            _load_policy(environment, *baseline),
+            _load_policy(environment, *candidate),
+            queries,
+            max_state_steps=options.max_state_steps,
+            max_transition_terms=options.max_transition_terms,
+        )
+    else:
+        intervals = (
+            None
+            if intervals_path is None
+            else RewardChangeIntervals.from_dict(
+                _read_bounded_json(intervals_path, label="reward change intervals")
+            )
+        )
+        report = adaptive_reward_bounds(
+            _load_policy(environment, *baseline),
+            _load_policy(environment, *candidate),
+            reward_radius=options.reward_radius,
+            reward_intervals=intervals,
+            total_reward_budget=options.total_reward_budget,
+            max_state_steps=options.max_state_steps,
+            max_transition_terms=options.max_transition_terms,
+        )
     if options.report is not None or options.verify_report is not None:
         sealed = {**report, "sha256": document_hash(report)}
         if options.report is not None:
@@ -476,7 +539,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "candidate_plan",
     ):
         parser.add_argument(name, type=Path)
-    parser.add_argument("--reward-radius", type=_rational_argument, required=True)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--reward-radius", type=_rational_argument)
+    inputs.add_argument(
+        "--queries",
+        type=Path,
+        help="evaluate ordered reward queries from a local JSON document",
+    )
     parser.add_argument(
         "--reward-intervals",
         type=Path,
@@ -497,6 +566,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--verify-report", type=Path, help="recompute and check a saved report"
     )
     options = parser.parse_args(argv)
+    if options.queries is not None and (
+        options.reward_intervals is not None or options.total_reward_budget is not None
+    ):
+        parser.error(
+            "--reward-intervals and --total-reward-budget require --reward-radius"
+        )
     try:
         print(encode(_run(options)))
     except (OSError, ValueError) as error:

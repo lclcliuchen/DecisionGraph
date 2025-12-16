@@ -821,6 +821,31 @@ repeated settings. The common fields include the nominal change and
 discounted visit coefficients. A group supports up to 64 queries and
 16 MiB of query rows. Errors in a query identify its one-based position.
 
+The standalone command accepts the same requests in a local JSON file.
+Each query declares `reward_radius` and can include `total_reward_budget`
+or an embedded `ldp.reward-change-intervals.v2` document under `reward_intervals`.
+
+```sh
+cat > service.reward-queries.json <<'JSON'
+{
+  "schema": "ldp.adaptive-reward-queries.v2",
+  "queries": [
+    {"reward_radius": "0"},
+    {"reward_radius": "1/2", "total_reward_budget": "1/4"},
+    {"reward_radius": "0"}
+  ]
+}
+JSON
+python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json \
+  service.scheduled.settings.json service.scheduled.json \
+  --queries service.reward-queries.json --report service.reward-queries-report.json
+python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+  examples/service.policy.adaptive.json service.adaptive.json \
+  service.scheduled.settings.json service.scheduled.json \
+  --queries service.reward-queries.json --verify-report service.reward-queries-report.json
+```
+
 Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
 to inspect one decision after replaying the entire trace file. The command
 keeps the requested episode while verifying the rest of the file and

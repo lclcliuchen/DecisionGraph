@@ -602,3 +602,88 @@ def test_grouped_reward_bounds_identify_infeasible_query_and_bound_work(
     monkeypatch.setattr(reward_runtime, "_MAX_ROW_BYTES", 1)
     with pytest.raises(FormatError, match="query rows exceed 1 bytes"):
         adaptive_reward_bounds_many(baseline, baseline, (query,))
+
+
+def test_grouped_reward_query_file_matches_api_and_replays_exact_order(
+    plan_files, tmp_path, capsys
+):
+    paths, baseline, candidate = plan_files
+    queries, receipt = tmp_path / "queries.json", tmp_path / "grouped.json"
+    one = {"reward_radius": "1/2"}
+    two = {
+        "reward_radius": "1/4",
+        "total_reward_budget": "1/8",
+        "reward_intervals": _interval_document(("stop", 0, "0", "1/4")),
+    }
+    document = {"schema": "ldp.adaptive-reward-queries.v2", "queries": [one, two, one]}
+    write_document(queries, document)
+    args = (*paths, "--queries", str(queries))
+    assert main((*args, "--report", str(receipt))) == 0
+    output = capsys.readouterr().out
+    expected = adaptive_reward_bounds_many(
+        baseline,
+        candidate,
+        tuple(RewardBoundQuery.from_dict(item) for item in document["queries"]),
+    )
+    assert output == encode(expected) + "\n"
+    assert [row["reward_radius"] for row in decode(output.encode())["queries"]] == [
+        "1/2",
+        "1/4",
+        "1/2",
+    ]
+    raw = receipt.read_bytes()
+    assert main((*args, "--verify-report", str(receipt))) == 0
+    assert capsys.readouterr().out == output
+
+    document["queries"] = [two, one, one]
+    write_document(queries, document)
+    assert main((*args, "--verify-report", str(receipt))) == 1
+    refused = capsys.readouterr()
+    assert "differs from verified inputs" in refused.err
+    assert not refused.out
+    assert receipt.read_bytes() == raw
+    with pytest.raises(SystemExit, match="2"):
+        main((*args, "--total-reward-budget", "0"))
+    assert "require --reward-radius" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("bad_query", "detail"),
+    [
+        ({"reward_radius": 0.5}, "must be a fraction string"),
+        (
+            {
+                "reward_radius": "0",
+                "total_reward_budget": "0",
+                "reward_intervals": _interval_document(("idle", 0, "1", "1")),
+            },
+            "below the required interval adjustments",
+        ),
+    ],
+)
+def test_grouped_query_failure_and_alias_leave_existing_report_intact(
+    plan_files, tmp_path, capsys, bad_query, detail
+):
+    paths, _, _ = plan_files
+    queries, receipt = tmp_path / "queries.json", tmp_path / "group.json"
+    write_document(
+        queries,
+        {
+            "schema": "ldp.adaptive-reward-queries.v2",
+            "queries": [{"reward_radius": "1/2"}, bad_query],
+        },
+    )
+    receipt.write_bytes(b"earlier grouped result\n")
+    args = (*paths, "--queries", str(queries), "--report")
+    assert main((*args, str(receipt))) == 1
+    refusal = capsys.readouterr()
+    assert "reward bound query 2" in refusal.err
+    assert detail in refusal.err
+    assert not refusal.out
+    assert receipt.read_bytes() == b"earlier grouped result\n"
+    original = queries.read_bytes()
+    alias = tmp_path / "query-alias.json"
+    alias.hardlink_to(queries)
+    assert main((*args, str(alias))) == 1
+    assert "output would overwrite input" in capsys.readouterr().err
+    assert queries.read_bytes() == original
