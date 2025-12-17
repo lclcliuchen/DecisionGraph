@@ -500,7 +500,10 @@ can also use the suite's expected outputs and replayed grading flags. The
 four counters are `model_turns`, `model_errors`, `tool_calls`, and
 `tool_errors`. Cases keep
 their original order and IDs, including cases with a failing grade. The
-export fails if any selected field is missing or is a structured value.
+export requires each selected field by default. A target with
+`"on_missing": "omit"` uses a label only when that field is present.
+Each projected case requires at least one target, and projected features
+and labels use scalar values.
 
 The delivery workflow uses one attempt to reply and an additional attempt
 when it calls the fee tool. The graph starts with a zero estimate for the
@@ -608,6 +611,39 @@ ldp replay-literal-fit "$graph" delivery.joint.train.jsonl "$settings" delivery.
 On the two holdout orders, mean squared attempt error falls from 1 to
 about 0.00411. Binary log loss falls from about 0.693 to 0.296. The
 combined held-out loss falls from about 0.923 to 0.0772.
+
+#### Fit sparse labels from inventory lookups
+
+An unknown product produces an availability answer and a recorded lookup
+error. Its response has no stock measurement. This projection keeps the
+availability label and omits the missing stock target. Each cohort provides
+two stock targets and three availability targets.
+
+```sh
+episode=examples/inventory.workflow-episode.json
+workflow=examples/inventory.availability-json.tool-workflow.json
+train=examples/inventory.availability-json.tool-workflow-suite.json
+holdout=examples/inventory.availability-json.holdout.tool-workflow-suite.json
+projection=examples/inventory.forecast.workflow-case-projection.json
+graph=examples/inventory.forecast.graph.json
+settings=examples/inventory.forecast.literal-fit.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$train" inventory.sparse.train-report.json
+ldp tool-workflow-evaluate "$episode" "$workflow" "$holdout" inventory.sparse.holdout-report.json
+ldp tool-workflow-project-cases "$episode" "$workflow" "$train" \
+  inventory.sparse.train-report.json "$projection" inventory.sparse.train.jsonl
+ldp tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
+  inventory.sparse.holdout-report.json "$projection" inventory.sparse.holdout.jsonl
+ldp replay-tool-workflow-projected-cases "$episode" "$workflow" "$holdout" \
+  inventory.sparse.holdout-report.json "$projection" inventory.sparse.holdout.jsonl
+ldp fit-literals "$graph" inventory.sparse.train.jsonl "$settings" inventory.sparse.fit.json \
+  --holdout inventory.sparse.holdout.jsonl
+ldp replay-literal-fit "$graph" inventory.sparse.train.jsonl "$settings" inventory.sparse.fit.json \
+  --holdout inventory.sparse.holdout.jsonl --graph-out inventory.sparse.fitted.graph.json
+```
+
+On the three holdout requests, stock mean squared error falls from 10 to
+about 0.0001004. Availability log loss rises from 0.123 to 0.284. With the
+declared three-to-one weights, combined loss falls from 7.531 to 0.071.
 
 ### Compare workflows on identical cases
 
