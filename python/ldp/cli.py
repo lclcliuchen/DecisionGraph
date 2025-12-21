@@ -17,6 +17,7 @@ from .adaptive import (
     solve_adaptive_policy,
     verify_adaptive_policy,
 )
+from .case_folds import partition_case_folds, verify_case_folds
 from .composition import ModuleGraph
 from .decision import DecisionGraph
 from .doubly_robust import (
@@ -177,6 +178,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     _decision_parsers(commands.add_parser)
+    _case_fold_parsers(commands.add_parser)
     _literal_fit_parsers(commands.add_parser)
     _literal_fit_search_parsers(commands.add_parser)
     _literal_fit_selection_parsers(commands.add_parser)
@@ -242,6 +244,23 @@ def _decision_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     replay.set_defaults(handler=_graph_replay)
     score.set_defaults(handler=_graph_score)
     tune.set_defaults(handler=_graph_tune)
+
+
+def _case_fold_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    make = add_parser(
+        "case-folds", help="partition cases into deterministic grouped folds"
+    )
+    replay = add_parser("replay-case-folds", help="verify a grouped case partition")
+    export = add_parser(
+        "case-fold-export", help="export one cohort from a verified fold"
+    )
+    for parser in (make, replay, export):
+        for name in ("cases", "settings", "report"):
+            parser.add_argument(name, type=Path)
+        parser.set_defaults(handler=_case_folds)
+    export.add_argument("fold", type=int, help="zero-based validation fold index")
+    export.add_argument("cohort", choices=("training", "validation"))
+    export.add_argument("output", type=Path)
 
 
 def _literal_fit_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -2963,6 +2982,30 @@ def _graph_fit_search(command: argparse.Namespace) -> dict[str, object]:
     if command.graph_out is not None:
         write_document(command.graph_out, result.selected.graph)
     return {"verified": len(result.trials), **result.summary()}
+
+
+def _case_folds(command: argparse.Namespace) -> dict[str, object]:
+    if command.command == "case-folds":
+        _protect_inputs(command.report, command.cases, command.settings)
+    elif command.command == "case-fold-export":
+        _protect_inputs(command.output, command.cases, command.settings, command.report)
+
+    cases = (case for _, case in read_records(command.cases, Case.from_dict))
+    settings = _read_tool_json(command.settings)
+    if command.command == "case-folds":
+        result = partition_case_folds(cases, settings)
+        _write_tool_document(command.report, result.to_dict(), "case fold report")
+        return result.summary()
+    result = verify_case_folds(cases, settings, _read_tool_json(command.report))
+    if command.command == "case-fold-export":
+        training, validation = result.split(command.fold)
+        cohort = training if command.cohort == "training" else validation
+        return {
+            "fold": command.fold,
+            "cohort": command.cohort,
+            "written": write_traces(command.output, cohort),
+        }
+    return {"verified": len(result.folds), **result.summary()}
 
 
 def _graph_fit_selection(command: argparse.Namespace) -> dict[str, object]:

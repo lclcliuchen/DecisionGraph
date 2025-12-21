@@ -1,9 +1,17 @@
 import copy
+import json
 
 import pytest
 
-from ldp import Case, FormatError, ReplayMismatchError
-from ldp.case_folds import CaseFoldSettings, partition_case_folds, verify_case_folds
+from ldp import (
+    Case,
+    CaseFoldSettings,
+    FormatError,
+    ReplayMismatchError,
+    partition_case_folds,
+    verify_case_folds,
+)
+from ldp.cli import main
 
 
 def _settings(*group_by, folds=3, seed=0):
@@ -154,3 +162,56 @@ def test_case_fold_input_iterator_is_bounded():
     with pytest.raises(FormatError, match="case folds exceed 128 cases"):
         partition_case_folds(more_cases(), _settings("product"))
     assert reads == 129
+
+
+def test_case_fold_cli_exports_ordered_native_cohorts_and_protects_their_source(
+    tmp_path, capsys
+):
+    dataset, settings, report, training, validation = (
+        tmp_path / name
+        for name in (
+            "cases.jsonl",
+            "settings.json",
+            "report.json",
+            "train.jsonl",
+            "validation.jsonl",
+        )
+    )
+    rows = [
+        _case("a1", "starter", target=1),
+        _case("b1", "sensor", target=2),
+        _case("a2", "starter", target=3),
+        _case("c1", "missing", target=4),
+    ]
+    dataset.write_text(
+        "".join(json.dumps(case.to_dict()) + "\n" for case in rows), encoding="utf-8"
+    )
+    settings.write_text(json.dumps(_settings("product", folds=2)), encoding="utf-8")
+    originals = list(map(str, (dataset, settings, report)))
+    assert main(["case-folds", *originals]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert main(["replay-case-folds", *originals]) == 0
+    assert json.loads(capsys.readouterr().out) == {"verified": 2, **summary}
+
+    export = ["case-fold-export", *originals, "0"]
+    alias = tmp_path / "alias.jsonl"
+    alias.hardlink_to(dataset)
+    assert main([*export, "training", str(alias)]) == 1
+    assert "overwrite input" in capsys.readouterr().err
+    assert main([*export, "training", str(training)]) == 0
+    assert main([*export, "validation", str(validation)]) == 0
+    train_rows, valid_rows = (
+        [json.loads(line) for line in path.read_bytes().splitlines()]
+        for path in (training, validation)
+    )
+    assert {row["inputs"]["product"] for row in train_rows}.isdisjoint(
+        row["inputs"]["product"] for row in valid_rows
+    )
+    assert len(train_rows) + len(valid_rows) == len(rows)
+    original = validation.read_bytes()
+    dataset.write_bytes(
+        dataset.read_bytes().replace(b'"target": 4.0', b'"target": 5.0')
+    )
+    assert main([*export, "validation", str(validation)]) == 1
+    assert "case fold source differs" in capsys.readouterr().err
+    assert validation.read_bytes() == original

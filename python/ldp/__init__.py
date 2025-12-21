@@ -6,6 +6,13 @@ from .adaptive import (
     solve_adaptive_policy,
     verify_adaptive_policy,
 )
+from .case_folds import (
+    CaseFold,
+    CaseFoldSettings,
+    GroupedCaseFolds,
+    partition_case_folds,
+    verify_case_folds,
+)
 from .composition import ModuleGraph, ModuleOrigin
 from .decision import DecisionGraph, Evaluation, EvaluationError, Step
 from .doubly_robust import (
@@ -111,6 +118,8 @@ __all__ = [
     "AdaptivePolicyReport",
     "AdaptivePolicySettings",
     "Case",
+    "CaseFold",
+    "CaseFoldSettings",
     "CategoricalPolicy",
     "DecisionGraph",
     "DoublyRobustReport",
@@ -124,6 +133,7 @@ __all__ = [
     "GradientReport",
     "GradientRequest",
     "GraphAdjoints",
+    "GroupedCaseFolds",
     "HoldoutResult",
     "HoldoutReturnPair",
     "Kind",
@@ -176,6 +186,7 @@ __all__ = [
     "optimize_policy",
     "optimize_trust_region",
     "pair_holdout_returns",
+    "partition_case_folds",
     "policy_fisher",
     "run_case",
     "run_episode",
@@ -188,6 +199,7 @@ __all__ = [
     "solve_adaptive_policy",
     "tune_literals",
     "verify_adaptive_policy",
+    "verify_case_folds",
     "verify_doubly_robust",
     "verify_episode",
     "verify_gradient_report",
