@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from hashlib import sha256
+from math import isfinite
 from typing import Any, NoReturn
 
 from .values import FormatError
@@ -12,6 +13,13 @@ from .values import FormatError
 
 def _reject_constant(name: str) -> NoReturn:
     raise FormatError(f"invalid JSON number {name}")
+
+
+def _finite_float(literal: str) -> float:
+    value = float(literal)
+    if not isfinite(value):
+        raise FormatError("JSON number is outside the finite binary64 range")
+    return value
 
 
 def _unique_object(items: Iterable[tuple[str, Any]]) -> dict[str, Any]:
@@ -23,17 +31,22 @@ def _unique_object(items: Iterable[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
-def decode(payload: bytes) -> Any:
+def _decode_json(payload: bytes, *, parse_float: Callable[[str], float]) -> Any:
     try:
         return json.loads(
             payload.decode("utf-8"),
             object_pairs_hook=_unique_object,
             parse_constant=_reject_constant,
+            parse_float=parse_float,
         )
     except FormatError:
         raise
     except (ValueError, RecursionError) as error:
         raise FormatError(f"invalid JSON: {error}") from error
+
+
+def decode(payload: bytes) -> Any:
+    return _decode_json(payload, parse_float=_finite_float)
 
 
 def encode(value: Any) -> str:

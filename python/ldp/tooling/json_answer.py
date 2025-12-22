@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from ldp.experiment import _matches_expected
-from ldp.formats import decode
+from ldp.formats import _decode_json
 from ldp.values import FormatError, Value, kind_of, scalar_fields
 
 from .output_expectations import EXACT_OUTPUT, OutputTolerance, parse_output_tolerances
@@ -88,7 +88,8 @@ class JsonAnswerContract:
         if answer is None:
             return JsonAnswerMismatch(JsonAnswerIssue.MISSING_ANSWER)
         try:
-            value = decode(answer.encode("utf-8"))
+            # Classify numeric range violations after checking JSON syntax and keys.
+            value = _decode_json(answer.encode("utf-8"), parse_float=float)
         except (FormatError, UnicodeEncodeError):
             return JsonAnswerMismatch(JsonAnswerIssue.INVALID_JSON)
         try:
