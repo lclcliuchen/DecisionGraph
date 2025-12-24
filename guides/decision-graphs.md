@@ -281,6 +281,30 @@ report includes training loss for each variant, the selected fitted
 graph, and the original and selected fitted holdout losses. It records
 evaluation errors for a failed variant or held-out scoring pass.
 
+### Group related cases into validation folds
+
+`case-folds` assigns whole groups to validation folds. Set `group_by` to
+the input fields that identify related cases and supply a fold count and
+seed. It places larger groups first into the fold with the fewest cases
+and uses the seed to order equally sized groups. The report includes
+case IDs, group fingerprints, and each output's label count per fold.
+Export uses the verified source records and preserves their order.
+
+```sh
+cases=examples/inventory.case-folds.jsonl
+settings=examples/inventory.case-fold-settings.json
+ldp case-folds "$cases" "$settings" inventory.folds.json
+ldp replay-case-folds "$cases" "$settings" inventory.folds.json
+ldp case-fold-export "$cases" "$settings" inventory.folds.json 0 training inventory.fold0.train.jsonl
+ldp case-fold-export "$cases" "$settings" inventory.folds.json 0 validation inventory.fold0.validation.jsonl
+ldp fit-literals-select examples/inventory.forecast.graph.json inventory.fold0.train.jsonl \
+  inventory.fold0.validation.jsonl examples/inventory.forecast.literal-fit.json inventory.fold0.fit.json
+```
+
+Fold 0 contains three observations of the starter product. The other four
+records form its training cohort. Each other fold similarly holds out
+whole products.
+
 ### Select a fit on a separate validation set
 
 `fit-literals-select` scores the initial graph and each accepted training

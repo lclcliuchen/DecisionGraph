@@ -1,0 +1,7 @@
+{"id":"starter-six","inputs":{"product":"starter","quantity":6},"expected":{"estimated_stock":12,"availability_logit":true}}
+{"id":"sensor-nine","inputs":{"product":"sensor","quantity":9},"expected":{"estimated_stock":6,"availability_logit":false}}
+{"id":"starter-eight","inputs":{"product":"starter","quantity":8},"expected":{"estimated_stock":12,"availability_logit":true}}
+{"id":"retired-two","inputs":{"product":"retired","quantity":2},"expected":{"estimated_stock":0,"availability_logit":false}}
+{"id":"sensor-five","inputs":{"product":"sensor","quantity":5},"expected":{"estimated_stock":6,"availability_logit":true}}
+{"id":"starter-thirteen","inputs":{"product":"starter","quantity":13},"expected":{"estimated_stock":12,"availability_logit":false}}
+{"id":"prototype-three","inputs":{"product":"prototype","quantity":3},"expected":{"availability_logit":false}}

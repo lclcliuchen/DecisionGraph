@@ -1,0 +1,6 @@
+{
+  "schema": "ldp.case-fold-settings.v2",
+  "group_by": ["product"],
+  "folds": 3,
+  "seed": 11
+}
