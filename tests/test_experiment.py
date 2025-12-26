@@ -55,6 +55,46 @@ class TestExperiment:
                 "output_accuracy": 1.0,
             }
 
+    def test_verified_score_reads_trace_once_and_identifies_graph(
+        self, tmp_path, monkeypatch
+    ):
+        trace = tmp_path / "trace.jsonl"
+        assert self.invoke("run", GRAPH, CASES, trace)[0] == 0
+        plain = json.loads(self.invoke("score", trace)[1])
+        opened = []
+        original = Path.open
+
+        def track_open(path, *args, **kwargs):
+            if path == trace:
+                opened.append(path)
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", track_open)
+        status, output, error = self.invoke("score", trace, "--verify-graph", GRAPH)
+        assert status == 0, error
+        assert opened == [trace]
+        assert json.loads(output) == {
+            **plain,
+            "verified_graph_sha256": DecisionGraph.load(GRAPH).fingerprint,
+        }
+
+    def test_verified_score_checks_unlabeled_cases_before_reporting(self, tmp_path):
+        trace = tmp_path / "trace.jsonl"
+        assert self.invoke("run", GRAPH, CASES, trace)[0] == 0
+        rows = trace.read_text().splitlines()
+        last = json.loads(rows[-1])
+        last["case"].pop("expected")
+        last["outputs"]["remaining"] += 1
+        rows[-1] = json.dumps(last)
+        trace.write_text("\n".join(rows) + "\n")
+        assert self.invoke("score", trace)[0] == 0
+        status, output, error = self.invoke(
+            "score", trace, "--verify-graph", GRAPH, "--abs-tol", "100"
+        )
+        assert (status, output) == (1, "")
+        assert f"{trace}:3:" in error
+        assert "output 'remaining' differs" in error
+
     def test_replay_reports_the_altered_step_and_line(self):
         with tempfile.TemporaryDirectory() as directory:
             trace = Path(directory) / "trace.jsonl"
@@ -68,6 +108,11 @@ class TestExperiment:
             assert code == 1
             assert f"{trace}:2" in error
             assert "step 'cost' differs" in error
+            assert self.invoke("score", trace, "--verify-graph", GRAPH) == (
+                1,
+                "",
+                error,
+            )
 
     def test_late_duplicate_case_does_not_replace_existing_trace(self):
         with tempfile.TemporaryDirectory() as directory:

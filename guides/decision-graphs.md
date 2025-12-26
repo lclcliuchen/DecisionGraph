@@ -2,6 +2,21 @@
 
 Run the examples from the repository root. [Start here](../README.md)
 
+## Verify and score in one pass
+
+```sh
+ldp run examples/admission.graph.json examples/admission.cases.jsonl admission.trace.jsonl
+ldp score admission.trace.jsonl --verify-graph examples/admission.graph.json
+```
+
+The scorer replays each record, including unlabeled cases, before comparing
+expected values. The report includes `verified_graph_sha256` alongside the
+usual scores. If replay fails, the command exits 1 and prints the trace path
+and line number to stderr without emitting partial scores. Numeric tolerances
+apply only to labels. Replay checks the recorded outputs and node values
+exactly. It cannot establish whether the original case inputs or labels
+were edited together with the trace.
+
 ## Graph and record formats
 
 A graph object uses the `ldp.graph.v2` schema. It contains a `nodes` array and an `outputs` map from result names to node IDs. References can point forward or backward in the array as long as the graph has no cycles. The compiler checks arity and scalar types before any cases are evaluated.

@@ -10,8 +10,7 @@ From an installed checkout:
 python -m pip install .
 ldp inspect examples/admission.graph.json
 ldp run examples/admission.graph.json examples/admission.cases.jsonl admission.trace.jsonl
-ldp replay examples/admission.graph.json admission.trace.jsonl
-ldp score admission.trace.jsonl
+ldp score admission.trace.jsonl --verify-graph examples/admission.graph.json
 ```
 
 Each command prints one JSON result for further processing. To run directly from the checkout, use `PYTHONPATH=python python -m ldp` in place of `ldp`. The admission example writes three cases, verifies three traces, and matches all five labeled outputs.
@@ -19,7 +18,7 @@ Each command prints one JSON result for further processing. To run directly from
 - `inspect GRAPH` reports the graph fingerprint and its input and output types.
 - `run GRAPH CASES TRACE` evaluates a JSONL file of cases. The destination is replaced only after all records are valid and written.
 - `replay GRAPH TRACE` checks the graph fingerprint and reruns each case, comparing the output names, output values, and ordered node values. It exits with status 1 for invalid or divergent records.
-- `score TRACE` reports matches for individual outputs and fully matched cases. Unlabeled cases are counted separately from the scores. Number comparisons support `--abs-tol` and `--rel-tol`, both zero by default. Use `replay` to verify the trace before reporting the scores.
+- `score TRACE` reports matches for individual outputs and fully matched cases. Unlabeled cases are counted separately from the scores. Number comparisons support `--abs-tol` and `--rel-tol`, both zero by default. Add [`--verify-graph GRAPH`](guides/decision-graphs.md#verify-and-score-in-one-pass) to check and score the same records in one pass.
 
 ## Run a local tool workflow
 

@@ -220,6 +220,12 @@ def _decision_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     replay.add_argument("trace", type=Path)
     score = add_parser("score", help="compare recorded outputs with expected values")
     score.add_argument("trace", type=Path)
+    score.add_argument(
+        "--verify-graph",
+        type=Path,
+        metavar="GRAPH",
+        help="replay each trace against this graph before counting its labels",
+    )
     score.add_argument("--abs-tol", type=float, default=0.0)
     score.add_argument("--rel-tol", type=float, default=0.0)
     tune = add_parser("tune", help="compare typed literal settings on local cases")
@@ -3081,23 +3087,31 @@ def _graph_run(command: argparse.Namespace) -> dict[str, object]:
     return {"written": write_traces(command.trace, _run(graph, command.cases))}
 
 
+def _graph_traces(path: Path, graph: DecisionGraph | None) -> Iterator[Trace]:
+    for line, trace in read_records(path, Trace.from_dict):
+        if graph is not None:
+            try:
+                verify_trace(graph, trace)
+            except ValueError as error:
+                raise FormatError(f"{path}:{line}: {error}") from error
+        yield trace
+
+
 def _graph_replay(command: argparse.Namespace) -> dict[str, object]:
-    graph = DecisionGraph.load(command.graph)
-    verified = 0
-    for line, trace in read_records(command.trace, Trace.from_dict):
-        try:
-            verify_trace(graph, trace)
-        except ValueError as error:
-            raise FormatError(f"{command.trace}:{line}: {error}") from error
-        verified += 1
-    return {"verified": verified}
+    traces = _graph_traces(command.trace, DecisionGraph.load(command.graph))
+    return {"verified": sum(1 for _ in traces)}
 
 
 def _graph_score(command: argparse.Namespace) -> Mapping[str, object]:
-    traces = (trace for _, trace in read_records(command.trace, Trace.from_dict))
-    return score_traces(
-        traces, abs_tol=command.abs_tol, rel_tol=command.rel_tol
+    graph = DecisionGraph.load(command.verify_graph) if command.verify_graph else None
+    scores = score_traces(
+        _graph_traces(command.trace, graph),
+        abs_tol=command.abs_tol,
+        rel_tol=command.rel_tol,
     ).to_dict()
+    if graph is None:
+        return scores
+    return {**scores, "verified_graph_sha256": graph.fingerprint}
 
 
 def _graph_tune(command: argparse.Namespace) -> dict[str, object]:
