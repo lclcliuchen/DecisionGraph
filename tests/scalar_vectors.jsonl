@@ -1,2 +1,3 @@
 {"id":"exp-at-zero","op":"exp","args":[0],"expected":1.0,"partials":[1.0]}
 {"id":"exp-near-zero-positive","op":"exp","args":[3.637978807091713e-12],"expected":1.000000000003638,"partials":[1.000000000003638]}
+{"id":"exp-near-zero-negative","op":"exp","args":[-3.637978807091713e-12],"expected":0.999999999996362,"partials":[0.999999999996362]}
