@@ -5,3 +5,4 @@
 {"id":"exp-negative-unit","op":"exp","args":[-1],"expected":0.36787944117144233,"partials":[0.36787944117144233]}
 {"id":"exp-positive-half","op":"exp","args":[0.5],"expected":1.6487212707001282,"partials":[1.6487212707001282]}
 {"id":"exp-negative-half","op":"exp","args":[-0.5],"expected":0.6065306597126334,"partials":[0.6065306597126334]}
+{"id":"exp-above-unit","op":"exp","args":[1.25],"expected":3.4903429574618414,"partials":[3.4903429574618414]}
