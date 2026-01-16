@@ -10,3 +10,4 @@
 {"id":"exp-moderate-positive","op":"exp","args":[5],"expected":148.4131591025766,"partials":[148.4131591025766]}
 {"id":"exp-moderate-negative","op":"exp","args":[-5],"expected":0.006737946999085467,"partials":[0.006737946999085467]}
 {"id":"exp-positive-tail","op":"exp","args":[24],"expected":26489122129.84347,"partials":[26489122129.84347]}
+{"id":"exp-negative-tail","op":"exp","args":[-24],"expected":3.775134544279098e-11,"partials":[3.775134544279098e-11]}
