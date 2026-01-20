@@ -12,3 +12,4 @@
 {"id":"exp-positive-tail","op":"exp","args":[24],"expected":26489122129.84347,"partials":[26489122129.84347]}
 {"id":"exp-negative-tail","op":"exp","args":[-24],"expected":3.775134544279098e-11,"partials":[3.775134544279098e-11]}
 {"id":"exp-near-positive-saturation","op":"exp","args":[38],"expected":3.1855931757113756e+16,"partials":[3.1855931757113756e+16]}
+{"id":"exp-near-negative-saturation","op":"exp","args":[-38],"expected":3.1391327920480296e-17,"partials":[3.1391327920480296e-17]}
