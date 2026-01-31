@@ -19,3 +19,4 @@
 {"id":"sigmoid-near-zero-negative","op":"sigmoid","args":[-3.637978807091713e-12],"expected":0.4999999999990905,"partials":[0.25]}
 {"id":"sigmoid-positive-unit","op":"sigmoid","args":[1],"expected":0.7310585786300049,"partials":[0.19661193324148185]}
 {"id":"sigmoid-negative-unit","op":"sigmoid","args":[-1],"expected":0.2689414213699951,"partials":[0.19661193324148185]}
+{"id":"sigmoid-positive-half","op":"sigmoid","args":[0.5],"expected":0.6224593312018546,"partials":[0.2350037122015945]}
