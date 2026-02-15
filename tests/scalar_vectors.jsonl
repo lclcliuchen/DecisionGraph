@@ -28,3 +28,4 @@
 {"id":"sigmoid-positive-tail","op":"sigmoid","args":[24],"expected":0.9999999999622486,"partials":[3.775134543994065e-11]}
 {"id":"sigmoid-negative-tail","op":"sigmoid","args":[-24],"expected":3.7751345441365816e-11,"partials":[3.775134543994065e-11]}
 {"id":"sigmoid-near-positive-saturation","op":"sigmoid","args":[38],"expected":1.0,"partials":[3.1391327920480296e-17]}
+{"id":"sigmoid-near-negative-saturation","op":"sigmoid","args":[-38],"expected":3.1391327920480296e-17,"partials":[3.1391327920480296e-17]}
