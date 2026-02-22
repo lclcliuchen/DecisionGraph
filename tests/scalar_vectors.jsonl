@@ -32,3 +32,4 @@
 {"id":"sigmoid-deep-negative-tail","op":"sigmoid","args":[-90],"expected":8.194012623990515e-40,"partials":[8.194012623990515e-40]}
 {"id":"softplus-at-zero","op":"softplus","args":[0],"expected":0.6931471805599453,"partials":[0.5]}
 {"id":"softplus-near-zero-positive","op":"softplus","args":[3.637978807091713e-12],"expected":0.6931471805617643,"partials":[0.5000000000009095]}
+{"id":"softplus-near-zero-negative","op":"softplus","args":[-3.637978807091713e-12],"expected":0.6931471805581263,"partials":[0.4999999999990905]}
