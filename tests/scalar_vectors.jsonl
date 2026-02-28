@@ -36,3 +36,4 @@
 {"id":"softplus-positive-unit","op":"softplus","args":[1],"expected":1.3132616875182228,"partials":[0.7310585786300049]}
 {"id":"softplus-negative-unit","op":"softplus","args":[-1],"expected":0.3132616875182228,"partials":[0.2689414213699951]}
 {"id":"softplus-positive-half","op":"softplus","args":[0.5],"expected":0.9740769841801067,"partials":[0.6224593312018546]}
+{"id":"softplus-negative-half","op":"softplus","args":[-0.5],"expected":0.4740769841801067,"partials":[0.37754066879814546]}
