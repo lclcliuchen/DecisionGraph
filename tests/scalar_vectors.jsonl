@@ -44,3 +44,4 @@
 {"id":"softplus-positive-tail","op":"softplus","args":[24],"expected":24.00000000003775,"partials":[0.9999999999622486]}
 {"id":"softplus-negative-tail","op":"softplus","args":[-24],"expected":3.7751345442078393e-11,"partials":[3.7751345441365816e-11]}
 {"id":"softplus-near-positive-saturation","op":"softplus","args":[38],"expected":38.0,"partials":[1.0]}
+{"id":"softplus-near-negative-saturation","op":"softplus","args":[-38],"expected":3.1391327920480296e-17,"partials":[3.1391327920480296e-17]}
