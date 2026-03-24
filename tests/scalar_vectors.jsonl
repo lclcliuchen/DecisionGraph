@@ -50,3 +50,4 @@
 {"id":"tanh-near-zero-positive","op":"tanh","args":[3.637978807091713e-12],"expected":3.637978807091713e-12,"partials":[1.0]}
 {"id":"tanh-near-zero-negative","op":"tanh","args":[-3.637978807091713e-12],"expected":-3.637978807091713e-12,"partials":[1.0]}
 {"id":"tanh-positive-unit","op":"tanh","args":[1],"expected":0.7615941559557649,"partials":[0.4199743416140261]}
+{"id":"tanh-negative-unit","op":"tanh","args":[-1],"expected":-0.7615941559557649,"partials":[0.4199743416140261]}
