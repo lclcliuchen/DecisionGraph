@@ -57,3 +57,4 @@
 {"id":"tanh-below-negative-unit","op":"tanh","args":[-1.25],"expected":-0.8482836399575129,"partials":[0.28041486618043265]}
 {"id":"tanh-moderate-positive","op":"tanh","args":[5],"expected":0.9999092042625951,"partials":[0.0001815832309438067]}
 {"id":"tanh-moderate-negative","op":"tanh","args":[-5],"expected":-0.9999092042625951,"partials":[0.0001815832309438067]}
+{"id":"tanh-positive-tail","op":"tanh","args":[24],"expected":1.0,"partials":[5.7006563309637406e-21]}
