@@ -60,3 +60,4 @@
 {"id":"tanh-positive-tail","op":"tanh","args":[24],"expected":1.0,"partials":[5.7006563309637406e-21]}
 {"id":"tanh-negative-tail","op":"tanh","args":[-24],"expected":-1.0,"partials":[5.7006563309637406e-21]}
 {"id":"tanh-near-positive-saturation","op":"tanh","args":[38],"expected":1.0,"partials":[3.941661874444503e-33]}
+{"id":"tanh-near-negative-saturation","op":"tanh","args":[-38],"expected":-1.0,"partials":[3.941661874444503e-33]}
