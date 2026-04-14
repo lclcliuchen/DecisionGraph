@@ -63,3 +63,4 @@
 {"id":"tanh-near-negative-saturation","op":"tanh","args":[-38],"expected":-1.0,"partials":[3.941661874444503e-33]}
 {"id":"tanh-deep-negative-tail","op":"tanh","args":[-90],"expected":-1.0,"partials":[2.6856737152846374e-78]}
 {"id":"log-small-power-of-two","op":"log","args":[2.938735877055719e-39],"expected":-88.722839111673,"partials":[3.402823669209385e+38]}
+{"id":"log-decimal-near-zero","op":"log","args":[1e-14],"expected":-32.23619130191664,"partials":[100000000000000.0]}
