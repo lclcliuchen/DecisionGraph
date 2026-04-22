@@ -68,3 +68,4 @@
 {"id":"log-large-normal","op":"log","args":[1e+80],"expected":184.20680743952366,"partials":[1e-80]}
 {"id":"log-large-power-of-two","op":"log","args":[340282366920938463463374607431768211456],"expected":88.722839111673,"partials":[2.938735877055719e-39]}
 {"id":"log-half","op":"log","args":[0.5],"expected":-0.6931471805599453,"partials":[2.0]}
+{"id":"log-quarter","op":"log","args":[0.25],"expected":-1.3862943611198906,"partials":[4.0]}
