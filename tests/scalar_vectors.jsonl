@@ -72,3 +72,4 @@
 {"id":"log-one-ulp-below-unit","op":"log","args":[0.9999999999999999],"expected":-1.1102230246251565e-16,"partials":[1.0000000000000002]}
 {"id":"log-unit","op":"log","args":[1],"expected":0.0,"partials":[1.0]}
 {"id":"log-one-ulp-above-unit","op":"log","args":[1.0000000000000002],"expected":2.2204460492503128e-16,"partials":[0.9999999999999998]}
+{"id":"log-two","op":"log","args":[2],"expected":0.6931471805599453,"partials":[0.5]}
