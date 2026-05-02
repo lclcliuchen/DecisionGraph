@@ -74,3 +74,4 @@
 {"id":"log-one-ulp-above-unit","op":"log","args":[1.0000000000000002],"expected":2.2204460492503128e-16,"partials":[0.9999999999999998]}
 {"id":"log-two","op":"log","args":[2],"expected":0.6931471805599453,"partials":[0.5]}
 {"id":"log-perfect-square","op":"log","args":[9],"expected":2.1972245773362196,"partials":[0.1111111111111111]}
+{"id":"log-irrational-input","op":"log","args":[3.141592653589793],"expected":1.1447298858494002,"partials":[0.3183098861837907]}
