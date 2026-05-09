@@ -78,3 +78,4 @@
 {"id":"log-decimal-fraction","op":"log","args":[0.1],"expected":-2.3025850929940455,"partials":[10.0]}
 {"id":"log-non-square-integer","op":"log","args":[11],"expected":2.3978952727983707,"partials":[0.09090909090909091]}
 {"id":"log-large-integer","op":"log","args":[9007199254740991],"expected":36.7368005696771,"partials":[1.1102230246251568e-16]}
+{"id":"sqrt-small-power-of-two","op":"sqrt","args":[2.938735877055719e-39],"expected":5.421010862427522e-20,"partials":[9.223372036854776e+18]}
