@@ -81,3 +81,4 @@
 {"id":"sqrt-small-power-of-two","op":"sqrt","args":[2.938735877055719e-39],"expected":5.421010862427522e-20,"partials":[9.223372036854776e+18]}
 {"id":"sqrt-decimal-near-zero","op":"sqrt","args":[1e-14],"expected":1e-07,"partials":[5000000.0]}
 {"id":"sqrt-small-normal","op":"sqrt","args":[1e-80],"expected":1e-40,"partials":[5e+39]}
+{"id":"sqrt-large-normal","op":"sqrt","args":[1e+80],"expected":1e+40,"partials":[5e-41]}
