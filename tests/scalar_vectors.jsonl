@@ -83,3 +83,4 @@
 {"id":"sqrt-small-normal","op":"sqrt","args":[1e-80],"expected":1e-40,"partials":[5e+39]}
 {"id":"sqrt-large-normal","op":"sqrt","args":[1e+80],"expected":1e+40,"partials":[5e-41]}
 {"id":"sqrt-large-power-of-two","op":"sqrt","args":[340282366920938463463374607431768211456],"expected":1.8446744073709552e+19,"partials":[2.710505431213761e-20]}
+{"id":"sqrt-half","op":"sqrt","args":[0.5],"expected":0.7071067811865476,"partials":[0.7071067811865476]}
