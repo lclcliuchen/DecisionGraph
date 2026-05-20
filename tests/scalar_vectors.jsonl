@@ -85,3 +85,4 @@
 {"id":"sqrt-large-power-of-two","op":"sqrt","args":[340282366920938463463374607431768211456],"expected":1.8446744073709552e+19,"partials":[2.710505431213761e-20]}
 {"id":"sqrt-half","op":"sqrt","args":[0.5],"expected":0.7071067811865476,"partials":[0.7071067811865476]}
 {"id":"sqrt-quarter","op":"sqrt","args":[0.25],"expected":0.5,"partials":[1.0]}
+{"id":"sqrt-one-ulp-below-unit","op":"sqrt","args":[0.9999999999999999],"expected":0.9999999999999999,"partials":[0.5]}
