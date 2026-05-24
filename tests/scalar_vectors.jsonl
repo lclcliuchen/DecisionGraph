@@ -87,3 +87,4 @@
 {"id":"sqrt-quarter","op":"sqrt","args":[0.25],"expected":0.5,"partials":[1.0]}
 {"id":"sqrt-one-ulp-below-unit","op":"sqrt","args":[0.9999999999999999],"expected":0.9999999999999999,"partials":[0.5]}
 {"id":"sqrt-unit","op":"sqrt","args":[1],"expected":1.0,"partials":[0.5]}
+{"id":"sqrt-one-ulp-above-unit","op":"sqrt","args":[1.0000000000000002],"expected":1.0,"partials":[0.49999999999999994]}
