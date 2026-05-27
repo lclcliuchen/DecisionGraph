@@ -89,3 +89,4 @@
 {"id":"sqrt-unit","op":"sqrt","args":[1],"expected":1.0,"partials":[0.5]}
 {"id":"sqrt-one-ulp-above-unit","op":"sqrt","args":[1.0000000000000002],"expected":1.0,"partials":[0.49999999999999994]}
 {"id":"sqrt-two","op":"sqrt","args":[2],"expected":1.4142135623730951,"partials":[0.3535533905932738]}
+{"id":"sqrt-perfect-square","op":"sqrt","args":[9],"expected":3.0,"partials":[0.16666666666666666]}
