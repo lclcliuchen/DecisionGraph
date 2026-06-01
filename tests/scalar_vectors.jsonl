@@ -92,3 +92,4 @@
 {"id":"sqrt-perfect-square","op":"sqrt","args":[9],"expected":3.0,"partials":[0.16666666666666666]}
 {"id":"sqrt-irrational-input","op":"sqrt","args":[3.141592653589793],"expected":1.7724538509055159,"partials":[0.28209479177387814]}
 {"id":"sqrt-decimal-fraction","op":"sqrt","args":[0.1],"expected":0.31622776601683794,"partials":[1.5811388300841895]}
+{"id":"sqrt-non-square-integer","op":"sqrt","args":[11],"expected":3.3166247903554,"partials":[0.15075567228888181]}
