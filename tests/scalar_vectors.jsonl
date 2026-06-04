@@ -94,3 +94,4 @@
 {"id":"sqrt-decimal-fraction","op":"sqrt","args":[0.1],"expected":0.31622776601683794,"partials":[1.5811388300841895]}
 {"id":"sqrt-non-square-integer","op":"sqrt","args":[11],"expected":3.3166247903554,"partials":[0.15075567228888181]}
 {"id":"sqrt-large-integer","op":"sqrt","args":[9007199254740991],"expected":94906265.62425154,"partials":[5.268356063861754e-09]}
+{"id":"add-equal-operands","op":"add","args":[2,2],"expected":4.0,"partials":[1.0,1.0]}
