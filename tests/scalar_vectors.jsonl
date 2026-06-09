@@ -97,3 +97,4 @@
 {"id":"add-equal-operands","op":"add","args":[2,2],"expected":4.0,"partials":[1.0,1.0]}
 {"id":"subtract-equal-operands","op":"subtract","args":[2,2],"expected":0.0,"partials":[1.0,-1.0]}
 {"id":"multiply-equal-operands","op":"multiply","args":[2,2],"expected":4.0,"partials":[2.0,2.0]}
+{"id":"divide-equal-operands","op":"divide","args":[2,2],"expected":1.0,"partials":[0.5,-0.5]}
