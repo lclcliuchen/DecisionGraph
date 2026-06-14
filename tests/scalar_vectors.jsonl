@@ -100,3 +100,4 @@
 {"id":"divide-equal-operands","op":"divide","args":[2,2],"expected":1.0,"partials":[0.5,-0.5]}
 {"id":"less-than-equal-operands","op":"less_than","args":[2,2],"expected":false}
 {"id":"at-least-equal-operands","op":"at_least","args":[2,2],"expected":true}
+{"id":"equals-equal-operands","op":"equals","args":[2,2],"expected":true}
