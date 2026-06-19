@@ -103,3 +103,4 @@
 {"id":"equals-equal-operands","op":"equals","args":[2,2],"expected":true}
 {"id":"add-opposite-signs","op":"add","args":[3,-3],"expected":0.0,"partials":[1.0,1.0]}
 {"id":"subtract-opposite-signs","op":"subtract","args":[3,-3],"expected":6.0,"partials":[1.0,-1.0]}
+{"id":"multiply-opposite-signs","op":"multiply","args":[3,-3],"expected":-9.0,"partials":[-3.0,3.0]}
