@@ -105,3 +105,4 @@
 {"id":"subtract-opposite-signs","op":"subtract","args":[3,-3],"expected":6.0,"partials":[1.0,-1.0]}
 {"id":"multiply-opposite-signs","op":"multiply","args":[3,-3],"expected":-9.0,"partials":[-3.0,3.0]}
 {"id":"divide-opposite-signs","op":"divide","args":[3,-3],"expected":-1.0,"partials":[-0.3333333333333333,-0.3333333333333333]}
+{"id":"less-than-opposite-signs","op":"less_than","args":[3,-3],"expected":false}
