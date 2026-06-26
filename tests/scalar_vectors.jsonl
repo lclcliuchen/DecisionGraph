@@ -107,3 +107,4 @@
 {"id":"divide-opposite-signs","op":"divide","args":[3,-3],"expected":-1.0,"partials":[-0.3333333333333333,-0.3333333333333333]}
 {"id":"less-than-opposite-signs","op":"less_than","args":[3,-3],"expected":false}
 {"id":"at-least-opposite-signs","op":"at_least","args":[3,-3],"expected":true}
+{"id":"equals-opposite-signs","op":"equals","args":[3,-3],"expected":false}
