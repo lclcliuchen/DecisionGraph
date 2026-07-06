@@ -113,3 +113,4 @@
 {"id":"multiply-negative-pair","op":"multiply","args":[-5,-2],"expected":10.0,"partials":[-2.0,-5.0]}
 {"id":"divide-negative-pair","op":"divide","args":[-5,-2],"expected":2.5,"partials":[-0.5,1.25]}
 {"id":"less-than-negative-pair","op":"less_than","args":[-5,-2],"expected":true}
+{"id":"at-least-negative-pair","op":"at_least","args":[-5,-2],"expected":false}
