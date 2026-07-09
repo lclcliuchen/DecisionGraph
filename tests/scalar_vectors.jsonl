@@ -115,3 +115,4 @@
 {"id":"less-than-negative-pair","op":"less_than","args":[-5,-2],"expected":true}
 {"id":"at-least-negative-pair","op":"at_least","args":[-5,-2],"expected":false}
 {"id":"equals-negative-pair","op":"equals","args":[-5,-2],"expected":false}
+{"id":"add-negative-numerator","op":"add","args":[-7,3],"expected":-4.0,"partials":[1.0,1.0]}
