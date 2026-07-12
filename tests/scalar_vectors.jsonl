@@ -117,3 +117,4 @@
 {"id":"equals-negative-pair","op":"equals","args":[-5,-2],"expected":false}
 {"id":"add-negative-numerator","op":"add","args":[-7,3],"expected":-4.0,"partials":[1.0,1.0]}
 {"id":"subtract-negative-numerator","op":"subtract","args":[-7,3],"expected":-10.0,"partials":[1.0,-1.0]}
+{"id":"multiply-negative-numerator","op":"multiply","args":[-7,3],"expected":-21.0,"partials":[3.0,-7.0]}
