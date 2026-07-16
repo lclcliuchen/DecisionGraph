@@ -119,3 +119,4 @@
 {"id":"subtract-negative-numerator","op":"subtract","args":[-7,3],"expected":-10.0,"partials":[1.0,-1.0]}
 {"id":"multiply-negative-numerator","op":"multiply","args":[-7,3],"expected":-21.0,"partials":[3.0,-7.0]}
 {"id":"divide-negative-numerator","op":"divide","args":[-7,3],"expected":-2.3333333333333335,"partials":[0.3333333333333333,0.7777777777777778]}
+{"id":"less-than-negative-numerator","op":"less_than","args":[-7,3],"expected":true}
