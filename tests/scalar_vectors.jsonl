@@ -123,3 +123,4 @@
 {"id":"at-least-negative-numerator","op":"at_least","args":[-7,3],"expected":false}
 {"id":"equals-negative-numerator","op":"equals","args":[-7,3],"expected":false}
 {"id":"add-zero-first","op":"add","args":[0,2],"expected":2.0,"partials":[1.0,1.0]}
+{"id":"subtract-zero-first","op":"subtract","args":[0,2],"expected":-2.0,"partials":[1.0,-1.0]}
