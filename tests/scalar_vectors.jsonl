@@ -128,3 +128,4 @@
 {"id":"divide-zero-first","op":"divide","args":[0,2],"expected":0.0,"partials":[0.5,0.0]}
 {"id":"less-than-zero-first","op":"less_than","args":[0,2],"expected":true}
 {"id":"at-least-zero-first","op":"at_least","args":[0,2],"expected":false}
+{"id":"equals-zero-first","op":"equals","args":[0,2],"expected":false}
