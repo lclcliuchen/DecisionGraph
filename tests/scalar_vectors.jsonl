@@ -130,3 +130,4 @@
 {"id":"at-least-zero-first","op":"at_least","args":[0,2],"expected":false}
 {"id":"equals-zero-first","op":"equals","args":[0,2],"expected":false}
 {"id":"add-negative-zero-first","op":"add","args":[-0.0,-4],"expected":-4.0,"partials":[1.0,1.0]}
+{"id":"subtract-negative-zero-first","op":"subtract","args":[-0.0,-4],"expected":4.0,"partials":[1.0,-1.0]}
