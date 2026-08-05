@@ -131,3 +131,4 @@
 {"id":"equals-zero-first","op":"equals","args":[0,2],"expected":false}
 {"id":"add-negative-zero-first","op":"add","args":[-0.0,-4],"expected":-4.0,"partials":[1.0,1.0]}
 {"id":"subtract-negative-zero-first","op":"subtract","args":[-0.0,-4],"expected":4.0,"partials":[1.0,-1.0]}
+{"id":"multiply-negative-zero-first","op":"multiply","args":[-0.0,-4],"expected":0.0,"partials":[-4.0,-0.0]}
