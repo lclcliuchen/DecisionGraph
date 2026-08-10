@@ -134,3 +134,4 @@
 {"id":"multiply-negative-zero-first","op":"multiply","args":[-0.0,-4],"expected":0.0,"partials":[-4.0,-0.0]}
 {"id":"divide-negative-zero-first","op":"divide","args":[-0.0,-4],"expected":0.0,"partials":[-0.25,0.0]}
 {"id":"less-than-negative-zero-first","op":"less_than","args":[-0.0,-4],"expected":false}
+{"id":"at-least-negative-zero-first","op":"at_least","args":[-0.0,-4],"expected":true}
