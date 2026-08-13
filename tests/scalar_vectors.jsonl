@@ -136,3 +136,4 @@
 {"id":"less-than-negative-zero-first","op":"less_than","args":[-0.0,-4],"expected":false}
 {"id":"at-least-negative-zero-first","op":"at_least","args":[-0.0,-4],"expected":true}
 {"id":"equals-negative-zero-first","op":"equals","args":[-0.0,-4],"expected":false}
+{"id":"add-adjacent-floats","op":"add","args":[1,1.0000000000000002],"expected":2.0,"partials":[1.0,1.0]}
