@@ -139,3 +139,4 @@
 {"id":"add-adjacent-floats","op":"add","args":[1,1.0000000000000002],"expected":2.0,"partials":[1.0,1.0]}
 {"id":"subtract-adjacent-floats","op":"subtract","args":[1,1.0000000000000002],"expected":-2.220446049250313e-16,"partials":[1.0,-1.0]}
 {"id":"multiply-adjacent-floats","op":"multiply","args":[1,1.0000000000000002],"expected":1.0000000000000002,"partials":[1.0000000000000002,1.0]}
+{"id":"divide-adjacent-floats","op":"divide","args":[1,1.0000000000000002],"expected":0.9999999999999998,"partials":[0.9999999999999998,-0.9999999999999996]}
