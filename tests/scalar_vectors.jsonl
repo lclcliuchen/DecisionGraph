@@ -145,3 +145,4 @@
 {"id":"equals-adjacent-floats","op":"equals","args":[1,1.0000000000000002],"expected":false}
 {"id":"add-decimal-inputs","op":"add","args":[0.1,0.3],"expected":0.4,"partials":[1.0,1.0]}
 {"id":"subtract-decimal-inputs","op":"subtract","args":[0.1,0.3],"expected":-0.19999999999999998,"partials":[1.0,-1.0]}
+{"id":"multiply-decimal-inputs","op":"multiply","args":[0.1,0.3],"expected":0.03,"partials":[0.3,0.1]}
