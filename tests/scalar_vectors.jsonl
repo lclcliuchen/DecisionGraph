@@ -150,3 +150,4 @@
 {"id":"less-than-decimal-inputs","op":"less_than","args":[0.1,0.3],"expected":true}
 {"id":"at-least-decimal-inputs","op":"at_least","args":[0.1,0.3],"expected":false}
 {"id":"equals-decimal-inputs","op":"equals","args":[0.1,0.3],"expected":false}
+{"id":"add-small-second-argument","op":"add","args":[4,1.4551915228366852e-11],"expected":4.000000000014552,"partials":[1.0,1.0]}
