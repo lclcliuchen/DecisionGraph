@@ -152,3 +152,4 @@
 {"id":"equals-decimal-inputs","op":"equals","args":[0.1,0.3],"expected":false}
 {"id":"add-small-second-argument","op":"add","args":[4,1.4551915228366852e-11],"expected":4.000000000014552,"partials":[1.0,1.0]}
 {"id":"subtract-small-second-argument","op":"subtract","args":[4,1.4551915228366852e-11],"expected":3.999999999985448,"partials":[1.0,-1.0]}
+{"id":"multiply-small-second-argument","op":"multiply","args":[4,1.4551915228366852e-11],"expected":5.820766091346741e-11,"partials":[1.4551915228366852e-11,4.0]}
