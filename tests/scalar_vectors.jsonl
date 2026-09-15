@@ -156,3 +156,4 @@
 {"id":"divide-small-second-argument","op":"divide","args":[4,1.4551915228366852e-11],"expected":274877906944.0,"partials":[68719476736.0,-1.888946593147858e+22]}
 {"id":"less-than-small-second-argument","op":"less_than","args":[4,1.4551915228366852e-11],"expected":false}
 {"id":"at-least-small-second-argument","op":"at_least","args":[4,1.4551915228366852e-11],"expected":true}
+{"id":"equals-small-second-argument","op":"equals","args":[4,1.4551915228366852e-11],"expected":false}
