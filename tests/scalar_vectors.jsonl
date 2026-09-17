@@ -157,3 +157,4 @@
 {"id":"less-than-small-second-argument","op":"less_than","args":[4,1.4551915228366852e-11],"expected":false}
 {"id":"at-least-small-second-argument","op":"at_least","args":[4,1.4551915228366852e-11],"expected":true}
 {"id":"equals-small-second-argument","op":"equals","args":[4,1.4551915228366852e-11],"expected":false}
+{"id":"add-large-second-argument","op":"add","args":[1,18014398509481984],"expected":1.8014398509481984e+16,"partials":[1.0,1.0]}
