@@ -160,3 +160,4 @@
 {"id":"add-large-second-argument","op":"add","args":[1,18014398509481984],"expected":1.8014398509481984e+16,"partials":[1.0,1.0]}
 {"id":"subtract-large-second-argument","op":"subtract","args":[1,18014398509481984],"expected":-1.8014398509481984e+16,"partials":[1.0,-1.0]}
 {"id":"multiply-large-second-argument","op":"multiply","args":[1,18014398509481984],"expected":1.8014398509481984e+16,"partials":[1.8014398509481984e+16,1.0]}
+{"id":"divide-large-second-argument","op":"divide","args":[1,18014398509481984],"expected":5.551115123125783e-17,"partials":[5.551115123125783e-17,-3.0814879110195774e-33]}
