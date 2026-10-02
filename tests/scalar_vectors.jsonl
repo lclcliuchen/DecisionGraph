@@ -166,3 +166,4 @@
 {"id":"equals-large-second-argument","op":"equals","args":[1,18014398509481984],"expected":false}
 {"id":"add-binary-fractions","op":"add","args":[-0.125,0.375],"expected":0.25,"partials":[1.0,1.0]}
 {"id":"subtract-binary-fractions","op":"subtract","args":[-0.125,0.375],"expected":-0.5,"partials":[1.0,-1.0]}
+{"id":"multiply-binary-fractions","op":"multiply","args":[-0.125,0.375],"expected":-0.046875,"partials":[0.375,-0.125]}
