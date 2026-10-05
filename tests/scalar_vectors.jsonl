@@ -168,3 +168,4 @@
 {"id":"subtract-binary-fractions","op":"subtract","args":[-0.125,0.375],"expected":-0.5,"partials":[1.0,-1.0]}
 {"id":"multiply-binary-fractions","op":"multiply","args":[-0.125,0.375],"expected":-0.046875,"partials":[0.375,-0.125]}
 {"id":"divide-binary-fractions","op":"divide","args":[-0.125,0.375],"expected":-0.3333333333333333,"partials":[2.6666666666666665,0.8888888888888888]}
+{"id":"less-than-binary-fractions","op":"less_than","args":[-0.125,0.375],"expected":true}
