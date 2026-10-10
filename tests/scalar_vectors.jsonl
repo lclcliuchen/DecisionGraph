@@ -171,3 +171,4 @@
 {"id":"less-than-binary-fractions","op":"less_than","args":[-0.125,0.375],"expected":true}
 {"id":"at-least-binary-fractions","op":"at_least","args":[-0.125,0.375],"expected":false}
 {"id":"equals-binary-fractions","op":"equals","args":[-0.125,0.375],"expected":false}
+{"id":"add-distinct-large-integers","op":"add","args":[4503599627370496,4503599627370495],"expected":9007199254740991.0,"partials":[1.0,1.0]}
