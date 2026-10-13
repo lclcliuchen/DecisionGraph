@@ -173,3 +173,4 @@
 {"id":"equals-binary-fractions","op":"equals","args":[-0.125,0.375],"expected":false}
 {"id":"add-distinct-large-integers","op":"add","args":[4503599627370496,4503599627370495],"expected":9007199254740991.0,"partials":[1.0,1.0]}
 {"id":"subtract-distinct-large-integers","op":"subtract","args":[4503599627370496,4503599627370495],"expected":1.0,"partials":[1.0,-1.0]}
+{"id":"multiply-distinct-large-integers","op":"multiply","args":[4503599627370496,4503599627370495],"expected":2.0282409603651666e+31,"partials":[4503599627370495.0,4503599627370496.0]}
