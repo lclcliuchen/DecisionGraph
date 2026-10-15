@@ -174,3 +174,4 @@
 {"id":"add-distinct-large-integers","op":"add","args":[4503599627370496,4503599627370495],"expected":9007199254740991.0,"partials":[1.0,1.0]}
 {"id":"subtract-distinct-large-integers","op":"subtract","args":[4503599627370496,4503599627370495],"expected":1.0,"partials":[1.0,-1.0]}
 {"id":"multiply-distinct-large-integers","op":"multiply","args":[4503599627370496,4503599627370495],"expected":2.0282409603651666e+31,"partials":[4503599627370495.0,4503599627370496.0]}
+{"id":"divide-distinct-large-integers","op":"divide","args":[4503599627370496,4503599627370495],"expected":1.0000000000000002,"partials":[2.2204460492503136e-16,-2.220446049250314e-16]}
