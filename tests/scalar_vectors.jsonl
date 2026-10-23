@@ -179,3 +179,4 @@
 {"id":"at-least-distinct-large-integers","op":"at_least","args":[4503599627370496,4503599627370495],"expected":true}
 {"id":"equals-distinct-large-integers","op":"equals","args":[4503599627370496,4503599627370495],"expected":false}
 {"id":"both-boolean-true-and-true","op":"both","args":[true,true],"expected":true}
+{"id":"either-boolean-true-and-true","op":"either","args":[true,true],"expected":true}
