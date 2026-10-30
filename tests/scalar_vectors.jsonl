@@ -183,3 +183,4 @@
 {"id":"equals-boolean-true-and-true","op":"equals","args":[true,true],"expected":true}
 {"id":"both-boolean-true-and-false","op":"both","args":[true,false],"expected":false}
 {"id":"either-boolean-true-and-false","op":"either","args":[true,false],"expected":true}
+{"id":"equals-boolean-true-and-false","op":"equals","args":[true,false],"expected":false}
