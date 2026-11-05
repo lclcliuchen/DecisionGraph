@@ -187,3 +187,4 @@
 {"id":"both-boolean-false-and-true","op":"both","args":[false,true],"expected":false}
 {"id":"either-boolean-false-and-true","op":"either","args":[false,true],"expected":true}
 {"id":"equals-boolean-false-and-true","op":"equals","args":[false,true],"expected":false}
+{"id":"both-boolean-false-and-false","op":"both","args":[false,false],"expected":false}
