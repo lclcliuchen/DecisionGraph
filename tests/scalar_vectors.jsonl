@@ -189,3 +189,4 @@
 {"id":"equals-boolean-false-and-true","op":"equals","args":[false,true],"expected":false}
 {"id":"both-boolean-false-and-false","op":"both","args":[false,false],"expected":false}
 {"id":"either-boolean-false-and-false","op":"either","args":[false,false],"expected":false}
+{"id":"equals-boolean-false-and-false","op":"equals","args":[false,false],"expected":true}
