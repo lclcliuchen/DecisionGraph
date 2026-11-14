@@ -192,3 +192,4 @@
 {"id":"equals-boolean-false-and-false","op":"equals","args":[false,false],"expected":true}
 {"id":"negate-false","op":"negate","args":[false],"expected":true}
 {"id":"select-right-signed-numbers","op":"select","args":[false,1,-2],"expected":-2}
+{"id":"select-right-fractional-threshold","op":"select","args":[false,0.0,0.125],"expected":0.125}
