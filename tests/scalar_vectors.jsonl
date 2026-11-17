@@ -194,3 +194,4 @@
 {"id":"select-right-signed-numbers","op":"select","args":[false,1,-2],"expected":-2}
 {"id":"select-right-fractional-threshold","op":"select","args":[false,0.0,0.125],"expected":0.125}
 {"id":"select-right-boolean-values","op":"select","args":[false,false,true],"expected":true}
+{"id":"select-right-unicode-labels","op":"select","args":[false,"通过","保留"],"expected":"保留"}
