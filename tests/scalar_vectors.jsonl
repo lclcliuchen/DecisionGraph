@@ -201,3 +201,4 @@
 {"id":"select-left-fractional-threshold","op":"select","args":[true,0.0,0.125],"expected":0.0}
 {"id":"select-left-boolean-values","op":"select","args":[true,false,true],"expected":false}
 {"id":"select-left-unicode-labels","op":"select","args":[true,"通过","保留"],"expected":"通过"}
+{"id":"select-left-empty-label","op":"select","args":[true,"","open"],"expected":""}
