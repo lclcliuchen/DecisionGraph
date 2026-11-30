@@ -202,3 +202,4 @@
 {"id":"select-left-boolean-values","op":"select","args":[true,false,true],"expected":false}
 {"id":"select-left-unicode-labels","op":"select","args":[true,"通过","保留"],"expected":"通过"}
 {"id":"select-left-empty-label","op":"select","args":[true,"","open"],"expected":""}
+{"id":"equals-matching-labels","op":"equals","args":["go","go"],"expected":true}
