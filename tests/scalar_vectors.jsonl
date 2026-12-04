@@ -204,3 +204,4 @@
 {"id":"select-left-empty-label","op":"select","args":[true,"","open"],"expected":""}
 {"id":"equals-matching-labels","op":"equals","args":["go","go"],"expected":true}
 {"id":"equals-case-sensitive-labels","op":"equals","args":["Go","go"],"expected":false}
+{"id":"equals-combined-and-decomposed","op":"equals","args":["é","é"],"expected":false}
