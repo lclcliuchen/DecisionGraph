@@ -205,3 +205,4 @@
 {"id":"equals-matching-labels","op":"equals","args":["go","go"],"expected":true}
 {"id":"equals-case-sensitive-labels","op":"equals","args":["Go","go"],"expected":false}
 {"id":"equals-combined-and-decomposed","op":"equals","args":["é","é"],"expected":false}
+{"id":"equals-significant-space","op":"equals","args":["open","open "],"expected":false}
