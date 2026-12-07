@@ -386,3 +386,20 @@ episode, termination flag, and ordinary step traces. Replay reruns the
 episode and compares the ordered evidence. Scoring counts only visited
 steps. It reports how many episodes terminated and grades their executed
 steps using the recorded labels. Use replay before scoring a saved trace.
+
+## Check scalar operations
+
+From the source checkout, run
+`PYTHONPATH=python python -m pytest -q tests/test_scalar_vectors.py`.
+To inspect a single operation, add a filter such as `-k sigmoid`.
+Each row of `tests/scalar_vectors.jsonl` defines the typed arguments to one
+operation and the expected value. The runner builds a graph, serializes its
+trace to JSON, reads it back, verifies replay and scores its answer.
+
+The numeric references use decimal arithmetic with 110 significant digits
+on the exact binary inputs, rounded to binary64 for storage. The tests
+allow a relative error of `2e-14` and zero absolute error. This keeps a
+nonzero derivative in a saturation tail distinguishable from zero.
+The optional `partials` array lists derivatives in argument order. Each
+entry is checked separately using a unit input direction and a unit
+output weight. Boolean and label results use exact comparisons.
