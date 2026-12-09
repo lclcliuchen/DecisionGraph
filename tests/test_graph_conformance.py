@@ -7,7 +7,7 @@ from itertools import product
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     Case,
     DecisionGraph,
     EvaluationError,
@@ -48,7 +48,7 @@ def _quote_spec(gain, bias, cap, *, frozen_routes=False):
     base_selector = "member_route" if frozen_routes else "eligible"
     quote_selector = "quote_route" if frozen_routes else "below_cap"
     spec = {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "outputs": outputs,
         "nodes": [
             _op("settled", "select", quote_selector, "unbounded", "cap"),
@@ -293,7 +293,7 @@ def test_trace_replay_preserves_signed_zero_without_changing_numerical_scoring(
     negative, location
 ):
     graph = DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             _input("units", "quantity"),
             _literal("ratio", -1 if negative else 1),

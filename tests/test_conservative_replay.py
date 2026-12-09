@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from ldp.policy import PolicyEnvironment
-from ldp.values import FormatError
+from decisiongraph.policy import PolicyEnvironment
+from decisiongraph.values import FormatError
 
 try:
     import torch
@@ -18,7 +18,7 @@ except ModuleNotFoundError as error:
     torch = None
 
 if torch is not None:
-    from ldp.neural import (
+    from decisiongraph.neural import (
         AdaptiveReplaySettings,
         AdaptiveReplayTrainer,
         ConservativeReplayCheckpoint,

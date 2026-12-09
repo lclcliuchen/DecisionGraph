@@ -4,26 +4,26 @@ from pathlib import Path
 
 import pytest
 
-from ldp import adaptive_reward_bounds as reward_runtime
-from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_reward_bounds import (
+from decisiongraph import adaptive_reward_bounds as reward_runtime
+from decisiongraph.adaptive import AdaptivePolicySettings, solve_adaptive_policy
+from decisiongraph.adaptive_reward_bounds import (
     RewardBoundQuery,
     adaptive_reward_bounds,
     adaptive_reward_bounds_many,
     main,
 )
-from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
-from ldp.experiment import ReplayMismatch
-from ldp.formats import decode, document_hash, encode
-from ldp.policy import PolicyEnvironment
-from ldp.records import write_document
-from ldp.reward_intervals import RewardChangeInterval, RewardChangeIntervals
-from ldp.values import FormatError
+from decisiongraph.adaptive_rollouts import AdaptiveRolloutPolicy
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.formats import decode, document_hash, encode
+from decisiongraph.policy import PolicyEnvironment
+from decisiongraph.records import write_document
+from decisiongraph.reward_intervals import RewardChangeInterval, RewardChangeIntervals
+from decisiongraph.values import FormatError
 
 
 def _environment_document(discount=0.5, *, unused_reward=False):
     document = {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "loop",
         "horizon": 4,
         "discount": discount,
@@ -188,14 +188,14 @@ def test_reward_bounds_reject_invalid_pairs_radii_and_work_limits():
 def test_reward_bounds_limit_fraction_field_and_serialized_record_sizes(monkeypatch):
     baseline, candidate = _plans(_environment())
     with monkeypatch.context() as patch:
-        patch.setattr("ldp.adaptive_reward_bounds._MAX_RATIONAL_BITS", 4)
+        patch.setattr("decisiongraph.adaptive_reward_bounds._MAX_RATIONAL_BITS", 4)
         with pytest.raises(FormatError, match="4-bit rational limit"):
             adaptive_reward_bounds(baseline, candidate, reward_radius=Fraction(1, 2))
     with monkeypatch.context() as patch:
-        patch.setattr("ldp.adaptive_reward_bounds._MAX_REWARD_FIELDS", 1)
+        patch.setattr("decisiongraph.adaptive_reward_bounds._MAX_REWARD_FIELDS", 1)
         with pytest.raises(FormatError, match="exceed 1 reward fields"):
             adaptive_reward_bounds(baseline, candidate, reward_radius=0)
-    monkeypatch.setattr("ldp.adaptive_reward_bounds._MAX_ROW_BYTES", 1)
+    monkeypatch.setattr("decisiongraph.adaptive_reward_bounds._MAX_ROW_BYTES", 1)
     with pytest.raises(FormatError, match="coefficient rows exceed 1 bytes"):
         adaptive_reward_bounds(baseline, candidate, reward_radius=0)
 
@@ -263,7 +263,7 @@ def test_reward_bound_save_protects_inputs_and_keeps_prior_report_on_plan_error(
 
 def _interval_document(*entries):
     return {
-        "schema": "ldp.reward-change-intervals.v2",
+        "schema": "decisiongraph.reward-change-intervals.v2",
         "intervals": [
             {
                 "state": "loop",
@@ -369,7 +369,7 @@ def test_reward_interval_bounds_reject_invalid_and_unknown_fields(
             baseline, candidate, reward_radius=0, reward_intervals=wrong
         )
     for limit in (1, 8):
-        monkeypatch.setattr("ldp.reward_intervals._MAX_INTERVAL_ROW_BYTES", limit)
+        monkeypatch.setattr("decisiongraph.reward_intervals._MAX_INTERVAL_ROW_BYTES", limit)
         with pytest.raises(
             FormatError, match=f"reward interval rows exceed {limit} bytes"
         ):
@@ -561,14 +561,14 @@ def test_grouped_reward_bounds_share_one_exposure_and_keep_query_order(
     )
     assert observed == [(baseline.fingerprint, -1), (candidate.fingerprint, 1)]
     assert report["transition_terms"] == 9
-    assert report["schema"] == "ldp.adaptive-reward-bounds-queries.v2"
+    assert report["schema"] == "decisiongraph.adaptive-reward-bounds-queries.v2"
     shared = {
         field: value
         for field, value in report.items()
         if field not in {"schema", "queries"}
     }
     reconstructed = [
-        {"schema": "ldp.adaptive-reward-bounds.v2", **shared, **row}
+        {"schema": "decisiongraph.adaptive-reward-bounds.v2", **shared, **row}
         for row in report["queries"]
     ]
     assert [encode(row) for row in reconstructed] == [encode(row) for row in single]
@@ -615,7 +615,7 @@ def test_grouped_reward_query_file_matches_api_and_replays_exact_order(
         "total_reward_budget": "1/8",
         "reward_intervals": _interval_document(("stop", 0, "0", "1/4")),
     }
-    document = {"schema": "ldp.adaptive-reward-queries.v2", "queries": [one, two, one]}
+    document = {"schema": "decisiongraph.adaptive-reward-queries.v2", "queries": [one, two, one]}
     write_document(queries, document)
     args = (*paths, "--queries", str(queries))
     assert main((*args, "--report", str(receipt))) == 0
@@ -669,7 +669,7 @@ def test_grouped_query_failure_and_alias_leave_existing_report_intact(
     write_document(
         queries,
         {
-            "schema": "ldp.adaptive-reward-queries.v2",
+            "schema": "decisiongraph.adaptive-reward-queries.v2",
             "queries": [{"reward_radius": "1/2"}, bad_query],
         },
     )

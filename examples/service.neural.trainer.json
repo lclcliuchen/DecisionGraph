@@ -1,7 +1,7 @@
 {
-  "schema": "ldp.neural-trainer.v2",
+  "schema": "decisiongraph.neural-trainer.v2",
   "actor": {
-    "schema": "ldp.neural-actor.v2",
+    "schema": "decisiongraph.neural-actor.v2",
     "features": [{"name": "load", "type": "number", "scale": 2}],
     "actions": ["allocate", "defer"],
     "hidden": [8, 8]

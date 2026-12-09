@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.experiment import ReplayMismatchError
-from ldp.formats import encode
-from ldp.tooling import (
+from decisiongraph.cli import main
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.formats import encode
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
@@ -16,8 +16,8 @@ from ldp.tooling import (
     propose_tool_workflow_batches,
     verify_tool_workflow_batch_optimization,
 )
-from ldp.tooling import workflow_batch_optimization as optimizer
-from ldp.values import FormatError
+from decisiongraph.tooling import workflow_batch_optimization as optimizer
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -124,7 +124,7 @@ def test_redirects_branches_and_error_edges_without_reusing_step_ids():
 
 def test_proposal_order_conforms_to_explicit_bound_and_preserves_input_message():
     document = {
-        "schema": "ldp.tool-workflow.v2",
+        "schema": "decisiongraph.tool-workflow.v2",
         "start": "first",
         "inputs": {"product": "label"},
         "input_message": ["Order for ", {"input": "product"}],

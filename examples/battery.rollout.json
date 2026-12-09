@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.rollout.v2",
+  "schema": "decisiongraph.rollout.v2",
   "state": {"stored": "remaining"},
   "terminal": "empty"
 }

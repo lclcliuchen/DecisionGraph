@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from ldp import FormatError, PolicyEnvironment, ReplayMismatch
-from ldp.cli import main
-from ldp.policy_records import PolicyEpisode
-from ldp.records import read_records, write_traces
+from decisiongraph import FormatError, PolicyEnvironment, ReplayMismatch
+from decisiongraph.cli import main
+from decisiongraph.policy_records import PolicyEpisode
+from decisiongraph.records import read_records, write_traces
 
 try:
     import torch
@@ -21,14 +21,14 @@ except ModuleNotFoundError as error:
     torch = None
 
 if torch is not None:
-    from ldp.neural import (
+    from decisiongraph.neural import (
         PolicyTrainer,
         ReplayBuffer,
         ReplayCheckpoint,
         ReplayTrainer,
         TrainerSpec,
     )
-    from ldp.neural import replay_buffer as replay_storage
+    from decisiongraph.neural import replay_buffer as replay_storage
 
 pytestmark = pytest.mark.skipif(
     torch is None, reason="optional PyTorch backend is not installed"
@@ -420,7 +420,7 @@ def test_cli_replay_append_bounds_records_without_limiting_the_total(
     ]
     budget = 2048
     monkeypatch.setattr(
-        "ldp.policy_trace_source._MAX_TRACE_RECORD_BYTES", budget, raising=False
+        "decisiongraph.policy_trace_source._MAX_TRACE_RECORD_BYTES", budget, raising=False
     )
     trace.write_bytes(b"".join(line.ljust(budget) + b"\r\n" for line in raw))
     assert trace.stat().st_size > budget

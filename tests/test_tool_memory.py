@@ -13,11 +13,11 @@ from threading import Barrier
 
 import pytest
 
-from ldp.cli import main
-from ldp.decision import DecisionGraph
-from ldp.experiment import ReplayMismatch
-from ldp.formats import document_hash
-from ldp.tooling import (
+from decisiongraph.cli import main
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.formats import document_hash
+from decisiongraph.tooling import (
     FixtureTransport,
     MemoryEmbeddingTable,
     MemoryFeedback,
@@ -32,23 +32,23 @@ from ldp.tooling import (
     run_tool_episode,
     verify_tool_episode,
 )
-from ldp.tooling import memory_store as storage
-from ldp.tooling.evaluation import evaluate_tools
-from ldp.tooling.evaluation_data import (
+from decisiongraph.tooling import memory_store as storage
+from decisiongraph.tooling.evaluation import evaluate_tools
+from decisiongraph.tooling.evaluation_data import (
     PromptSearchSettings,
     ToolCase,
     ToolReplyCache,
     ToolSuite,
 )
-from ldp.tooling.memory_evaluation import (
+from decisiongraph.tooling.memory_evaluation import (
     learn_frozen_prompt_training,
     learn_tool_evaluation,
 )
-from ldp.tooling.prompt_search_checkpoint import (
+from decisiongraph.tooling.prompt_search_checkpoint import (
     iter_tool_prompt_optimization,
     iter_tool_prompt_search,
 )
-from ldp.values import FormatError
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -59,7 +59,7 @@ def _read(name: str):
 
 def _fixture(*replies):
     return FixtureTransport.from_dict({
-        "schema": "ldp.tool-fixture.v2",
+        "schema": "decisiongraph.tool-fixture.v2",
         "steps": [{"reply": reply} for reply in replies],
     })
 
@@ -606,9 +606,9 @@ def test_memory_ignores_failed_calls_and_preserves_unrelated_database(tmp_path):
         connection.execute("INSERT INTO existing VALUES (4)")
     original = other.read_bytes()
     store = MemoryStore(other)
-    with pytest.raises(FormatError, match="not a supported LDP tool memory database"):
+    with pytest.raises(FormatError, match="not a supported DecisionGraph tool memory database"):
         store.learn(source, transcript, MemoryFeedback("label", 1.0))
-    with pytest.raises(FormatError, match="not a supported LDP tool memory database"):
+    with pytest.raises(FormatError, match="not a supported DecisionGraph tool memory database"):
         store.select(source)
     assert other.read_bytes() == original
 
@@ -681,7 +681,7 @@ def test_memory_cli_learns_searches_runs_and_replays(tmp_path, capsys):
 
 def _embedding_rows(*items):
     return {
-        "schema": "ldp.tool-memory-embeddings.v1",
+        "schema": "decisiongraph.tool-memory-embeddings.v1",
         "model": "catalog-intents-test-v1",
         "dimensions": 2,
         "vectors": [
@@ -728,8 +728,8 @@ def test_offline_semantic_paraphrase_retrieves_verified_usable_memory(tmp_path):
     original = store.path.read_bytes()
     lexical = store.select(target, RetrievalLimits(1))
     semantic = store.select(target, RetrievalLimits(1), embeddings=table)
-    assert lexical.to_dict()["schema"] == "ldp.tool-memory-selection.v2"
-    assert semantic.to_dict()["schema"] == "ldp.tool-memory-selection.v3"
+    assert lexical.to_dict()["schema"] == "decisiongraph.tool-memory-selection.v2"
+    assert semantic.to_dict()["schema"] == "decisiongraph.tool-memory-selection.v3"
     assert (
         lexical.matches[0].entry.demonstration.episode_fingerprint
         == distractor.fingerprint

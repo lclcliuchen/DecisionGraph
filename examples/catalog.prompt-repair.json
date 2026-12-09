@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.tool-prompt-repair.v2",
+  "schema": "decisiongraph.tool-prompt-repair.v2",
   "model_turn_budget": 32,
   "tool_call_budget": 32,
   "max_candidates": 3

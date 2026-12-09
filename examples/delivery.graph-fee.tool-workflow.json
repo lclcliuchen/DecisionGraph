@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.tool-workflow.v2",
+  "schema": "decisiongraph.tool-workflow.v2",
   "start": "route",
   "inputs": {"delivery": "boolean", "price": "number", "fee": "number"},
   "input_message": [
@@ -12,7 +12,7 @@
       "id": "route",
       "condition": {
         "graph": {
-          "schema": "ldp.graph.v2",
+          "schema": "decisiongraph.graph.v2",
           "nodes": [
             {"id": "delivery", "op": "input", "name": "delivery", "type": "boolean"},
             {"id": "fee", "op": "input", "name": "fee", "type": "number"},

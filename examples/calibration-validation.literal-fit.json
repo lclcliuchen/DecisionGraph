@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.literal-fit.v2",
+  "schema": "decisiongraph.literal-fit.v2",
   "bounds": {"gain": {"lower": -16, "upper": 16}},
   "iterations": 4,
   "learning_rate": 0.25

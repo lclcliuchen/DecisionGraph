@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from ldp.decision import DecisionGraph
-from ldp.formats import decode, encode
-from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
-from ldp.policy_trace_corpus import PolicyTraceCorpus, main
-from ldp.records import write_document, write_traces
-from ldp.values import FormatError
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.formats import decode, encode
+from decisiongraph.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
+from decisiongraph.policy_trace_corpus import PolicyTraceCorpus, main
+from decisiongraph.records import write_document, write_traces
+from decisiongraph.values import FormatError
 
 _MANIFEST = (
     Path(__file__).resolve().parents[1] / "examples/service.neural-on-policy.json"
@@ -24,7 +24,7 @@ def _environment():
         for action in ("allocate", "defer", "hold")
     }
     return {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "intake",
         "horizon": 3,
         "discount": 0.7,
@@ -52,7 +52,7 @@ def _environment():
 def scalar_source(tmp_path):
     logits = {"allocate": 0.0, "defer": -32.0, "hold": -1000.0}
     graph_document = {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "load", "op": "input", "name": "load", "type": "number"},
             *(
@@ -154,7 +154,7 @@ def _expected_counts(policy):
 
 def _masked_source(tmp_path):
     torch = pytest.importorskip("torch")
-    from ldp.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
+    from decisiongraph.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
 
     settings = decode(_MANIFEST.read_bytes())["trainer"]
     domain_document = {
@@ -247,7 +247,7 @@ def test_coverage_limits_rows_and_replays_entire_source(
     scalar_source, monkeypatch, capsys
 ):
     corpus, traces, paths = scalar_source
-    monkeypatch.setattr("ldp.policy_trace_coverage._MAX_COVERAGE_ROWS", 9)
+    monkeypatch.setattr("decisiongraph.policy_trace_coverage._MAX_COVERAGE_ROWS", 9)
     args = ("coverage", *map(str, paths))
     assert main(args) == 1
     assert "exceeds 9 action and outcome rows" in capsys.readouterr().err

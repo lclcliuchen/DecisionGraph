@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from ldp.doubly_robust import DoublyRobustSettings
-from ldp.formats import decode
-from ldp.neural_off_policy import main
-from ldp.policy import PolicyEnvironment
-from ldp.records import write_document, write_traces
+from decisiongraph.doubly_robust import DoublyRobustSettings
+from decisiongraph.formats import decode
+from decisiongraph.neural_off_policy import main
+from decisiongraph.policy import PolicyEnvironment
+from decisiongraph.records import write_document, write_traces
 
 _MANIFEST = (
     Path(__file__).resolve().parents[1] / "examples/service.neural-on-policy.json"
@@ -20,7 +20,7 @@ _MANIFEST = (
 @pytest.fixture
 def robust_sources(tmp_path):
     torch = pytest.importorskip("torch")
-    from ldp.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
+    from decisiongraph.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
 
     fixture = decode(_MANIFEST.read_bytes())
     raw_domain = fixture["holdout"][0]["domain"]
@@ -137,7 +137,7 @@ def test_neural_dr_matches_independent_weighted_model_residuals(robust_sources, 
     assert report["model_expected_return"] == pytest.approx(float(ordinary_reference))
     assert report["target_graph_sha256"] == target.fingerprint
     saved = decode(paths[-1].read_bytes())
-    assert saved["schema"] == "ldp.doubly-robust-report.v2"
+    assert saved["schema"] == "decisiongraph.doubly-robust-report.v2"
     for episode in saved["episodes"]:
         value = float(residuals[episode["seed"]])
         assert episode["weighted_residual"]["value"] == pytest.approx(value)

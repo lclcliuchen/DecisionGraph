@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.tool-prompt-search.v2",
+  "schema": "decisiongraph.tool-prompt-search.v2",
   "candidates": [
     {
       "id": "use-catalog",

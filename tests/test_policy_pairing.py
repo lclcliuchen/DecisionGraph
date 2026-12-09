@@ -3,8 +3,8 @@ from dataclasses import replace
 
 import pytest
 
-from ldp import PolicyEpisode, PolicyStep, ReplayMismatchError, pair_holdout_returns
-from ldp.policy_batch import PolicyBatchObservation, _Job
+from decisiongraph import PolicyEpisode, PolicyStep, ReplayMismatchError, pair_holdout_returns
+from decisiongraph.policy_batch import PolicyBatchObservation, _Job
 
 
 def _observation(policy, replicate, value, environment="shift", *, seed=None):

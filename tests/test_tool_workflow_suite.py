@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from ldp import FormatError, ReplayMismatchError
-from ldp.formats import encode
-from ldp.tooling import (
+from decisiongraph import FormatError, ReplayMismatchError
+from decisiongraph.formats import encode
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,

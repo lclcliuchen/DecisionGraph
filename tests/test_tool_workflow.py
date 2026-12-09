@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from ldp import FormatError, ReplayMismatchError
-from ldp.formats import encode
-from ldp.tooling import (
+from decisiongraph import FormatError, ReplayMismatchError
+from decisiongraph.formats import encode
+from decisiongraph.tooling import (
     StopReason,
     ToolEpisode,
     ToolWorkflow,
@@ -16,7 +16,7 @@ from ldp.tooling import (
     verify_tool_episode,
     verify_tool_workflow,
 )
-from ldp.tooling.tools import ToolError
+from decisiongraph.tooling.tools import ToolError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 

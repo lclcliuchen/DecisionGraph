@@ -10,9 +10,9 @@ from unittest.mock import patch
 
 import pytest
 
-from ldp import FormatError, ReplayMismatch
-from ldp.cli import main
-from ldp.tooling import (
+from decisiongraph import FormatError, ReplayMismatch
+from decisiongraph.cli import main
+from decisiongraph.tooling import (
     ChatCompletionsTransport,
     FixtureTransport,
     ModelError,
@@ -23,7 +23,7 @@ from ldp.tooling import (
     run_tool_episode,
     verify_tool_episode,
 )
-from ldp.tooling.tools import ToolResult, ToolSpec
+from decisiongraph.tooling.tools import ToolResult, ToolSpec
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 EPISODE = EXAMPLES / "catalog.tool-episode.json"
@@ -351,7 +351,7 @@ class TestToolEpisode:
 
     def test_request_limit_stops_before_sending_any_bytes(self):
         transport = Probe()
-        with patch("ldp.tooling.episode.MAX_REQUEST_BYTES", 1):
+        with patch("decisiongraph.tooling.episode.MAX_REQUEST_BYTES", 1):
             trace = run_tool_episode(self.episode, transport)
             assert trace.stop_reason == StopReason.REQUEST_LIMIT
             assert transport.requests == []
@@ -482,7 +482,7 @@ class TestChatCompletions:
         with (
             patch.dict(
                 "os.environ",
-                {"LDP_TOOL_TEST_TOKEN": "fixture-key", "OPENAI_API_KEY": "unused"},
+                {"DecisionGraph_TOOL_TEST_TOKEN": "fixture-key", "OPENAI_API_KEY": "unused"},
             ),
             server_with((200, envelope(reply(text="Loopback ready.")), {})) as (
                 base,
@@ -499,7 +499,7 @@ class TestChatCompletions:
                 "--base-url",
                 base,
                 "--api-key-env",
-                "LDP_TOOL_TEST_TOKEN",
+                "DecisionGraph_TOOL_TEST_TOKEN",
                 "--timeout",
                 "2",
             ])

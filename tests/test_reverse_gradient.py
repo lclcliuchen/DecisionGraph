@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     DecisionGraph,
     EvaluationError,
     FormatError,
@@ -16,9 +16,9 @@ from ldp import (
     evaluate_gradient,
     verify_gradient_report,
 )
-from ldp.cli import main
-from ldp.composition import ModuleGraph
-from ldp.gradients import LiteralGradient
+from decisiongraph.cli import main
+from decisiongraph.composition import ModuleGraph
+from decisiongraph.gradients import LiteralGradient
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 ROUTING = EXAMPLES / "routing.gradient.graph.json"
@@ -175,7 +175,7 @@ def test_compiled_plan_supports_shared_module_literals():
 
 def _switch_graph():
     return DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "x", "op": "input", "name": "x", "type": "number"},
             {"id": "choose", "op": "input", "name": "choose", "type": "boolean"},
@@ -215,7 +215,7 @@ def test_realized_branch_guard_skips_inactive_outputs_and_rejects_ties():
 
 def test_inactive_singular_arm_and_zero_weight_have_zero_gradient():
     graph = DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "x", "op": "input", "name": "coordinate", "type": "number"},
             {"id": "choose", "op": "input", "name": "choose", "type": "boolean"},
@@ -236,7 +236,7 @@ def test_inactive_singular_arm_and_zero_weight_have_zero_gradient():
 
 def test_alias_cotangents_accumulate_deterministically_and_reject_overflow():
     graph = DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "input", "op": "input", "name": "constant", "type": "number"},
             {"id": "constant", "op": "literal", "value": 3},
@@ -296,7 +296,7 @@ def test_cli_report_replay_and_tamper(tmp_path, capsys):
 
 
 def test_gradient_request_rejects_duplicate_cases_and_oversize_work(monkeypatch):
-    from ldp import gradient_report
+    from decisiongraph import gradient_report
 
     declaration, raw = _documents()
     request = GradientRequest.from_dict(raw)

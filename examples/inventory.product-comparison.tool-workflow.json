@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.tool-workflow.v2",
+  "schema": "decisiongraph.tool-workflow.v2",
   "start": "primary_stock",
   "inputs": {"primary": "label", "alternate": "label"},
   "steps": [

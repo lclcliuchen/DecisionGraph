@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from ldp.doubly_robust import DoublyRobustSettings
-from ldp.formats import decode, document_hash
-from ldp.neural_off_policy import main
-from ldp.off_policy import OffPolicySettings
-from ldp.policy import PolicyDistribution
-from ldp.records import write_document, write_traces
+from decisiongraph.doubly_robust import DoublyRobustSettings
+from decisiongraph.formats import decode, document_hash
+from decisiongraph.neural_off_policy import main
+from decisiongraph.off_policy import OffPolicySettings
+from decisiongraph.policy import PolicyDistribution
+from decisiongraph.records import write_document, write_traces
 
 _MANIFEST = (
     Path(__file__).resolve().parents[1] / "examples/service.neural-on-policy.json"
@@ -21,7 +21,7 @@ _MANIFEST = (
 @pytest.fixture
 def audited_actors(tmp_path):
     torch = pytest.importorskip("torch")
-    from ldp.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
+    from decisiongraph.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
 
     example = decode(_MANIFEST.read_bytes())
     domain_document = example["holdout"][0]["domain"]
@@ -266,7 +266,7 @@ def test_neural_off_policy_read_cap_and_input_alias(
     assert paths[3].read_bytes() == baseline
     assert capsys.readouterr().err
 
-    monkeypatch.setattr("ldp.neural_off_policy._MAX_TRACE_BYTES", 32)
+    monkeypatch.setattr("decisiongraph.neural_off_policy._MAX_TRACE_BYTES", 32)
     assert main(("estimate", *map(str, paths), "--behavior-domain")) == 1
     assert "behavior traces exceed 32 bytes" in capsys.readouterr().err
     assert not paths[-1].exists()

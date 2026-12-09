@@ -3,24 +3,24 @@ from pathlib import Path
 
 import pytest
 
-from ldp import DecisionGraph, fit_literals
-from ldp.cli import main
-from ldp.experiment import ReplayMismatchError
-from ldp.tooling import (
+from decisiongraph import DecisionGraph, fit_literals
+from decisiongraph.cli import main
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
     evaluate_tool_workflow,
 )
-from ldp.tooling.workflow_case_projection import (
+from decisiongraph.tooling.workflow_case_projection import (
     WorkflowCaseProjection,
     project_tool_workflow_cases,
     verify_projected_workflow_cases,
 )
-from ldp.values import FormatError
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
-_SCHEMA = "ldp.tool-workflow-case-projection.v2"
+_SCHEMA = "decisiongraph.tool-workflow-case-projection.v2"
 
 
 def _load(name):

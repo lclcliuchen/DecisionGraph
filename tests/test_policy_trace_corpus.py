@@ -7,16 +7,16 @@ from pathlib import Path
 
 import pytest
 
-from ldp import policy_trace_corpus
-from ldp.decision import DecisionGraph
-from ldp.experiment import ReplayMismatch
-from ldp.formats import decode, encode
-from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
-from ldp.policy_corpus import PolicyCorpusFilter
-from ldp.policy_records import PolicyEpisode
-from ldp.policy_trace_corpus import PolicyTraceCorpus, main
-from ldp.records import read_records, write_document
-from ldp.values import FormatError
+from decisiongraph import policy_trace_corpus
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.formats import decode, encode
+from decisiongraph.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
+from decisiongraph.policy_corpus import PolicyCorpusFilter
+from decisiongraph.policy_records import PolicyEpisode
+from decisiongraph.policy_trace_corpus import PolicyTraceCorpus, main
+from decisiongraph.records import read_records, write_document
+from decisiongraph.values import FormatError
 
 _MANIFEST = Path(__file__).resolve().parents[1] / "examples/service.policy-batch.json"
 
@@ -331,7 +331,7 @@ def test_cli_checks_excluded_source_and_preserves_files(
     assert main(("select", *inputs, str(output), "--min-seed", "999")) == 1
     assert "selection contains no episodes" in capsys.readouterr().err
     assert output.read_bytes() == before
-    assert not list(tmp_path.glob(".ldp-trace-*"))
+    assert not list(tmp_path.glob(".decisiongraph-trace-*"))
 
     broken = episodes[-1].to_dict()
     broken["discounted_return"] = 1234
@@ -341,7 +341,7 @@ def test_cli_checks_excluded_source_and_preserves_files(
 
     def verify(policy, episode):
         if episode.id == episodes[-1].id:
-            staged.extend(tmp_path.glob(".ldp-trace-*"))
+            staged.extend(tmp_path.glob(".decisiongraph-trace-*"))
             assert output.read_bytes() == before
         original(policy, episode)
 
@@ -387,7 +387,7 @@ def test_cli_source_digest_pin_preserves_selection_after_valid_crlf_rewrite(
     def verify(policy, episode):
         original(policy, episode)
         if episode.id == episodes[-1].id:
-            staged.extend(tmp_path.glob(".ldp-trace-*"))
+            staged.extend(tmp_path.glob(".decisiongraph-trace-*"))
 
     with monkeypatch.context() as patch:
         patch.setattr(PolicyDistribution, "verify", verify)
@@ -470,7 +470,7 @@ def test_cli_source_digest_pin_applies_to_neural_trace_bindings(
     use_domain,
 ):
     pytest.importorskip("torch")
-    from ldp.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
+    from decisiongraph.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
 
     _, raw_environment, _, environment, _ = sample
     settings = _MANIFEST.with_name("service.neural.trainer.json")

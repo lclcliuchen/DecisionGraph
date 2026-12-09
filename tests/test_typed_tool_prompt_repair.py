@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from ldp.experiment import ReplayMismatchError
-from ldp.tooling import run_tool_episode
-from ldp.tooling.evaluation import ToolReplyCache, ToolSuite, evaluate_tools
-from ldp.tooling.prompt_repair import (
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.tooling import run_tool_episode
+from decisiongraph.tooling.evaluation import ToolReplyCache, ToolSuite, evaluate_tools
+from decisiongraph.tooling.prompt_repair import (
     PromptIssue,
     PromptRepairSettings,
     propose_tool_prompts,
@@ -28,7 +28,7 @@ def _suite(id_, product, value, *, arguments=True):
     if arguments:
         contract["arguments"] = {"key": product}
     return ToolSuite.from_dict({
-        "schema": "ldp.tool-suite.v2",
+        "schema": "decisiongraph.tool-suite.v2",
         "id": id_,
         "cases": [
             {
@@ -74,7 +74,7 @@ def _trace(episode, product):
 
 def _settings():
     return PromptRepairSettings.from_dict({
-        "schema": "ldp.tool-prompt-repair.v2",
+        "schema": "decisiongraph.tool-prompt-repair.v2",
         "model_turn_budget": 20,
         "tool_call_budget": 16,
     })

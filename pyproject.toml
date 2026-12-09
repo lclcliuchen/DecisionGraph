@@ -3,7 +3,7 @@ build-backend = "setuptools.build_meta"
 requires = ["setuptools>=77"]
 
 [project]
-name = "ldp"
+name = "decisiongraph"
 version = "2.0.0"
 description = "Local decision graphs, replayable tool episodes, and differentiable policy training"
 readme = "README.md"
@@ -17,13 +17,13 @@ neural = ["torch>=2.6"]
 test = ["pytest>=9"]
 
 [project.scripts]
-ldp = "ldp.cli:main"
+decisiongraph = "decisiongraph.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["python"]
 
 [tool.setuptools.package-data]
-ldp = ["py.typed"]
+decisiongraph = ["py.typed"]
 
 [tool.pytest.ini_options]
 minversion = "9.0"

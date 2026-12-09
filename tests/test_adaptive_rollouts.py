@@ -7,21 +7,21 @@ from random import Random
 
 import pytest
 
-from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_rollouts import AdaptiveRolloutPolicy, compare_adaptive_rollouts, main
-from ldp.experiment import ReplayMismatch
-from ldp.formats import decode, document_hash, encode
-from ldp.policy import PolicyEnvironment
-from ldp.policy_records import MAX_POLICY_SEED, PolicyEpisode
-from ldp.records import write_document, write_traces
-from ldp.values import FormatError
+from decisiongraph.adaptive import AdaptivePolicySettings, solve_adaptive_policy
+from decisiongraph.adaptive_rollouts import AdaptiveRolloutPolicy, compare_adaptive_rollouts, main
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.formats import decode, document_hash, encode
+from decisiongraph.policy import PolicyEnvironment
+from decisiongraph.policy_records import MAX_POLICY_SEED, PolicyEpisode
+from decisiongraph.records import write_document, write_traces
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 def _environment(actions, *, discount=1.0):
     return PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "loop",
         "horizon": 4,
         "discount": discount,
@@ -263,7 +263,7 @@ def test_adaptive_cli_bounds_episode_count_for_verification(
     _, _, args = adaptive_files
     assert main(("sample", *args, "--count", "3")) == 0
     capsys.readouterr()
-    monkeypatch.setattr("ldp.cli._MAX_SAMPLED_EPISODES", 2)
+    monkeypatch.setattr("decisiongraph.cli._MAX_SAMPLED_EPISODES", 2)
     assert main(("verify", *args)) == 1
     failure = capsys.readouterr()
     assert "exceeds 2 episodes" in failure.err
@@ -305,7 +305,7 @@ def test_adaptive_comparison_pairs_seeds_and_checks_both_raw_sources(
         expected_source_sha256=left,
         expected_candidate_source_sha256=right,
     )
-    assert report["schema"] == "ldp.adaptive-policy-trace-comparison.v2"
+    assert report["schema"] == "decisiongraph.adaptive-policy-trace-comparison.v2"
     assert report["horizon"] == 2
     assert report["paired_episodes"] == 2
     assert [item["seed"] for item in report["pairs"]] == [0, 3]
@@ -533,7 +533,7 @@ def test_adaptive_explain_command_verifies_full_source_before_selecting(
     assert main(arguments) == 0
     response = decode(capsys.readouterr().out.encode())
     assert response["episode_id"] == "episode-1"
-    assert response["schema"] == "ldp.adaptive-policy-episode-explanation.v2"
+    assert response["schema"] == "decisiongraph.adaptive-policy-episode-explanation.v2"
     assert response["source_trace_sha256"] == digest
     assert [step["step"] for step in response["steps"]] == [0]
 

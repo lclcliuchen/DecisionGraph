@@ -4,16 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from ldp import policy_risk_bounds
-from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
-from ldp.decision import DecisionGraph
-from ldp.formats import decode, encode
-from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
-from ldp.policy_return_distribution import policy_return_distribution
-from ldp.policy_risk_bounds import bound_return_cdf, bound_return_cdf_many, main
-from ldp.records import write_document
-from ldp.values import FormatError
+from decisiongraph import policy_risk_bounds
+from decisiongraph.adaptive import AdaptivePolicySettings, solve_adaptive_policy
+from decisiongraph.adaptive_rollouts import AdaptiveRolloutPolicy
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.formats import decode, encode
+from decisiongraph.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
+from decisiongraph.policy_return_distribution import policy_return_distribution
+from decisiongraph.policy_risk_bounds import bound_return_cdf, bound_return_cdf_many, main
+from decisiongraph.records import write_document
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -22,7 +22,7 @@ def _cycle(steps, *, discount=0.5, options=None):
     if options is None:
         options = ((-1, "cycle", 1), (1, "cycle", 1))
     environment = PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "cycle",
         "discount": discount,
         "horizon": steps,
@@ -137,7 +137,7 @@ def test_grid_service_covers_both_graph_actions():
 
 def test_grid_service_binds_actual_masked_neural_probabilities(tmp_path, capsys):
     pytest.importorskip("torch")
-    from ldp.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
+    from decisiongraph.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
 
     environment = decode((_EXAMPLES / "service.policy.environment.json").read_bytes())
     domain_values = {
@@ -198,7 +198,7 @@ def test_cdf_checks_grid_and_runtime_limits():
 
 def test_adaptive_cdf_uses_the_sealed_action_for_each_state_and_step():
     environment = PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "loop",
         "discount": 1,
         "horizon": 4,
@@ -301,13 +301,13 @@ def test_risk_cli_orders_thresholds_and_preserves_the_single_report_schema(capsy
     args = [str(graph), str(environment), "--grid-step", "1/8"]
     assert main([*args, "--threshold=-1/2"]) == 0
     single = decode(capsys.readouterr().out.encode())
-    assert single["schema"] == "ldp.policy-return-cdf-bounds.v2"
+    assert single["schema"] == "decisiongraph.policy-return-cdf-bounds.v2"
     assert (
         main([*args, "--threshold", "1/3", "--threshold=-1/2", "--threshold", "1/3"])
         == 0
     )
     multiple = decode(capsys.readouterr().out.encode())
-    assert multiple["schema"] == "ldp.policy-return-cdf-reports.v2"
+    assert multiple["schema"] == "decisiongraph.policy-return-cdf-reports.v2"
     rows = multiple["reports"]
     assert [item["threshold"] for item in rows] == ["1/3", "-1/2", "1/3"]
     assert rows[0] == rows[2]

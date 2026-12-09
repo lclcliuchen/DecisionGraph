@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     Case,
     DecisionGraph,
     EvaluationError,
@@ -13,14 +13,14 @@ from ldp import (
     search_literal_fits,
     verify_literal_fit_search,
 )
-from ldp.cli import main
+from decisiongraph.cli import main
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 def _settings(*names):
     return {
-        "schema": "ldp.literal-fit.v2",
+        "schema": "decisiongraph.literal-fit.v2",
         "bounds": {name: {"lower": -10, "upper": 10} for name in names},
         "iterations": 8,
         "learning_rate": 0.5,
@@ -28,12 +28,12 @@ def _settings(*names):
 
 
 def _sweep(**axes):
-    return {"schema": "ldp.sweep.v2", "literals": axes}
+    return {"schema": "decisiongraph.sweep.v2", "literals": axes}
 
 
 def _graph():
     return {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "input", "op": "input", "name": "x", "type": "number"},
             {"id": "linear", "op": "literal", "value": False},
@@ -93,7 +93,7 @@ def test_hybrid_fit_selects_a_regime_by_training_and_scores_frozen_holdout():
 
 def test_invalid_numeric_regime_is_reported_and_a_valid_alternative_can_win():
     graph = {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "domain", "op": "literal", "value": -1},
             {"id": "gain", "op": "literal", "value": 0},
@@ -137,7 +137,7 @@ def test_search_rejects_overlap_and_excess_variants_and_keeps_the_baseline_on_ti
 def test_holdout_domain_failure_keeps_the_frozen_choice(selected_domain):
     baseline_domain = 4 - selected_domain
     graph = {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "input", "op": "input", "name": "x", "type": "number"},
             {"id": "domain", "op": "literal", "value": baseline_domain},

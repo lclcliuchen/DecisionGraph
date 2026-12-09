@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from ldp.experiment import ReplayMismatchError
-from ldp.tooling import (
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.tooling import (
     ExpectedToolResult,
     ToolEpisode,
     ToolWorkflow,
@@ -15,13 +15,13 @@ from ldp.tooling import (
     evaluate_tool_workflow,
     run_tool_episode,
 )
-from ldp.tooling.evaluation import (
+from decisiongraph.tooling.evaluation import (
     ToolReplyCache,
     ToolSuite,
     evaluate_tools,
     verify_tool_evaluation,
 )
-from ldp.values import FormatError
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -152,7 +152,7 @@ def test_invalid_json_arguments_only_match_an_unrestricted_error_contract(invent
     cache = ToolReplyCache._capture((trace,))
     contract = {"tool": "stock", "error": "invalid_arguments"}
     document = {
-        "schema": "ldp.tool-suite.v2",
+        "schema": "decisiongraph.tool-suite.v2",
         "id": "invalid-stock-arguments",
         "cases": [
             {

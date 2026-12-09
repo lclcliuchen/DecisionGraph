@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.policy-batch.v2",
+  "schema": "decisiongraph.policy-batch.v2",
   "seed": 19,
   "repetitions": 4,
   "batch_size": 1,
@@ -9,7 +9,7 @@
     {
       "id": "baseline",
       "graph": {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
           {
             "id": "load",
@@ -58,7 +58,7 @@
     {
       "id": "load-aware",
       "graph": {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
           {
             "id": "load",
@@ -109,7 +109,7 @@
     {
       "id": "weekday",
       "environment": {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "request",
         "horizon": 2,
         "discount": 0.8,
@@ -165,7 +165,7 @@
     {
       "id": "surge",
       "environment": {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "request",
         "horizon": 2,
         "discount": 0.8,
@@ -233,7 +233,7 @@
     {
       "id": "weekend",
       "environment": {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "request",
         "horizon": 2,
         "discount": 0.6,

@@ -5,7 +5,7 @@ from fractions import Fraction
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     Case,
     DecisionGraph,
     EvaluationError,
@@ -14,12 +14,12 @@ from ldp import (
     select_literal_fit,
     verify_literal_fit_selection,
 )
-from ldp.cli import main
+from decisiongraph.cli import main
 
 
 def _constant():
     return {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [{"id": "gain", "op": "literal", "value": 0}],
         "outputs": {"prediction": "gain"},
     }
@@ -27,7 +27,7 @@ def _constant():
 
 def _logarithm():
     return {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "gain", "op": "literal", "value": 0},
             {"id": "x", "op": "input", "name": "x", "type": "number"},
@@ -40,7 +40,7 @@ def _logarithm():
 
 def _settings(*, iterations=4, learning_rate=0.25):
     return {
-        "schema": "ldp.literal-fit.v2",
+        "schema": "decisiongraph.literal-fit.v2",
         "bounds": {"gain": {"lower": -16, "upper": 16}},
         "iterations": iterations,
         "learning_rate": learning_rate,

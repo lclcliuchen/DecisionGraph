@@ -10,13 +10,13 @@ The hidden layers use tanh and the final layer supplies one logit per action.
 
 ```sh
 python -m pip install '.[neural]'
-ldp neural-train examples/service.neural.trainer.json actor.json \
+decisiongraph neural-train examples/service.neural.trainer.json actor.json \
   examples/service.policy.environment.json examples/service.neural.uncertain.json \
   --steps 80 --checkpoint-every 20
-ldp neural-evaluate actor.json examples/service.neural.uncertain.json
-ldp neural-sample actor.json examples/service.neural.uncertain.json neural.trace.jsonl \
+decisiongraph neural-evaluate actor.json examples/service.neural.uncertain.json
+decisiongraph neural-sample actor.json examples/service.neural.uncertain.json neural.trace.jsonl \
   --seed 21 --count 10
-ldp replay-neural actor.json examples/service.neural.uncertain.json neural.trace.jsonl
+decisiongraph replay-neural actor.json examples/service.neural.uncertain.json neural.trace.jsonl
 ```
 
 On the two service environments, the example's mean expected return rises
@@ -26,7 +26,7 @@ declared environments in binary64 arithmetic.
 
 ### Features and training
 
-The `ldp.neural-trainer.v2` settings include an `ldp.neural-actor.v2` declaration.
+The `decisiongraph.neural-trainer.v2` settings include an `decisiongraph.neural-actor.v2` declaration.
 Its ordered `features` array names state inputs and their types. Number
 features compute `(value - center) / scale` with default center 0 and scale 1.
 Boolean features encode false or true as 0 or 1. Label features use an ordered
@@ -54,7 +54,7 @@ minibatches are derived from the seed and the saved count, including when the
 checkpoint falls between batches in one epoch. Each training invocation can
 run 1 to 10,000 updates. The cumulative limit is 1,000,000 updates.
 
-The `ldp.neural-checkpoint.v2` JSON file records the dimensions and binary64
+The `decisiongraph.neural-checkpoint.v2` JSON file records the dimensions and binary64
 values of each parameter and Adam moment, the training environment identities,
 and a SHA-256 checksum of the contents. Files are replaced atomically after
 successful updates and evaluation. Use `--checkpoint-every` to save during
@@ -75,12 +75,12 @@ Use `--neural` with the saved checkpoint and the environment passed to
 float64 action probabilities using the same path as neural replay.
 
 ```sh
-python -m ldp.policy_trace_corpus inspect actor.json examples/service.neural.uncertain.json \
+python -m decisiongraph.policy_trace_corpus inspect actor.json examples/service.neural.uncertain.json \
   neural.trace.jsonl --neural
-python -m ldp.policy_trace_corpus select actor.json examples/service.neural.uncertain.json \
+python -m decisiongraph.policy_trace_corpus select actor.json examples/service.neural.uncertain.json \
   neural.trace.jsonl neural.selected.jsonl --neural --min-seed 21 --max-seed 23
-ldp replay-neural actor.json examples/service.neural.uncertain.json neural.selected.jsonl
-python -m ldp.policy_trace_corpus explain actor.json examples/service.neural.uncertain.json \
+decisiongraph replay-neural actor.json examples/service.neural.uncertain.json neural.selected.jsonl
+python -m decisiongraph.policy_trace_corpus explain actor.json examples/service.neural.uncertain.json \
   neural.trace.jsonl --neural --episode episode-1 --step 1
 ```
 
@@ -99,9 +99,9 @@ repetitions, and a rollout step cap. Per-state `available_actions` may restrict
 the actor's choices. Empty action masks are invalid.
 
 ```sh
-ldp neural-policy-train examples/service.neural-on-policy.json policy.sqlite3 run.json --max-new-jobs 7
-ldp neural-policy-train examples/service.neural-on-policy.json policy.sqlite3 run.json --actor actor.json
-ldp replay-neural-policy-train examples/service.neural-on-policy.json run.json
+decisiongraph neural-policy-train examples/service.neural-on-policy.json policy.sqlite3 run.json --max-new-jobs 7
+decisiongraph neural-policy-train examples/service.neural-on-policy.json policy.sqlite3 run.json --actor actor.json
+decisiongraph replay-neural-policy-train examples/service.neural-on-policy.json run.json
 ```
 
 The sampled update weights each chosen action's log probability by its reward
@@ -124,11 +124,11 @@ checkpoint bind this objective to the training manifest. The baseline adds
 at most two million Bellman transition terms per training plan.
 
 ```sh
-ldp neural-policy-train examples/service.neural-value-baseline.json centered.sqlite3 centered.report.json \
+decisiongraph neural-policy-train examples/service.neural-value-baseline.json centered.sqlite3 centered.report.json \
   --max-new-jobs 7
-ldp neural-policy-train examples/service.neural-value-baseline.json centered.sqlite3 centered.report.json \
+decisiongraph neural-policy-train examples/service.neural-value-baseline.json centered.sqlite3 centered.report.json \
   --actor centered.actor.json
-ldp replay-neural-policy-train examples/service.neural-value-baseline.json centered.report.json
+decisiongraph replay-neural-policy-train examples/service.neural-value-baseline.json centered.report.json
 ```
 
 The training environment in this example adds 1,000 to either initial action.
@@ -162,11 +162,11 @@ Path("holdout.trace.jsonl").write_text(
 print(traces[0]["id"])
 PY
 )
-python -m ldp.policy_trace_corpus inspect actor.json holdout.domain.json \
+python -m decisiongraph.policy_trace_corpus inspect actor.json holdout.domain.json \
   holdout.trace.jsonl --neural-domain
-python -m ldp.policy_trace_corpus select actor.json holdout.domain.json \
+python -m decisiongraph.policy_trace_corpus select actor.json holdout.domain.json \
   holdout.trace.jsonl holdout.selected.jsonl --neural-domain --unique-seeds
-python -m ldp.policy_trace_corpus explain actor.json holdout.domain.json \
+python -m decisiongraph.policy_trace_corpus explain actor.json holdout.domain.json \
   holdout.trace.jsonl --neural-domain --episode "$episode_id"
 ```
 
@@ -199,9 +199,9 @@ settings = json.loads(
 settings["rollout_reuse"] = {"updates": 3, "clip_ratio": 0.2}
 Path("rollout-reuse.json").write_text(json.dumps(settings), encoding="utf-8")
 PY
-ldp neural-policy-train rollout-reuse.json reuse.sqlite3 reuse.report.json --max-new-jobs 3
-ldp neural-policy-train rollout-reuse.json reuse.sqlite3 reuse.report.json
-ldp replay-neural-policy-train rollout-reuse.json reuse.report.json
+decisiongraph neural-policy-train rollout-reuse.json reuse.sqlite3 reuse.report.json --max-new-jobs 3
+decisiongraph neural-policy-train rollout-reuse.json reuse.sqlite3 reuse.report.json
+decisiongraph replay-neural-policy-train rollout-reuse.json reuse.report.json
 ```
 
 The example reuses eight training episodes for 24 optimizer updates. The
@@ -219,9 +219,9 @@ seed. It reports each return change, the mean change, and the standard
 error of that mean when at least two pairs exist.
 
 ```sh
-ldp policy-train examples/service.policy-training.json scalar.sqlite3 scalar.report.json --paired-holdout
-ldp replay-policy-train examples/service.policy-training.json scalar.report.json --paired-holdout
-ldp replay-neural-policy-train rollout-reuse.json reuse.report.json --paired-holdout
+decisiongraph policy-train examples/service.policy-training.json scalar.sqlite3 scalar.report.json --paired-holdout
+decisiongraph replay-policy-train examples/service.policy-training.json scalar.report.json --paired-holdout
+decisiongraph replay-neural-policy-train rollout-reuse.json reuse.report.json --paired-holdout
 ```
 
 If a run pauses during holdout, unpaired episodes appear in separate counts
@@ -236,18 +236,18 @@ example. The replay buffer verifies the environment and behavior fingerprint,
 then checks each saved action, probability, transition draw and reward.
 
 ```sh
-ldp neural-train examples/service.neural.trainer.json behavior.json \
+decisiongraph neural-train examples/service.neural.trainer.json behavior.json \
   examples/service.replay.environment.json --steps 1
-ldp neural-sample behavior.json examples/service.replay.environment.json \
+decisiongraph neural-sample behavior.json examples/service.replay.environment.json \
   behavior.trace.jsonl --count 16 --seed 20
-ldp replay-buffer-init replay.sqlite3 --capacity 16
-ldp replay-buffer-add replay.sqlite3 behavior.json \
+decisiongraph replay-buffer-init replay.sqlite3 --capacity 16
+decisiongraph replay-buffer-add replay.sqlite3 behavior.json \
   examples/service.replay.environment.json behavior.trace.jsonl
-ldp replay-buffer-status replay.sqlite3
-ldp neural-replay-train examples/service.neural.trainer.json replay.sqlite3 \
+decisiongraph replay-buffer-status replay.sqlite3
+decisiongraph neural-replay-train examples/service.neural.trainer.json replay.sqlite3 \
   offline.json examples/service.replay.environment.json --steps 8 --priority-alpha 0.6
-ldp neural-replay-evaluate offline.json examples/service.replay.environment.json
-ldp neural-replay-train examples/service.neural.trainer.json replay.sqlite3 \
+decisiongraph neural-replay-evaluate offline.json examples/service.replay.environment.json
+decisiongraph neural-replay-train examples/service.neural.trainer.json replay.sqlite3 \
   resumed.json examples/service.replay.environment.json --steps 4 --resume offline.json
 ```
 
@@ -285,7 +285,7 @@ expected return. A uniform portion of sampling preserves coverage of every
 entry. Training corrects each sampled episode by its selection probability.
 Replay training uses a zero `entropy_weight` setting.
 
-An `ldp.neural-replay-checkpoint.v2` records the buffer fingerprint, sampler
+An `decisiongraph.neural-replay-checkpoint.v2` records the buffer fingerprint, sampler
 configuration and optimizer state. Resume requires the same ordered buffer
 snapshot and environment identities. A resumed run inherits the saved
 priority setting unless given the same value explicitly. Sampling is
@@ -300,12 +300,12 @@ second checkpoint as the target, then estimate its returns from the recorded
 behavior episodes and save a report that can be replayed.
 
 ```sh
-ldp neural-train examples/service.neural.trainer.json target.json \
+decisiongraph neural-train examples/service.neural.trainer.json target.json \
   examples/service.replay.environment.json --steps 1 --resume behavior.json
-python -m ldp.neural_off_policy estimate behavior.json target.json \
+python -m decisiongraph.neural_off_policy estimate behavior.json target.json \
   examples/service.replay.environment.json behavior.trace.jsonl \
   examples/service.off-policy.json neural.off-policy.json
-python -m ldp.neural_off_policy verify behavior.json target.json \
+python -m decisiongraph.neural_off_policy verify behavior.json target.json \
   examples/service.replay.environment.json behavior.trace.jsonl \
   examples/service.off-policy.json neural.off-policy.json
 ```
@@ -364,10 +364,10 @@ model = json.loads(Path("examples/service.replay.environment.json").read_bytes()
 model["states"][model["initial"]]["actions"]["allocate"]["reward"] += 0.5
 Path("neural.working-model.json").write_text(json.dumps(model), encoding="utf-8")
 PY
-python -m ldp.neural_off_policy estimate behavior.json target.json \
+python -m decisiongraph.neural_off_policy estimate behavior.json target.json \
   examples/service.replay.environment.json behavior.trace.jsonl \
   examples/service.doubly-robust.json neural.dr.json --working-model neural.working-model.json
-python -m ldp.neural_off_policy verify behavior.json target.json \
+python -m decisiongraph.neural_off_policy verify behavior.json target.json \
   examples/service.replay.environment.json behavior.trace.jsonl \
   examples/service.doubly-robust.json neural.dr.json --working-model neural.working-model.json
 ```
@@ -383,10 +383,10 @@ both checkpoint identities, and the replayed behavior traces.
 Use an existing verified experience buffer and a trainer configuration.
 
 ```sh
-ldp neural-adaptive-replay-train examples/service.neural.trainer.json \
+decisiongraph neural-adaptive-replay-train examples/service.neural.trainer.json \
   examples/service.adaptive-replay.json replay.sqlite3 adaptive.json \
   examples/service.replay.environment.json --steps 8
-ldp neural-adaptive-replay-evaluate adaptive.json examples/service.replay.environment.json
+decisiongraph neural-adaptive-replay-evaluate adaptive.json examples/service.replay.environment.json
 ```
 
 The sampler refreshes priorities from each logged return and the actor's exact
@@ -404,10 +404,10 @@ environment at the expense of another. It proposes Adam updates from the same
 importance-corrected batches and checks them on the declared training models.
 
 ```sh
-ldp neural-conservative-replay-train examples/service.neural.trainer.json \
+decisiongraph neural-conservative-replay-train examples/service.neural.trainer.json \
   examples/service.adaptive-replay.json examples/service.conservative-replay.json \
   replay.sqlite3 conservative.json examples/service.replay.environment.json --steps 8
-ldp neural-conservative-replay-evaluate conservative.json examples/service.replay.shifted-holdout.json
+decisiongraph neural-conservative-replay-evaluate conservative.json examples/service.replay.shifted-holdout.json
 ```
 
 Each accepted update preserves the expected return in every training
@@ -445,7 +445,7 @@ python examples/neural_imitation.py --steps 24 --save imitation.json
 python examples/neural_imitation.py --steps 8 --resume imitation.json
 ```
 
-Load an `ImitationDataset` from a `ldp.neural-demonstrations.v2` document. Each
+Load an `ImitationDataset` from a `decisiongraph.neural-demonstrations.v2` document. Each
 case has an `id`, an `environment_sha256`, a `state`, a `target` mapping of
 actions to probabilities that sum to one, and an optional nonnegative `weight`.
 An action omitted from `target` is masked. An action listed with probability

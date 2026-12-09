@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.tool-episode.v2",
+  "schema": "decisiongraph.tool-episode.v2",
   "id": "graph-quote",
   "model": "local-quote",
   "messages": [
@@ -12,7 +12,7 @@
       "description": "Calculate the total from quantity, membership and delivery zone.",
       "output": "amount",
       "graph": {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
           {"id": "quantity", "op": "input", "type": "number", "name": "quantity"},
           {"id": "member", "op": "input", "type": "boolean", "name": "member"},

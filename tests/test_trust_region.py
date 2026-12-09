@@ -6,15 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     CategoricalPolicy,
     DecisionGraph,
     FormatError,
     PolicyEnvironment,
     ReplayMismatch,
 )
-from ldp.cli import main
-from ldp.trust_region import (
+from decisiongraph.cli import main
+from decisiongraph.trust_region import (
     discounted_occupancy,
     expected_policy_kl,
     optimize_trust_region,

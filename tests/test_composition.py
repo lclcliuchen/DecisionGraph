@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from ldp import DecisionGraph, EvaluationError, FormatError, PolicyEnvironment
-from ldp.cli import main
-from ldp.composition import ModuleGraph
-from ldp.policy_optimizer import optimize_policy
+from decisiongraph import DecisionGraph, EvaluationError, FormatError, PolicyEnvironment
+from decisiongraph.cli import main
+from decisiongraph.composition import ModuleGraph
+from decisiongraph.policy_optimizer import optimize_policy
 
 _EXAMPLE = Path(__file__).resolve().parents[1] / "examples/shared.modules.json"
 
@@ -57,7 +57,7 @@ def test_cli_compiles_directly_into_a_readable_graph(tmp_path, capsys):
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"schema": "ldp.modules.v1"}, "schema must"),
+        ({"schema": "decisiongraph.modules.v1"}, "schema must"),
         ({"modules": {}}, "requires 1 to"),
         ({"modules": []}, "module graph names must be an object"),
         ({"entry": "undeclared"}, "entry module .* is not declared"),
@@ -180,7 +180,7 @@ def test_gradient_of_one_output_skips_an_unrelated_discrete_branch(declaration):
 def test_existing_policy_optimizer_updates_one_parameter_used_by_all_calls(declaration):
     module = ModuleGraph.from_dict(declaration)
     environment = PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "start",
         "horizon": 1,
         "discount": 0,
@@ -199,7 +199,7 @@ def test_existing_policy_optimizer_updates_one_parameter_used_by_all_calls(decla
         module.to_graph_dict(),
         environment,
         {
-            "schema": "ldp.policy-optimizer.v2",
+            "schema": "decisiongraph.policy-optimizer.v2",
             "parameters": [scale],
             "iterations": 10,
             "learning_rate": 2,
@@ -289,7 +289,7 @@ def test_bounds_expansion_even_for_passthrough_calls_without_nodes():
         target = name
     with pytest.raises(FormatError, match=r"expansion exceeds .* instances"):
         ModuleGraph.from_dict({
-            "schema": "ldp.modules.v2",
+            "schema": "decisiongraph.modules.v2",
             "entry": target,
             "modules": modules,
         })

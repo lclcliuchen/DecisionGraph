@@ -4,14 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from ldp.experiment import ReplayMismatch
-from ldp.formats import decode, encode
-from ldp.policy import CategoricalPolicy
-from ldp.policy_batch import PolicyBatchManifest, run_policy_batch
-from ldp.policy_corpus import PolicyCorpus, PolicyCorpusFilter, main
-from ldp.policy_records import MAX_POLICY_SEED, PolicyEpisode
-from ldp.records import read_records
-from ldp.values import FormatError
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.formats import decode, encode
+from decisiongraph.policy import CategoricalPolicy
+from decisiongraph.policy_batch import PolicyBatchManifest, run_policy_batch
+from decisiongraph.policy_corpus import PolicyCorpus, PolicyCorpusFilter, main
+from decisiongraph.policy_records import MAX_POLICY_SEED, PolicyEpisode
+from decisiongraph.records import read_records
+from decisiongraph.values import FormatError
 
 _MANIFEST = Path(__file__).resolve().parents[1] / "examples/service.policy-batch.json"
 

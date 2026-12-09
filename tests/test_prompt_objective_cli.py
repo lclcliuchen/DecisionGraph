@@ -1,8 +1,8 @@
 import json
 from pathlib import Path
 
-from ldp.cli import main
-from ldp.formats import encode
+from decisiongraph.cli import main
+from decisiongraph.formats import encode
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 

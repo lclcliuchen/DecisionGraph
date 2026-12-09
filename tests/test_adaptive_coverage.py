@@ -5,21 +5,21 @@ from pathlib import Path
 
 import pytest
 
-from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_coverage import audit_adaptive_rollouts, main
-from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
-from ldp.experiment import ReplayMismatch
-from ldp.formats import decode, encode
-from ldp.policy import PolicyEnvironment
-from ldp.records import write_document, write_traces
-from ldp.values import FormatError
+from decisiongraph.adaptive import AdaptivePolicySettings, solve_adaptive_policy
+from decisiongraph.adaptive_coverage import audit_adaptive_rollouts, main
+from decisiongraph.adaptive_rollouts import AdaptiveRolloutPolicy
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.formats import decode, encode
+from decisiongraph.policy import PolicyEnvironment
+from decisiongraph.records import write_document, write_traces
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 def _environment(states, *, initial="start", horizon=2, discount=0.0):
     return PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": initial,
         "horizon": horizon,
         "discount": discount,
@@ -220,10 +220,10 @@ def test_adaptive_coverage_refuses_mass_and_serialization_over_budget(
 ):
     policy, path, _ = cohort
     with monkeypatch.context() as patch:
-        patch.setattr("ldp.adaptive_coverage._MAX_MASS_BITS", 2)
+        patch.setattr("decisiongraph.adaptive_coverage._MAX_MASS_BITS", 2)
         with pytest.raises(FormatError, match="2-bit mass limit"):
             audit_adaptive_rollouts(policy, path)
-    monkeypatch.setattr("ldp.adaptive_coverage._MAX_ROW_BYTES", 1)
+    monkeypatch.setattr("decisiongraph.adaptive_coverage._MAX_ROW_BYTES", 1)
     with pytest.raises(FormatError, match="coverage rows exceed 1 bytes"):
         audit_adaptive_rollouts(policy, path)
 

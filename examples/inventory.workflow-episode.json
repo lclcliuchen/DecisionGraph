@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.tool-episode.v2",
+  "schema": "decisiongraph.tool-episode.v2",
   "id": "inventory-quote",
   "model": "local-inventory-controller",
   "messages": [
@@ -17,7 +17,7 @@
       "description": "Check that the requested quantity is positive and fits inventory.",
       "output": "allowed",
       "graph": {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
           {"id": "quantity", "op": "input", "name": "quantity", "type": "number"},
           {"id": "stock", "op": "input", "name": "stock", "type": "number"},

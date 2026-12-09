@@ -9,14 +9,14 @@ from textwrap import dedent
 
 import pytest
 
-import ldp
-from ldp.cli import main as ldp_main
-from ldp.decision import DecisionGraph
-from ldp.formats import decode, encode
-from ldp.policy import CategoricalPolicy, PolicyEnvironment
-from ldp.policy_records import PolicyEpisode
-from ldp.policy_trace_corpus import PolicyTraceCorpus, main
-from ldp.records import read_records, write_document, write_traces
+import decisiongraph
+from decisiongraph.cli import main as decisiongraph_main
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.formats import decode, encode
+from decisiongraph.policy import CategoricalPolicy, PolicyEnvironment
+from decisiongraph.policy_records import PolicyEpisode
+from decisiongraph.policy_trace_corpus import PolicyTraceCorpus, main
+from decisiongraph.records import read_records, write_document, write_traces
 
 _ROOT = Path(__file__).resolve().parents[1]
 _EXAMPLES = _ROOT / "examples"
@@ -31,7 +31,7 @@ def neural_sample(tmp_path, capsys):
     pytest.importorskip("torch")
     checkpoint, trace = tmp_path / "actor.json", tmp_path / "actor.trace.jsonl"
     assert (
-        ldp_main((
+        decisiongraph_main((
             "neural-train",
             str(_SETTINGS),
             str(checkpoint),
@@ -42,7 +42,7 @@ def neural_sample(tmp_path, capsys):
         == 0
     )
     assert (
-        ldp_main((
+        decisiongraph_main((
             "neural-sample",
             str(checkpoint),
             str(_ENVIRONMENT),
@@ -63,7 +63,7 @@ def test_neural_trace_reuse_matches_real_cli_and_frozen_actor(
 ):
     import torch
 
-    from ldp.neural import NeuralCheckpoint
+    from decisiongraph.neural import NeuralCheckpoint
 
     checkpoint, trace = neural_sample
     inputs = (str(checkpoint), str(_ENVIRONMENT), str(trace), "--neural")
@@ -102,7 +102,7 @@ def test_neural_trace_reuse_matches_real_cli_and_frozen_actor(
         == hashlib.sha256(output.read_bytes()).hexdigest()
     )
     assert (
-        ldp_main(("replay-neural", str(checkpoint), str(_ENVIRONMENT), str(output)))
+        decisiongraph_main(("replay-neural", str(checkpoint), str(_ENVIRONMENT), str(output)))
         == 0
     )
     assert decode(capsys.readouterr().out.encode()) == {"verified": 2}
@@ -113,19 +113,19 @@ def test_replay_neural_uses_exact_raw_trace_pin(neural_sample, capsys):
     args = ("replay-neural", *map(str, (checkpoint, _ENVIRONMENT, trace)))
     original = trace.read_bytes()
     source_sha256 = hashlib.sha256(original).hexdigest()
-    assert ldp_main(args) == 0
+    assert decisiongraph_main(args) == 0
     receipt = capsys.readouterr().out
-    assert ldp_main((*args, "--expected-source-sha256", source_sha256)) == 0
+    assert decisiongraph_main((*args, "--expected-source-sha256", source_sha256)) == 0
     assert capsys.readouterr().out == receipt
 
     updated = original.replace(b"\n", b"\r\n").removesuffix(b"\r\n")
     trace.write_bytes(updated)
-    assert ldp_main((*args, "--expected-source-sha256", source_sha256)) == 1
+    assert decisiongraph_main((*args, "--expected-source-sha256", source_sha256)) == 1
     rejection = capsys.readouterr()
     assert "source SHA-256 differs from expected digest" in rejection.err
     assert not rejection.out
     assert (
-        ldp_main((
+        decisiongraph_main((
             *args,
             "--expected-source-sha256",
             hashlib.sha256(updated).hexdigest(),
@@ -141,7 +141,7 @@ def test_wrong_frozen_checkpoint_rejected_before_export(
     checkpoint, trace = neural_sample
     updated = tmp_path / "updates.json"
     assert (
-        ldp_main((
+        decisiongraph_main((
             "neural-train",
             str(_SETTINGS),
             str(updated),
@@ -173,7 +173,7 @@ def test_wrong_frozen_checkpoint_rejected_before_export(
 
 def test_on_policy_trained_holdout_neural_domain_audit(tmp_path, capsys):
     pytest.importorskip("torch")
-    from ldp.neural import NeuralCheckpoint, NeuralRolloutDomain
+    from decisiongraph.neural import NeuralCheckpoint, NeuralRolloutDomain
 
     settings = decode(_ON_POLICY.read_bytes())
     settings.update(epochs=1, repetitions=2)
@@ -181,7 +181,7 @@ def test_on_policy_trained_holdout_neural_domain_audit(tmp_path, capsys):
     checkpoint = tmp_path / "actor.json"
     write_document(manifest, settings)
     assert (
-        ldp_main((
+        decisiongraph_main((
             "neural-policy-train",
             str(manifest),
             str(tmp_path / "progress.sqlite3"),
@@ -191,7 +191,7 @@ def test_on_policy_trained_holdout_neural_domain_audit(tmp_path, capsys):
         ))
         == 0
     )
-    assert ldp_main(("replay-neural-policy-train", str(manifest), str(report))) == 0
+    assert decisiongraph_main(("replay-neural-policy-train", str(manifest), str(report))) == 0
     capsys.readouterr()
     source = settings["holdout"][0]
     capture = decode(report.read_bytes())["observations"]
@@ -227,7 +227,7 @@ def test_on_policy_trained_holdout_neural_domain_audit(tmp_path, capsys):
 @pytest.fixture
 def masked_zero_action(tmp_path):
     torch = pytest.importorskip("torch")
-    from ldp.neural import NeuralOnPolicyManifest, PolicyTrainer
+    from decisiongraph.neural import NeuralOnPolicyManifest, PolicyTrainer
 
     raw = decode(_ON_POLICY.read_bytes())
     domain_document = raw["holdout"][0]["domain"]
@@ -338,7 +338,7 @@ def test_neural_compare_preflights_both_actor_bindings_before_opening_traces(
 def test_changed_availability_rejected_even_when_probabilities_match(
     masked_zero_action, tmp_path, capsys
 ):
-    from ldp.neural import NeuralCheckpoint, NeuralRolloutDomain
+    from decisiongraph.neural import NeuralCheckpoint, NeuralRolloutDomain
 
     domain, policy, _, paths = masked_zero_action
     checkpoint, domain_path, trace = paths
@@ -378,14 +378,14 @@ def test_graph_trace_audit_and_help_work_without_torch(tmp_path):
     write_traces(trace, (policy.sample("scalar-only", seed=3),))
     isolated = tmp_path / "package-only"
     shutil.copytree(
-        Path(ldp.__file__).resolve().parent,
-        isolated / "ldp",
+        Path(decisiongraph.__file__).resolve().parent,
+        isolated / "decisiongraph",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
     launcher = dedent("""
         from importlib.util import find_spec
         import sys
-        from ldp.policy_trace_corpus import main
+        from decisiongraph.policy_trace_corpus import main
 
         assert find_spec("torch") is None
         raise SystemExit(main(sys.argv[1:]))

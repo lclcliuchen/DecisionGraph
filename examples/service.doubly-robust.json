@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.doubly-robust-settings.v2",
+  "schema": "decisiongraph.doubly-robust-settings.v2",
   "max_episodes": 2048,
   "max_steps": 4096,
   "max_support_terms": 256,

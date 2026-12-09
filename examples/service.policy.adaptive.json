@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.adaptive-policy.v2",
+  "schema": "decisiongraph.adaptive-policy.v2",
   "max_depth": 2,
   "max_state_steps": 16,
   "max_transition_terms": 64

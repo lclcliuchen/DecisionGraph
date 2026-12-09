@@ -5,7 +5,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from ldp.tooling import (
+from decisiongraph.tooling import (
     AsyncWorkflowSuiteCheckpoint,
     ToolEpisode,
     ToolWorkflow,
@@ -14,8 +14,8 @@ from ldp.tooling import (
     evaluate_tool_workflow_async,
     verify_tool_workflow_evaluation,
 )
-from ldp.tooling.protocol import ToolCall
-from ldp.tooling.tools import ToolResult, ToolSpec
+from decisiongraph.tooling.protocol import ToolCall
+from decisiongraph.tooling.tools import ToolResult, ToolSpec
 
 _CENTRAL_STARTER_PRICE = 12.0
 _REGIONAL_STARTER_STOCK = 8.0

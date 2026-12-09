@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.adaptive-replay-settings.v2",
+  "schema": "decisiongraph.adaptive-replay-settings.v2",
   "priority": "magnitude",
   "alpha": 1,
   "uniform_mass": 0.1,

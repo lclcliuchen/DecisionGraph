@@ -4,8 +4,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from ldp import cli
-from ldp.values import FormatError
+from decisiongraph import cli
+from decisiongraph.values import FormatError
 
 
 def test_bounded_json_accepts_the_limit_and_checks_duplicate_fields(

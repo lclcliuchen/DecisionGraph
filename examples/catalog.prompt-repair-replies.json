@@ -1,7 +1,7 @@
 {
   "episodes": {
     "25d56b050a2a4192bf1ff3f7fb7681c55aa93147dd8028d228810e512e1ecbbf": {
-      "schema": "ldp.tool-fixture.v2",
+      "schema": "decisiongraph.tool-fixture.v2",
       "steps": [
         {
           "reply": {
@@ -53,8 +53,8 @@
         }
       ]
     },
-    "33fed3055dbc268af23f0cbe433a2111b46fcf77a9755b8e6876a3d544959362": {
-      "schema": "ldp.tool-fixture.v2",
+    "20b3df6e7ac28adde7dd57799813cc343c8c07773d8f46786cdeb923f8960a17": {
+      "schema": "decisiongraph.tool-fixture.v2",
       "steps": [
         {
           "reply": {
@@ -68,8 +68,8 @@
         }
       ]
     },
-    "4e77190fb6c9b2e29220ca18a649bb8ab97faa65c7763822022d7671bb55329e": {
-      "schema": "ldp.tool-fixture.v2",
+    "bbcda08ed8c71aa68a40b9cd8d8ef7c4ef9f76a6bbd9a1228db5bf15e89561ff": {
+      "schema": "decisiongraph.tool-fixture.v2",
       "steps": [
         {
           "reply": {
@@ -84,7 +84,7 @@
       ]
     },
     "6c1aa6b79b93b07a8275c151987a53856f14155b2e962cf789a34a22717ae64b": {
-      "schema": "ldp.tool-fixture.v2",
+      "schema": "decisiongraph.tool-fixture.v2",
       "steps": [
         {
           "reply": {
@@ -136,8 +136,8 @@
         }
       ]
     },
-    "84b6f66610d3915664d66efff44cc489d2a004501d59375d848d1dd2bfb37441": {
-      "schema": "ldp.tool-fixture.v2",
+    "30ce8fac98f6c414ede22a92c1a9a82a40a121a6c377bd39f3d1282b87dc8a85": {
+      "schema": "decisiongraph.tool-fixture.v2",
       "steps": [
         {
           "reply": {
@@ -152,7 +152,7 @@
       ]
     },
     "9d44c41e27b58def9479906b26b966ad837c56c90436dd0e944a6b3e1c22b7fc": {
-      "schema": "ldp.tool-fixture.v2",
+      "schema": "decisiongraph.tool-fixture.v2",
       "steps": [
         {
           "reply": {
@@ -205,7 +205,7 @@
       ]
     },
     "db5ce90edc1929ea93e6f8e671ccf9a96e11a5e6fbfb514b4e23621d2ca17680": {
-      "schema": "ldp.tool-fixture.v2",
+      "schema": "decisiongraph.tool-fixture.v2",
       "steps": [
         {
           "reply": {
@@ -257,8 +257,8 @@
         }
       ]
     },
-    "f899990da9355beb2e1532c4f60d64b23f375334da4bf3f4c8023b3b9d1dc99c": {
-      "schema": "ldp.tool-fixture.v2",
+    "179bd6239124980c2173c66a55ab19918db3813c872ca91f5e20c9fb4f9f887d": {
+      "schema": "decisiongraph.tool-fixture.v2",
       "steps": [
         {
           "reply": {
@@ -273,5 +273,5 @@
       ]
     }
   },
-  "schema": "ldp.tool-reply-cache.v2"
+  "schema": "decisiongraph.tool-reply-cache.v2"
 }

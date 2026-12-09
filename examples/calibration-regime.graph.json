@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.graph.v2",
+  "schema": "decisiongraph.graph.v2",
   "nodes": [
     {"id": "offset", "op": "input", "name": "load_offset", "type": "number"},
     {"id": "linear", "op": "literal", "value": false},

@@ -4,15 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.experiment import ReplayMismatchError
-from ldp.formats import encode
-from ldp.records import write_document
-from ldp.tooling import ToolEpisode, run_tool_episode
-from ldp.tooling import evaluation_data as cache_data
-from ldp.tooling.evaluation_data import ToolReplyCache
-from ldp.tooling.tools import ToolResult
-from ldp.values import FormatError
+from decisiongraph.cli import main
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.formats import encode
+from decisiongraph.records import write_document
+from decisiongraph.tooling import ToolEpisode, run_tool_episode
+from decisiongraph.tooling import evaluation_data as cache_data
+from decisiongraph.tooling.evaluation_data import ToolReplyCache
+from decisiongraph.tooling.tools import ToolResult
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 

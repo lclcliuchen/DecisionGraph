@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.decision import EvaluationError
-from ldp.experiment import ReplayMismatchError
-from ldp.tooling import (
+from decisiongraph.cli import main
+from decisiongraph.decision import EvaluationError
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolWorkflow,
     bind_tool_workflow,
@@ -17,11 +17,11 @@ from ldp.tooling import (
     run_tool_workflow_async,
     verify_tool_workflow,
 )
-from ldp.tooling.workflow_branches import (
+from decisiongraph.tooling.workflow_branches import (
     review_tool_workflow_branches,
     verify_tool_workflow_branch_review,
 )
-from ldp.values import FormatError
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -32,7 +32,7 @@ def _episode(name):
 
 def _delivery():
     return {
-        "schema": "ldp.tool-workflow.v2",
+        "schema": "decisiongraph.tool-workflow.v2",
         "start": "route",
         "inputs": {"delivery": "boolean", "price": "number", "fee": "number"},
         "steps": [
@@ -78,7 +78,7 @@ def test_pure_branch_consumes_no_tool_calls_or_model_turns(delivery, total, call
 def test_branch_can_read_a_boolean_tool_result_after_success():
     episode = _episode("inventory.workflow-episode.json")
     workflow = ToolWorkflow.from_dict({
-        "schema": "ldp.tool-workflow.v2",
+        "schema": "decisiongraph.tool-workflow.v2",
         "start": "eligible",
         "inputs": {"quantity": "number"},
         "steps": [
@@ -237,7 +237,7 @@ def _graph_delivery():
     raw = _delivery()
     raw["steps"][0]["condition"] = {
         "graph": {
-            "schema": "ldp.graph.v2",
+            "schema": "decisiongraph.graph.v2",
             "nodes": [
                 {
                     "id": "shipping",

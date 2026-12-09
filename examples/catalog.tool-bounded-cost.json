@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.tool-search.v3",
+  "schema": "decisiongraph.tool-search.v3",
   "strategy": "branch_and_bound",
   "max_expansions": 12,
   "max_tool_calls": 1

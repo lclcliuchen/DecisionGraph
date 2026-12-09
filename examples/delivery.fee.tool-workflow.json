@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.tool-workflow.v2",
+  "schema": "decisiongraph.tool-workflow.v2",
   "start": "read_fee",
   "inputs": {"zone": "label"},
   "input_message": ["Look up the delivery fee for the ", {"input": "zone"}, " zone."],

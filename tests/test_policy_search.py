@@ -12,17 +12,17 @@ from random import Random
 
 import pytest
 
-from ldp.decision import EvaluationError
-from ldp.experiment import ReplayMismatch
-from ldp.policy import PolicyEnvironment
-from ldp.search import (
+from decisiongraph.decision import EvaluationError
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.policy import PolicyEnvironment
+from decisiongraph.search import (
     BeamSearchSettings,
     BranchStatus,
     SearchStop,
     search_policy_environment,
     verify_policy_search,
 )
-from ldp.values import FormatError
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -89,7 +89,7 @@ def test_width_two_recovers_optimum_pruned_by_width_one():
 
 def test_weighted_open_loop_averages_outcomes_and_merges_live_states():
     raw = {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "s",
         "horizon": 2,
         "discount": 0.5,
@@ -148,7 +148,7 @@ def test_seeded_weighted_trees_match_independent_exhaustive_values():
     state_names = ("x", "y", "z")
     for _ in range(16):
         raw = {
-            "schema": "ldp.policy-environment.v2",
+            "schema": "decisiongraph.policy-environment.v2",
             "initial": "x",
             "horizon": 3,
             "discount": random.choice((0, 0.25, 0.5, 1)),
@@ -276,7 +276,7 @@ def test_rare_live_mass_preserves_future_payoff_and_decimal_context():
         "actions": {"advance": {"reward": 1e308, "next": None}},
     }
     env = PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": initial,
         "horizon": stages + 1,
         "discount": 1,
@@ -294,7 +294,7 @@ def test_rare_live_mass_preserves_future_payoff_and_decimal_context():
 
 def test_unrepresentable_expected_return_fails_with_evaluation_error():
     raw = {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "loop",
         "horizon": 2,
         "discount": 1,

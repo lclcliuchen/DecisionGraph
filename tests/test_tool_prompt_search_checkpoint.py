@@ -4,19 +4,19 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.experiment import ReplayMismatchError
-from ldp.formats import encode
-from ldp.tooling.evaluation import search_tool_prompts
-from ldp.tooling.evaluation_data import PromptSearchSettings, ToolReplyCache, ToolSuite
-from ldp.tooling.prompt_search_checkpoint import (
+from decisiongraph.cli import main
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.formats import encode
+from decisiongraph.tooling.evaluation import search_tool_prompts
+from decisiongraph.tooling.evaluation_data import PromptSearchSettings, ToolReplyCache, ToolSuite
+from decisiongraph.tooling.prompt_search_checkpoint import (
     ToolPromptSearchCheckpoint,
     extend_prompt_search_cache,
     iter_tool_prompt_search,
     verify_frozen_prompt_training,
     verify_tool_prompt_search_checkpoint,
 )
-from ldp.values import FormatError
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 

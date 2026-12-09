@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-import ldp
-from ldp import EvaluationError, FormatError, PolicyEnvironment, ReplayMismatchError
-from ldp.formats import document_hash, encode
+import decisiongraph
+from decisiongraph import EvaluationError, FormatError, PolicyEnvironment, ReplayMismatchError
+from decisiongraph.formats import document_hash, encode
 
 try:
     import torch
@@ -18,7 +18,7 @@ except ModuleNotFoundError as error:
     torch = None
 
 if torch is not None:
-    from ldp.neural import (
+    from decisiongraph.neural import (
         ImitationCheckpoint,
         ImitationDataset,
         ImitationSelectionCheckpoint,
@@ -32,13 +32,13 @@ if torch is not None:
 
 def settings(seed=13):
     return TrainerSpec.from_dict({
-        "schema": "ldp.neural-trainer.v2",
+        "schema": "decisiongraph.neural-trainer.v2",
         "seed": seed,
         "learning_rate": 0.025,
         "batch_size": 2,
         "gradient_clip": 1,
         "actor": {
-            "schema": "ldp.neural-actor.v2",
+            "schema": "decisiongraph.neural-actor.v2",
             "actions": ["defer", "allocate", "migrate"],
             "features": [{"name": "load", "type": "number", "scale": 2}],
             "hidden": [5, 4],
@@ -48,7 +48,7 @@ def settings(seed=13):
 
 def make_dataset(rows):
     environment = PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": rows[0][0],
         "horizon": 1,
         "discount": 1,
@@ -64,7 +64,7 @@ def make_dataset(rows):
         },
     })
     return environment, ImitationDataset.from_dict({
-        "schema": "ldp.neural-demonstrations.v2",
+        "schema": "decisiongraph.neural-demonstrations.v2",
         "cases": [
             {
                 "id": name,
@@ -549,13 +549,13 @@ class NoTorch(importlib.abc.MetaPathFinder):
 
 sys.path.insert(0, sys.argv[1])
 sys.meta_path.insert(0, NoTorch())
-import ldp
-import ldp.cli
+import decisiongraph
+import decisiongraph.cli
 assert 'torch' not in sys.modules
 """
     # Use the current interpreter and the fixed import probe above.
     subprocess.run(  # noqa: S603
-        [sys.executable, "-c", script, str(Path(ldp.__file__).resolve().parents[1])],
+        [sys.executable, "-c", script, str(Path(decisiongraph.__file__).resolve().parents[1])],
         check=True,
         timeout=15,
     )

@@ -6,10 +6,10 @@ import argparse
 from dataclasses import dataclass
 from pathlib import Path
 
-from ldp.formats import decode, encode
-from ldp.records import write_document
-from ldp.tooling import ModelRequest, run_tool_episode
-from ldp.tooling.evaluation_data import (
+from decisiongraph.formats import decode, encode
+from decisiongraph.records import write_document
+from decisiongraph.tooling import ModelRequest, run_tool_episode
+from decisiongraph.tooling.evaluation_data import (
     PromptSearchSettings,
     ToolCase,
     ToolReplyCache,
@@ -59,7 +59,7 @@ class _QuoteReplies:
 def _quote_case(case_id: str, quantity: int, amount: float) -> ToolCase:
     return ToolCase.from_dict({
         "episode": {
-            "schema": "ldp.tool-episode.v2",
+            "schema": "decisiongraph.tool-episode.v2",
             "id": case_id,
             "model": "quote-fixture",
             "messages": [
@@ -84,7 +84,7 @@ def _quote_case(case_id: str, quantity: int, amount: float) -> ToolCase:
 
 def record_quotes(output: Path, split: str = "all") -> None:
     settings = PromptSearchSettings.from_dict({
-        "schema": "ldp.tool-prompt-search.v2",
+        "schema": "decisiongraph.tool-prompt-search.v2",
         "candidates": [
             {
                 "id": "quote-json",

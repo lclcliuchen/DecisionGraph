@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from ldp import ReplayMismatchError
-from ldp.formats import encode
-from ldp.tooling import (
+from decisiongraph import ReplayMismatchError
+from decisiongraph.formats import encode
+from decisiongraph.tooling import (
     AsyncToolTimeoutError,
     StopReason,
     ToolEpisode,
@@ -20,7 +20,7 @@ from ldp.tooling import (
     run_tool_workflow_async,
     verify_tool_workflow,
 )
-from ldp.tooling.tools import ToolResult
+from decisiongraph.tooling.tools import ToolResult
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 

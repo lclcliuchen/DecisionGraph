@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.experiment import ReplayMismatchError
-from ldp.policy_batch_checkpoint import PolicyBatchCheckpoint
-from ldp.values import FormatError
+from decisiongraph.cli import main
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.policy_batch_checkpoint import PolicyBatchCheckpoint
+from decisiongraph.values import FormatError
 
 try:
     import torch
@@ -17,7 +17,7 @@ except ImportError:
     torch = None
 
 if torch is not None:
-    from ldp.neural import (
+    from decisiongraph.neural import (
         NeuralActor,
         NeuralOnPolicyManifest,
         PolicyTrainer,

@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from ldp.formats import decode, encode
-from ldp.tooling import (
+from decisiongraph.formats import decode, encode
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolTranscript,
     ToolWorkflow,
@@ -17,16 +17,16 @@ from ldp.tooling import (
     evaluate_tool_workflow,
     run_tool_episode,
 )
-from ldp.tooling.evaluation import ToolReplyCache, evaluate_tools
-from ldp.tooling.evaluation_data import PromptVariant
-from ldp.tooling.prompt_repair import (
+from decisiongraph.tooling.evaluation import ToolReplyCache, evaluate_tools
+from decisiongraph.tooling.evaluation_data import PromptVariant
+from decisiongraph.tooling.prompt_repair import (
     PromptRepairSettings,
     ToolPromptRepair,
     propose_tool_prompts,
     repair_tool_prompts,
     verify_tool_prompt_repair,
 )
-from ldp.tooling.workflow_suite import WorkflowCase
+from decisiongraph.tooling.workflow_suite import WorkflowCase
 
 _EXAMPLES = Path(__file__).resolve().parent
 

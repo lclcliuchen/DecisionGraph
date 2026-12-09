@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     Case,
     DecisionGraph,
     EvaluationError,
@@ -16,8 +16,8 @@ from ldp import (
     run_case,
     tune_literals,
 )
-from ldp.cli import main
-from ldp.records import read_records
+from decisiongraph.cli import main
+from decisiongraph.records import read_records
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 GRAPH = EXAMPLES / "admission.graph.json"
@@ -27,7 +27,7 @@ HOLDOUT = EXAMPLES / "admission.holdout.cases.jsonl"
 
 
 def sweep(literals):
-    return {"schema": "ldp.sweep.v2", "literals": literals}
+    return {"schema": "decisiongraph.sweep.v2", "literals": literals}
 
 
 class TestTuning:
@@ -94,7 +94,7 @@ class TestTuning:
 
     def test_invalid_alternative_is_reported_and_other_candidates_are_scored(self):
         graph = {
-            "schema": "ldp.graph.v2",
+            "schema": "decisiongraph.graph.v2",
             "nodes": [
                 {"id": "amount", "op": "input", "name": "amount", "type": "number"},
                 {"id": "factor", "op": "literal", "value": 1},
@@ -123,7 +123,7 @@ class TestTuning:
         with redirect_stdout(out), redirect_stderr(err):
             assert main(["tune", str(GRAPH), str(CASES), str(SWEEP)]) == 0
         report = json.loads(out.getvalue())
-        assert report["schema"] == "ldp.sweep-report.v2"
+        assert report["schema"] == "decisiongraph.sweep-report.v2"
         assert "holdout" not in report
         assert report["best"]["parameters"] == {"zero": 2}
         assert report["best"]["score"]["matched_cases"] == 3
@@ -132,7 +132,7 @@ class TestTuning:
         with tempfile.TemporaryDirectory() as directory:
             invalid = Path(directory) / "sweep.json"
             invalid.write_text(
-                '{"schema":"ldp.sweep.v2","literals":{"zero":[0],"zero":[2]}}'
+                '{"schema":"decisiongraph.sweep.v2","literals":{"zero":[0],"zero":[2]}}'
             )
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
@@ -211,7 +211,7 @@ class TestTuning:
             assert all(case_id != held_case.id for _, case_id in calls)
             yield held_case
 
-        with patch("ldp.tuning.run_case", side_effect=track):
+        with patch("decisiongraph.tuning.run_case", side_effect=track):
             result = tune_literals(
                 self.graph, self.cases, json.loads(SWEEP.read_text()), holdout=holdout()
             )
@@ -241,7 +241,7 @@ class TestTuning:
 
     def test_holdout_evaluation_errors_do_not_replace_winner(self):
         graph = {
-            "schema": "ldp.graph.v2",
+            "schema": "decisiongraph.graph.v2",
             "nodes": [
                 {"id": "amount", "op": "input", "name": "amount", "type": "number"},
                 {"id": "factor", "op": "literal", "value": 1},

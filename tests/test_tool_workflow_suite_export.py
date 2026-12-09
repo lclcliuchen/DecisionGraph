@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from ldp import FormatError, ReplayMismatchError
-from ldp.cli import main
-from ldp.tooling import (
+from decisiongraph import FormatError, ReplayMismatchError
+from decisiongraph.cli import main
+from decisiongraph.tooling import (
     StopReason,
     ToolEpisode,
     ToolWorkflow,
@@ -16,12 +16,12 @@ from ldp.tooling import (
     capture_tool_workflow_evaluation,
     evaluate_tool_workflow,
 )
-from ldp.tooling.evaluation import (
+from decisiongraph.tooling.evaluation import (
     ToolReplyCache,
     evaluate_tools,
     verify_tool_evaluation,
 )
-from ldp.tooling.protocol import MAX_INITIAL_MESSAGES, MAX_MESSAGE_BYTES
+from decisiongraph.tooling.protocol import MAX_INITIAL_MESSAGES, MAX_MESSAGE_BYTES
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -95,7 +95,7 @@ def test_verified_request_limit_can_export_a_native_empty_reply_tape(episode):
     oversized = replace(episode, messages=(message,) * MAX_INITIAL_MESSAGES)
     workflow = ToolWorkflow.from_dict(_read("inventory.tool-workflow.json"))
     suite = ToolWorkflowSuite.from_dict({
-        "schema": "ldp.tool-workflow-suite.v2",
+        "schema": "decisiongraph.tool-workflow-suite.v2",
         "id": "request-limit",
         "cases": [
             {

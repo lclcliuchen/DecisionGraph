@@ -1,0 +1,328 @@
+"""Compile and evaluate pure scalar decision graphs."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import operator
+from collections import deque
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
+from itertools import starmap
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+from . import scalar_operations as numeric
+from .formats import decode, encode, fields
+from .values import FormatError, Kind, Value, identifier, kind_of, scalar, scalar_fields
+
+GRAPH_SCHEMA = "decisiongraph.graph.v2"
+
+
+class EvaluationError(ValueError):
+    """An input or operation could not be evaluated."""
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    node: str
+    value: Value
+
+
+@dataclass(frozen=True, slots=True)
+class Evaluation:
+    outputs: Mapping[str, Value]
+    steps: tuple[Step, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Rule:
+    # None denotes a single kind variable shared across the signature.
+    parameters: tuple[Kind | None, ...]
+    returns: Kind | None
+    apply: Callable[..., Value]
+    pullback: numeric.Pullback | None = None
+    selector: Callable[[Value], int] | None = None
+
+    def result_kind(self, actual: tuple[Kind, ...], where: str) -> Kind:
+        if len(actual) != len(self.parameters):
+            raise FormatError(f"{where} expects {len(self.parameters)} arguments")
+        variable = None
+        for index, (expected, received) in enumerate(
+            zip(self.parameters, actual, strict=True), 1
+        ):
+            if expected is None:
+                if variable is None:
+                    variable = received
+                expected = variable
+            if received != expected:
+                raise FormatError(
+                    f"{where} argument {index} expects {expected}, got {received}"
+                )
+        result = self.returns if self.returns is not None else variable
+        assert result is not None
+        return result
+
+
+def _numeric_rule(
+    arity: int, apply: Callable[..., float], pullback: numeric.Pullback
+) -> _Rule:
+    return _Rule((Kind.NUMBER,) * arity, Kind.NUMBER, apply, pullback=pullback)
+
+
+def _select_index(test: Value) -> int:
+    return 1 if test else 2
+
+
+def _select(test: Value, yes: Value, no: Value) -> Value:
+    return (test, yes, no)[_select_index(test)]
+
+
+_NUMBERS = (Kind.NUMBER, Kind.NUMBER)
+_BOOLEANS = (Kind.BOOLEAN, Kind.BOOLEAN)
+_RULES = {
+    "add": _numeric_rule(2, operator.add, numeric.add_pullback),
+    "subtract": _numeric_rule(2, operator.sub, numeric.subtract_pullback),
+    "multiply": _numeric_rule(2, operator.mul, numeric.multiply_pullback),
+    "divide": _numeric_rule(2, operator.truediv, numeric.divide_pullback),
+    "exp": _numeric_rule(1, math.exp, numeric.exp_pullback),
+    "log": _numeric_rule(1, numeric.log, numeric.log_pullback),
+    "sigmoid": _numeric_rule(1, numeric.sigmoid, numeric.sigmoid_pullback),
+    "softplus": _numeric_rule(1, numeric.softplus, numeric.softplus_pullback),
+    "tanh": _numeric_rule(1, math.tanh, numeric.tanh_pullback),
+    "sqrt": _numeric_rule(1, numeric.sqrt, numeric.sqrt_pullback),
+    "less_than": _Rule(_NUMBERS, Kind.BOOLEAN, operator.lt),
+    "at_least": _Rule(_NUMBERS, Kind.BOOLEAN, operator.ge),
+    "equals": _Rule((None, None), Kind.BOOLEAN, operator.eq),
+    "both": _Rule(_BOOLEANS, Kind.BOOLEAN, operator.and_),
+    "either": _Rule(_BOOLEANS, Kind.BOOLEAN, operator.or_),
+    "negate": _Rule((Kind.BOOLEAN,), Kind.BOOLEAN, operator.not_),
+    "select": _Rule((Kind.BOOLEAN, None, None), None, _select, selector=_select_index),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _Node:
+    name: str
+    operation: str
+    dependencies: tuple[str, ...] = ()
+    literal: Value | None = None
+    input_name: str | None = None
+    input_kind: Kind | None = None
+    reused_from: str | None = field(default=None, compare=False, repr=False)
+
+
+def _parse_node(raw: object) -> _Node:
+    if not isinstance(raw, dict):
+        raise FormatError("graph node must be an object")
+    name = identifier(raw.get("id"), "node.id")
+    where = f"node {name!r}"
+    operation = identifier(raw.get("op"), f"{where}.op")
+    if operation == "input":
+        node = fields(raw, where, required={"id", "op", "name", "type"})
+        try:
+            kind = Kind(node["type"])
+        except ValueError as error:
+            raise FormatError(
+                f"{where} has an unknown input type {node['type']!r}"
+            ) from error
+        return _Node(
+            name,
+            operation,
+            input_name=identifier(node["name"], f"{where}.name"),
+            input_kind=kind,
+        )
+    if operation == "literal":
+        node = fields(raw, where, required={"id", "op", "value"})
+        return _Node(name, operation, literal=scalar(node["value"], f"{where}.value"))
+    if operation not in _RULES:
+        raise FormatError(f"{where} uses unknown operation {operation!r}")
+    node = fields(raw, where, required={"id", "op", "args"})
+    if not isinstance(node["args"], list):
+        raise FormatError(f"{where}.args must be an array of node names")
+    return _Node(
+        name, operation, tuple(identifier(arg, f"{where}.args") for arg in node["args"])
+    )
+
+
+def _topological_order(nodes: Mapping[str, _Node]) -> tuple[_Node, ...]:
+    edges: dict[str, list[str]] = {name: [] for name in nodes}
+    remaining = {name: len(node.dependencies) for name, node in nodes.items()}
+    for node in nodes.values():
+        for dependency in node.dependencies:
+            if dependency not in nodes:
+                raise FormatError(
+                    f"node {node.name!r} references unknown node {dependency!r}"
+                )
+            edges[dependency].append(node.name)
+
+    ready = deque(name for name, count in remaining.items() if count == 0)
+    ordered: list[_Node] = []
+    while ready:
+        name = ready.popleft()
+        ordered.append(nodes[name])
+        for child in edges[name]:
+            remaining[child] -= 1
+            if remaining[child] == 0:
+                ready.append(child)
+    if len(ordered) != len(nodes):
+        blocked = next(name for name, count in remaining.items() if count)
+        raise FormatError(f"graph contains a cycle blocking node {blocked!r}")
+    return tuple(ordered)
+
+
+def _infer_node_kinds(
+    ordered: tuple[_Node, ...],
+) -> tuple[dict[str, Kind], dict[str, Kind]]:
+    inputs: dict[str, Kind] = {}
+    kinds: dict[str, Kind] = {}
+    for node in ordered:
+        if node.input_name is not None:
+            assert node.input_kind is not None
+            if node.input_name in inputs:
+                raise FormatError(f"duplicate input name {node.input_name!r}")
+            kinds[node.name] = inputs[node.input_name] = node.input_kind
+        elif node.literal is not None:
+            kinds[node.name] = kind_of(node.literal)
+        else:
+            kinds[node.name] = _RULES[node.operation].result_kind(
+                tuple(kinds[dep] for dep in node.dependencies),
+                f"node {node.name!r}",
+            )
+    return inputs, kinds
+
+
+def _share_numeric_operations(ordered: tuple[_Node, ...]) -> tuple[_Node, ...]:
+    expressions: dict[tuple[str, tuple[str, ...]], str] = {}
+    aliases: dict[str, str] = {}
+    compiled = []
+    for node in ordered:
+        if node.dependencies and _RULES[node.operation].returns is Kind.NUMBER:
+            key = (
+                node.operation,
+                tuple(aliases.get(name, name) for name in node.dependencies),
+            )
+            representative = expressions.setdefault(key, node.name)
+            if representative != node.name:
+                aliases[node.name] = representative
+                node = replace(node, reused_from=representative)
+        compiled.append(node)
+    return tuple(compiled)
+
+
+def _with_literals(
+    spec: dict[str, Any], parameters: Mapping[str, Value]
+) -> dict[str, Any]:
+    return {
+        **spec,
+        "nodes": [
+            {**node, "value": parameters[node["id"]]}
+            if node["id"] in parameters
+            else node
+            for node in spec["nodes"]
+        ],
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionGraph:
+    """A compiled graph whose nodes have fixed scalar input and output types."""
+
+    fingerprint: str
+    input_kinds: Mapping[str, Kind]
+    output_kinds: Mapping[str, Kind]
+    _nodes: tuple[_Node, ...]
+    _outputs: Mapping[str, str]
+
+    @classmethod
+    def from_dict(cls, value: object) -> DecisionGraph:
+        spec = fields(value, "graph", required={"schema", "nodes", "outputs"})
+        if spec["schema"] != GRAPH_SCHEMA:
+            raise FormatError(f"graph schema must be {GRAPH_SCHEMA!r}")
+        if not isinstance(spec["nodes"], list) or not spec["nodes"]:
+            raise FormatError("graph.nodes must be a nonempty array")
+        if not isinstance(spec["outputs"], dict) or not spec["outputs"]:
+            raise FormatError("graph.outputs must be a nonempty object")
+
+        nodes: dict[str, _Node] = {}
+        for raw in spec["nodes"]:
+            node = _parse_node(raw)
+            if node.name in nodes:
+                raise FormatError(f"duplicate node ID {node.name!r}")
+            nodes[node.name] = node
+        ordered = _topological_order(nodes)
+
+        inputs, kinds = _infer_node_kinds(ordered)
+
+        outputs: dict[str, str] = {}
+        for alias, target in spec["outputs"].items():
+            alias = identifier(alias, "graph.outputs key")
+            target = identifier(target, f"graph.outputs.{alias}")
+            if target not in nodes:
+                raise FormatError(
+                    f"output {alias!r} references unknown node {target!r}"
+                )
+            outputs[alias] = target
+        fingerprint = hashlib.sha256(encode(spec).encode("ascii")).hexdigest()
+        return cls(
+            fingerprint,
+            MappingProxyType(inputs),
+            MappingProxyType({
+                alias: kinds[node_id] for alias, node_id in outputs.items()
+            }),
+            _share_numeric_operations(ordered),
+            MappingProxyType(outputs),
+        )
+
+    @classmethod
+    def load(cls, path: str | Path) -> DecisionGraph:
+        path = Path(path)
+        try:
+            return cls.from_dict(decode(path.read_bytes()))
+        except FormatError as error:
+            raise FormatError(f"{path}: {error}") from error
+
+    def _validated_inputs(self, inputs: Mapping[str, object]) -> Mapping[str, Value]:
+        supplied = scalar_fields(inputs, "inputs")
+        if missing := self.input_kinds.keys() - supplied.keys():
+            raise EvaluationError(f"missing inputs: {', '.join(sorted(missing))}")
+        if unknown := supplied.keys() - self.input_kinds.keys():
+            raise EvaluationError(f"unknown inputs: {', '.join(sorted(unknown))}")
+        for name, expected in self.input_kinds.items():
+            actual = kind_of(supplied[name])
+            if actual != expected:
+                raise EvaluationError(
+                    f"input {name!r} expects {expected}, got {actual}"
+                )
+        return supplied
+
+    def evaluate(self, inputs: Mapping[str, object]) -> Evaluation:
+        supplied = self._validated_inputs(inputs)
+        values: dict[str, Value] = {}
+        for node in self._nodes:
+            if node.input_name is not None:
+                result = supplied[node.input_name]
+            elif node.literal is not None:
+                result = node.literal
+            elif node.reused_from is not None:
+                result = values[node.reused_from]
+            else:
+                try:
+                    result = _RULES[node.operation].apply(
+                        *(values[key] for key in node.dependencies)
+                    )
+                    if type(result) is not float or not math.isfinite(result):
+                        result = scalar(result, f"node {node.name!r} result")
+                except (ArithmeticError, FormatError) as error:
+                    raise EvaluationError(
+                        f"node {node.name!r} failed: {error}"
+                    ) from error
+            values[node.name] = result
+
+        return Evaluation(
+            MappingProxyType({
+                alias: values[target] for alias, target in self._outputs.items()
+            }),
+            tuple(starmap(Step, values.items())),
+        )

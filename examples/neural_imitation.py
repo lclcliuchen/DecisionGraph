@@ -6,9 +6,9 @@ from pathlib import Path
 
 import torch
 
-from ldp import PolicyEnvironment
-from ldp.formats import decode
-from ldp.neural import (
+from decisiongraph import PolicyEnvironment
+from decisiongraph.formats import decode
+from decisiongraph.neural import (
     ImitationCheckpoint,
     ImitationDataset,
     ImitationTrainer,
@@ -35,7 +35,7 @@ def service_data(root: Path = EXAMPLES):
 
     def labels(environment, entries):
         return ImitationDataset.from_dict({
-            "schema": "ldp.neural-demonstrations.v2",
+            "schema": "decisiongraph.neural-demonstrations.v2",
             "cases": [
                 {
                     "id": state,

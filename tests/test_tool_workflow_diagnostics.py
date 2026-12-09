@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.experiment import ReplayMismatchError
-from ldp.formats import document_hash, encode
-from ldp.tooling import (
+from decisiongraph.cli import main
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.formats import document_hash, encode
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,

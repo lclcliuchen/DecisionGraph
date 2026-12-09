@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.policy-trust-region.v2",
+  "schema": "decisiongraph.policy-trust-region.v2",
   "parameters": ["gain", "bias"],
   "iterations": 10,
   "max_kl": 0.02,

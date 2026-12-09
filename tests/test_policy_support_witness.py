@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from ldp.formats import decode
-from ldp.neural_off_policy import main
-from ldp.off_policy import OffPolicySettings
-from ldp.policy import PolicyDistribution, PolicyEnvironment
-from ldp.policy_support_witness import find_support_witness
-from ldp.records import write_document, write_traces
-from ldp.values import FormatError
+from decisiongraph.formats import decode
+from decisiongraph.neural_off_policy import main
+from decisiongraph.off_policy import OffPolicySettings
+from decisiongraph.policy import PolicyDistribution, PolicyEnvironment
+from decisiongraph.policy_support_witness import find_support_witness
+from decisiongraph.records import write_document, write_traces
+from decisiongraph.values import FormatError
 
 _MANIFEST = (
     Path(__file__).resolve().parents[1] / "examples/service.neural-on-policy.json"
@@ -20,7 +20,7 @@ _MANIFEST = (
 
 def _environment(actions, horizon):
     return PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "start",
         "horizon": horizon,
         "discount": 1,
@@ -210,7 +210,7 @@ def test_equal_probability_paths_choose_canonical_first_action():
 @pytest.fixture
 def masked_args(tmp_path):
     pytest.importorskip("torch")
-    from ldp.neural import NeuralOnPolicyManifest, NeuralRolloutDomain, PolicyTrainer
+    from decisiongraph.neural import NeuralOnPolicyManifest, NeuralRolloutDomain, PolicyTrainer
 
     raw = decode(_MANIFEST.read_bytes())
     source_domain = raw["holdout"][0]["domain"]
@@ -289,7 +289,7 @@ def test_interrupt_before_witness_keeps_previous_report(
     def interrupted(*_args, **_kwargs):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("ldp.neural_off_policy.find_support_witness", interrupted)
+    monkeypatch.setattr("decisiongraph.neural_off_policy.find_support_witness", interrupted)
     with pytest.raises(KeyboardInterrupt):
         main(("estimate", *args, "--support-witness"))
     assert report.read_bytes() == b"previous verified result\n"

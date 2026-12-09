@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from ldp import FormatError, ReplayMismatchError
-from ldp.formats import encode
-from ldp.tooling import (
+from decisiongraph import FormatError, ReplayMismatchError
+from decisiongraph.formats import encode
+from decisiongraph.tooling import (
     StopReason,
     ToolEpisode,
     ToolWorkflow,
@@ -217,7 +217,7 @@ def test_nonterminal_cases_cannot_assert_structured_outputs():
 def test_typed_workflow_scoring_can_allow_rounding_for_one_numeric_output(tolerance):
     episode = ToolEpisode.from_dict(_read("delivery.workflow-episode.json"))
     workflow = ToolWorkflow.from_dict({
-        "schema": "ldp.tool-workflow.v2",
+        "schema": "decisiongraph.tool-workflow.v2",
         "start": "add_fee",
         "inputs": {"price": "number", "fee": "number"},
         "steps": [
@@ -238,7 +238,7 @@ def test_typed_workflow_scoring_can_allow_rounding_for_one_numeric_output(tolera
     })
     expected = float(Decimal("0.10") + Decimal("0.20"))
     raw = {
-        "schema": "ldp.tool-workflow-suite.v2",
+        "schema": "decisiongraph.tool-workflow-suite.v2",
         "id": "decimal-fee",
         "cases": [
             {

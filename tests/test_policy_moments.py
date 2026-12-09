@@ -9,16 +9,16 @@ from pathlib import Path
 
 import pytest
 
-import ldp
-from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
-from ldp.decision import DecisionGraph, EvaluationError
-from ldp.formats import decode
-from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
-from ldp.policy_moments import main, policy_return_moments
-from ldp.policy_return_distribution import policy_return_distribution
-from ldp.records import write_document
-from ldp.values import FormatError
+import decisiongraph
+from decisiongraph.adaptive import AdaptivePolicySettings, solve_adaptive_policy
+from decisiongraph.adaptive_rollouts import AdaptiveRolloutPolicy
+from decisiongraph.decision import DecisionGraph, EvaluationError
+from decisiongraph.formats import decode
+from decisiongraph.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
+from decisiongraph.policy_moments import main, policy_return_moments
+from decisiongraph.policy_return_distribution import policy_return_distribution
+from decisiongraph.records import write_document
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 _GRAPH = _EXAMPLES / "service.policy.graph.json"
@@ -28,7 +28,7 @@ _TRAINER = _EXAMPLES / "service.neural.trainer.json"
 
 def _environment(states, *, horizon=3, discount=0.5):
     return {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "initial",
         "horizon": horizon,
         "discount": discount,
@@ -41,7 +41,7 @@ def _environment(states, *, horizon=3, discount=0.5):
 def _graph(environment, logits=None):
     values = dict.fromkeys(environment.actions, 0.0) if logits is None else logits
     return DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": action, "op": "literal", "value": logit}
             for action, logit in values.items()
@@ -121,7 +121,7 @@ def test_return_moments_match_fraction_path_enumeration_and_objective(branching)
     assert path_count == 7
     report = policy_return_moments(policy, max_transition_terms=9)
     assert report.to_dict() == {
-        "schema": "ldp.policy-return-moments.v2",
+        "schema": "decisiongraph.policy-return-moments.v2",
         "policy_sha256": policy.graph.fingerprint,
         "environment_sha256": environment.fingerprint,
         "horizon": 3,
@@ -256,11 +256,11 @@ def test_return_moments_validate_term_limit(branching):
 def test_policy_moments_module_runs_from_installed_package_without_torch(tmp_path):
     isolated = tmp_path / "package-only"
     shutil.copytree(
-        Path(ldp.__file__).resolve().parent,
-        isolated / "ldp",
+        Path(decisiongraph.__file__).resolve().parent,
+        isolated / "decisiongraph",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
-    command = [sys.executable, "-S", "-P", "-m", "ldp.policy_moments"]
+    command = [sys.executable, "-S", "-P", "-m", "decisiongraph.policy_moments"]
     inputs = [str(_GRAPH), str(_ENVIRONMENT)]
     environment = {**os.environ, "PYTHONPATH": str(isolated)}
     # The interpreter and test fixtures are local and use no shell expansion.
@@ -295,7 +295,7 @@ def test_policy_moments_cli_refuses_to_emit_over_budget(capsys):
 
 def test_policy_moments_cli_uses_actual_frozen_neural_checkpoints(tmp_path, capsys):
     pytest.importorskip("torch")
-    from ldp.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
+    from decisiongraph.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
 
     raw = decode(_ENVIRONMENT.read_bytes())
     assert isinstance(raw, dict)

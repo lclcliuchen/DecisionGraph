@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.decision import DecisionGraph
-from ldp.experiment import ReplayMismatchError
-from ldp.off_policy import OffPolicySettings, evaluate_off_policy, verify_off_policy
-from ldp.policy import CategoricalPolicy, PolicyEnvironment
-from ldp.values import FormatError
+from decisiongraph.cli import main
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.off_policy import OffPolicySettings, evaluate_off_policy, verify_off_policy
+from decisiongraph.policy import CategoricalPolicy, PolicyEnvironment
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -62,7 +62,7 @@ def test_off_policy_cli_reports_same_seal_after_bounded_raw_reformat(
     old_pin = ("--expected-source-sha256", hashlib.sha256(original).hexdigest())
     rows = original.splitlines()
     budget = max(map(len, rows)) + 16
-    monkeypatch.setattr("ldp.policy_trace_source._MAX_TRACE_RECORD_BYTES", budget)
+    monkeypatch.setattr("decisiongraph.policy_trace_source._MAX_TRACE_RECORD_BYTES", budget)
     trace.write_bytes(b"".join(row.ljust(budget) + b"\r\n" for row in rows))
     assert trace.stat().st_size > budget
     for command in ("policy-off-policy", "replay-policy-off-policy"):
@@ -123,7 +123,7 @@ def test_off_policy_cli_rejects_same_size_rewrite_during_behavior_validation(
 
 def _graph(logits):
     return DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": action, "op": "literal", "value": logit}
             for action, logit in logits.items()
@@ -134,7 +134,7 @@ def _graph(logits):
 
 def _environment(states, *, horizon=2, discount=0.5):
     return PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "start",
         "horizon": horizon,
         "discount": discount,

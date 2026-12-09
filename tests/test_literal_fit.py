@@ -3,7 +3,7 @@ from fractions import Fraction
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     Case,
     DecisionGraph,
     EvaluationError,
@@ -16,12 +16,12 @@ from ldp import (
     iter_literal_fit,
     verify_literal_fit,
 )
-from ldp.cli import main
+from decisiongraph.cli import main
 
 
 def _linear():
     return {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "input", "op": "input", "name": "activity", "type": "number"},
             {"id": "gain", "op": "literal", "value": 1},
@@ -35,7 +35,7 @@ def _linear():
 
 def _constant(value=0):
     return {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [{"id": "gain", "op": "literal", "value": value}],
         "outputs": {"estimate": "gain"},
     }
@@ -43,7 +43,7 @@ def _constant(value=0):
 
 def _settings(bounds, *, rate=0.5):
     return {
-        "schema": "ldp.literal-fit.v2",
+        "schema": "decisiongraph.literal-fit.v2",
         "iterations": 8,
         "learning_rate": rate,
         "bounds": {

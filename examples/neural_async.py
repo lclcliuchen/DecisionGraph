@@ -7,8 +7,8 @@ from pathlib import Path
 
 import torch
 
-from ldp import PolicyEnvironment
-from ldp.neural import AsyncNeuralActor, NeuralActor, NeuralCheckpoint, TrainerSpec
+from decisiongraph import PolicyEnvironment
+from decisiongraph.neural import AsyncNeuralActor, NeuralActor, NeuralCheckpoint, TrainerSpec
 
 EXAMPLES = Path(__file__).resolve().parent
 

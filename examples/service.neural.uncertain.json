@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.policy-environment.v2",
+  "schema": "decisiongraph.policy-environment.v2",
   "initial": "request",
   "horizon": 2,
   "discount": 0.8,

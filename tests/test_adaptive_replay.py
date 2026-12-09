@@ -11,9 +11,9 @@ from random import Random
 
 import pytest
 
-from ldp.cli import main
-from ldp.policy import PolicyEnvironment
-from ldp.values import FormatError
+from decisiongraph.cli import main
+from decisiongraph.policy import PolicyEnvironment
+from decisiongraph.values import FormatError
 
 try:
     import torch
@@ -23,19 +23,19 @@ except ModuleNotFoundError as error:
     torch = None
 
 if torch is not None:
-    from ldp.neural._adaptive_sampling import (
+    from decisiongraph.neural._adaptive_sampling import (
         PriorityMode,
         ReplayCandidate,
         ReplayProposal,
     )
-    from ldp.neural.adaptive_replay import (
+    from decisiongraph.neural.adaptive_replay import (
         AdaptiveReplayCheckpoint,
         AdaptiveReplaySettings,
         AdaptiveReplayTrainer,
     )
-    from ldp.neural.replay_buffer import ReplayBuffer
-    from ldp.neural.specification import TrainerSpec
-    from ldp.neural.training import PolicyTrainer, evaluate_actor
+    from decisiongraph.neural.replay_buffer import ReplayBuffer
+    from decisiongraph.neural.specification import TrainerSpec
+    from decisiongraph.neural.training import PolicyTrainer, evaluate_actor
 
 pytestmark = pytest.mark.skipif(
     torch is None, reason="optional PyTorch backend is not installed"

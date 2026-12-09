@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
-from ldp.decision import DecisionGraph
-from ldp.formats import decode
-from ldp.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
-from ldp.policy_moments import policy_return_moments
-from ldp.policy_return_distribution import main, policy_return_distribution
-from ldp.records import write_document
-from ldp.values import FormatError
+from decisiongraph.adaptive import AdaptivePolicySettings, solve_adaptive_policy
+from decisiongraph.adaptive_rollouts import AdaptiveRolloutPolicy
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.formats import decode
+from decisiongraph.policy import CategoricalPolicy, PolicyDistribution, PolicyEnvironment
+from decisiongraph.policy_moments import policy_return_moments
+from decisiongraph.policy_return_distribution import main, policy_return_distribution
+from decisiongraph.records import write_document
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 _GRAPH = _EXAMPLES / "service.policy.graph.json"
@@ -22,7 +22,7 @@ _ENVIRONMENT = _EXAMPLES / "service.policy.environment.json"
 
 def _loop(steps, *, discount=1, rewards=(-1, 1)):
     environment = PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "cycle",
         "discount": discount,
         "horizon": steps,
@@ -66,7 +66,7 @@ def test_distribution_matches_four_service_trajectories_and_bellman_moments():
     assert moments.expected_return == float(mean)
     assert moments.variance == float(variance)
     document = report.to_dict()
-    assert document["schema"] == "ldp.policy-return-distribution.v2"
+    assert document["schema"] == "decisiongraph.policy-return-distribution.v2"
     assert document["policy_sha256"] == graph.fingerprint
     assert document["environment_sha256"] == environment.fingerprint
     assert document["atoms"] == [
@@ -88,7 +88,7 @@ def test_equal_partial_returns_merge_for_long_alternating_branches():
 
 def test_hidden_terminal_and_horizon_outcomes_coalesce():
     environment = PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "state",
         "discount": 0.5,
         "horizon": 2,
@@ -133,7 +133,7 @@ def test_discounted_loop_matches_independent_ordered_bit_enumeration():
 
 def test_adaptive_plan_pmf_follows_sealed_step_values_and_weighted_outcomes():
     environment = PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "loop",
         "discount": 1,
         "horizon": 4,
@@ -191,7 +191,7 @@ def test_zero_discount_and_zero_probability_reduce_work():
     assert _atoms(report) == {Fraction(-1): Fraction(1, 2), Fraction(1): Fraction(1, 2)}
 
     graph = DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "load", "op": "input", "name": "load", "type": "number"},
             {"id": "hidden", "op": "literal", "value": -1000},
@@ -313,7 +313,7 @@ def test_risk_cli_refuses_invalid_rational_before_loading_files(capsys, invalid)
 
 def test_risk_cli_binds_neural_action_masks_before_enumerating(tmp_path, capsys):
     pytest.importorskip("torch")
-    from ldp.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
+    from decisiongraph.neural import NeuralRolloutDomain, PolicyTrainer, TrainerSpec
 
     environment = decode(_ENVIRONMENT.read_bytes())
     domain_source = {

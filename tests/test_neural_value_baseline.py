@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from ldp.experiment import ReplayMismatchError
-from ldp.formats import document_hash
-from ldp.values import FormatError
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.formats import document_hash
+from decisiongraph.values import FormatError
 
 try:
     import torch
@@ -15,7 +15,7 @@ except ImportError:
     torch = None
 
 if torch is not None:
-    from ldp.neural import (
+    from decisiongraph.neural import (
         NeuralActor,
         NeuralOnPolicyManifest,
         NeuralRolloutDomain,
@@ -228,7 +228,7 @@ def test_direct_neural_domain_keeps_the_legacy_mask_identity(configuration):
     binding = constructed.bind(actor)
     assert binding.probabilities == expected.bind(actor).probabilities
     assert binding.fingerprint == document_hash([
-        "ldp.masked-neural-policy.v2",
+        "decisiongraph.masked-neural-policy.v2",
         actor.fingerprint,
         legacy_identity,
     ])

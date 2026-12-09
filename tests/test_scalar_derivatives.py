@@ -6,17 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from ldp import DecisionGraph, EvaluationError, FormatError, PolicyEnvironment
-from ldp.composition import ModuleGraph
-from ldp.gradients import LiteralGradient, directional_derivatives
-from ldp.policy_optimizer import optimize_policy
+from decisiongraph import DecisionGraph, EvaluationError, FormatError, PolicyEnvironment
+from decisiongraph.composition import ModuleGraph
+from decisiongraph.gradients import LiteralGradient, directional_derivatives
+from decisiongraph.policy_optimizer import optimize_policy
 
 _EXAMPLE = Path(__file__).resolve().parents[1] / "examples/smooth.modules.json"
 
 
 def unary(operation, value):
     return {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "x", "op": "literal", "value": value},
             {"id": "result", "op": operation, "args": ["x"]},
@@ -184,7 +184,7 @@ def test_mixed_composed_direction_matches_an_independent_chain_rule():
 
 def test_directional_requests_respect_discrete_branch_dependencies():
     graph = DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "x", "op": "input", "name": "x", "type": "number"},
             {"id": "zero", "op": "literal", "value": 0},
@@ -208,7 +208,7 @@ def test_directional_requests_respect_discrete_branch_dependencies():
 def test_existing_optimizer_improves_returns_with_a_shared_nonlinear_parameter():
     module = ModuleGraph.from_dict(json.loads(_EXAMPLE.read_text()))
     environment = PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "start",
         "horizon": 1,
         "discount": 0,
@@ -227,7 +227,7 @@ def test_existing_optimizer_improves_returns_with_a_shared_nonlinear_parameter()
         module.to_graph_dict(),
         environment,
         {
-            "schema": "ldp.policy-optimizer.v2",
+            "schema": "decisiongraph.policy-optimizer.v2",
             "parameters": [bias],
             "iterations": 12,
             "learning_rate": 1,

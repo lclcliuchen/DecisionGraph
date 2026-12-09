@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.tooling.workflow import _WorkflowTransport
+from decisiongraph.cli import main
+from decisiongraph.tooling.workflow import _WorkflowTransport
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 

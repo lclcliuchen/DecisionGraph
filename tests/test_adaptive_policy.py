@@ -14,20 +14,20 @@ from random import Random
 
 import pytest
 
-from ldp import adaptive
-from ldp.adaptive import (
+from decisiongraph import adaptive
+from decisiongraph.adaptive import (
     AdaptivePolicySettings,
     solve_adaptive_policy,
     verify_adaptive_policy,
 )
-from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
-from ldp.cli import main
-from ldp.decision import EvaluationError
-from ldp.experiment import ReplayMismatch
-from ldp.policy import PolicyEnvironment
-from ldp.policy_return_distribution import policy_return_distribution
-from ldp.search import BeamSearchSettings, search_policy_environment
-from ldp.values import FormatError
+from decisiongraph.adaptive_rollouts import AdaptiveRolloutPolicy
+from decisiongraph.cli import main
+from decisiongraph.decision import EvaluationError
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.policy import PolicyEnvironment
+from decisiongraph.policy_return_distribution import policy_return_distribution
+from decisiongraph.search import BeamSearchSettings, search_policy_environment
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -53,7 +53,7 @@ def test_adaptive_policy_cli_writes_and_verifies_report(tmp_path, capsys):
 
 def _environment(states, *, initial="start", horizon=2, discount=1):
     return {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": initial,
         "horizon": horizon,
         "discount": discount,

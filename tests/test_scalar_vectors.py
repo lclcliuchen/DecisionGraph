@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     Case,
     DecisionGraph,
     ReverseGradient,
@@ -29,7 +29,7 @@ def build_case(row):
     ]
     nodes.append({"id": "result", "op": row["op"], "args": list(inputs)})
     graph = DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": nodes,
         "outputs": {"answer": "result"},
     })

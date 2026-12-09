@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from ldp.experiment import ReplayMismatch
-from ldp.formats import encode
-from ldp.tooling import (
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.formats import encode
+from decisiongraph.tooling import (
     AsyncToolTimeoutError,
     ModelError,
     ModelErrorCode,
@@ -21,9 +21,9 @@ from ldp.tooling import (
     run_tool_episode_async,
     verify_tool_episode,
 )
-from ldp.tooling.async_episode import AsyncToolResultMismatchError
-from ldp.tooling.tools import ToolResult
-from ldp.values import FormatError
+from decisiongraph.tooling.async_episode import AsyncToolResultMismatchError
+from decisiongraph.tooling.tools import ToolResult
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -38,7 +38,7 @@ def _call(call_id, key):
 
 def _input(calls, *, tool_budget=8, error_budget=2):
     episode = ToolEpisode.from_dict({
-        "schema": "ldp.tool-episode.v2",
+        "schema": "decisiongraph.tool-episode.v2",
         "id": "parallel-prices",
         "model": "fixture",
         "messages": [{"role": "user", "content": "Look up the requested prices."}],
@@ -53,7 +53,7 @@ def _input(calls, *, tool_budget=8, error_budget=2):
         },
     })
     fixture = ToolFixture.from_dict({
-        "schema": "ldp.tool-fixture.v2",
+        "schema": "decisiongraph.tool-fixture.v2",
         "steps": [
             {
                 "reply": {

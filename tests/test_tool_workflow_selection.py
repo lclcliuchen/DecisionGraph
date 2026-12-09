@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from ldp import FormatError, ReplayMismatchError
-from ldp.cli import main
-from ldp.tooling import (
+from decisiongraph import FormatError, ReplayMismatchError
+from decisiongraph.cli import main
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSelectionCheckpoint,
@@ -17,9 +17,9 @@ from ldp.tooling import (
     select_tool_workflow,
     verify_tool_workflow_selection,
 )
-from ldp.tooling import workflow_comparison as comparison_runner
-from ldp.tooling import workflow_selection as selection_runner
-from ldp.tooling import workflow_selection_progress as staged_selection
+from decisiongraph.tooling import workflow_comparison as comparison_runner
+from decisiongraph.tooling import workflow_selection as selection_runner
+from decisiongraph.tooling import workflow_selection_progress as staged_selection
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -44,7 +44,7 @@ def _suite(name, orders, *, require_text=False):
             case["expected_final"] = f"Delivered total: {total}."
         cases.append(case)
     return ToolWorkflowSuite.from_dict({
-        "schema": "ldp.tool-workflow-suite.v2",
+        "schema": "decisiongraph.tool-workflow-suite.v2",
         "id": name,
         "cases": cases,
     })

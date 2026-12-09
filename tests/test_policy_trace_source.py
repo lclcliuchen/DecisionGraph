@@ -6,9 +6,9 @@ from textwrap import dedent
 
 import pytest
 
-import ldp
-from ldp.policy_trace_source import open_trace_source
-from ldp.values import FormatError
+import decisiongraph
+from decisiongraph.policy_trace_source import open_trace_source
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -23,7 +23,7 @@ def fifo(tmp_path):
 
 
 def _launch(*arguments, cwd):
-    package = Path(ldp.__file__).resolve().parents[1]
+    package = Path(decisiongraph.__file__).resolve().parents[1]
     # All arguments name the local interpreter, test script, or fixtures.
     return subprocess.run(  # noqa: S603
         [sys.executable, "-S", "-P", *arguments],
@@ -38,7 +38,7 @@ def _launch(*arguments, cwd):
 def test_replay_refuses_named_pipe_without_waiting_for_writer(tmp_path, fifo):
     result = _launch(
         "-m",
-        "ldp",
+        "decisiongraph",
         "replay-policy",
         str(_EXAMPLES / "service.policy.graph.json"),
         str(_EXAMPLES / "service.policy.environment.json"),
@@ -56,8 +56,8 @@ def test_trace_checks_open_descriptor_after_regular_path_is_replaced(tmp_path, f
     script = dedent("""
         import sys
         from pathlib import Path
-        from ldp import policy_trace_source as runtime
-        from ldp.values import FormatError
+        from decisiongraph import policy_trace_source as runtime
+        from decisiongraph.values import FormatError
 
         source, pipe = map(Path, sys.argv[1:])
         native_open = runtime._open_trace_descriptor

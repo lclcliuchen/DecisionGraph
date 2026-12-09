@@ -3,7 +3,7 @@ from threading import Event
 
 import pytest
 
-from ldp import EvaluationError, FormatError
+from decisiongraph import EvaluationError, FormatError
 
 try:
     import torch
@@ -13,18 +13,18 @@ except ModuleNotFoundError as error:
     torch = None
 
 if torch is not None:
-    from ldp.neural import (
+    from decisiongraph.neural import (
         ActorSpec,
         ActorWorkerClosedError,
         AsyncNeuralActor,
         NeuralActor,
     )
-    from ldp.neural import async_actor as worker_module
+    from decisiongraph.neural import async_actor as worker_module
 
 
 def declaration():
     return ActorSpec.from_dict({
-        "schema": "ldp.neural-actor.v2",
+        "schema": "decisiongraph.neural-actor.v2",
         "features": [
             {"name": "load", "type": "number", "center": 2},
             {"name": "ready", "type": "boolean"},
@@ -492,7 +492,7 @@ class TestAsyncActor:
     def test_encoded_finite_checks_preserve_strided_rows(self, width):
         actor = NeuralActor(
             ActorSpec.from_dict({
-                "schema": "ldp.neural-actor.v2",
+                "schema": "decisiongraph.neural-actor.v2",
                 "features": [
                     {
                         "name": "region",
@@ -1005,7 +1005,7 @@ class TestAsyncActor:
         labels = [f"region-{index}" for index in range(10)]
         actor = NeuralActor(
             ActorSpec.from_dict({
-                "schema": "ldp.neural-actor.v2",
+                "schema": "decisiongraph.neural-actor.v2",
                 "features": [{"name": "region", "type": "label", "values": labels}],
                 "actions": ["allocate", "defer"],
                 "hidden": [4],

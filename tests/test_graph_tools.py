@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from ldp.experiment import ReplayMismatch
-from ldp.formats import encode
-from ldp.tooling import (
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.formats import encode
+from decisiongraph.tooling import (
     MemoryFeedback,
     MemoryStore,
     StopReason,
@@ -19,10 +19,10 @@ from ldp.tooling import (
     run_tool_episode,
     verify_tool_episode,
 )
-from ldp.tooling.memory import DemonstratedCall
-from ldp.tooling.protocol import ToolCall
-from ldp.tooling.tools import ToolError, ToolResult, ToolSpec
-from ldp.values import FormatError
+from decisiongraph.tooling.memory import DemonstratedCall
+from decisiongraph.tooling.protocol import ToolCall
+from decisiongraph.tooling.tools import ToolError, ToolResult, ToolSpec
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -146,7 +146,7 @@ def test_graph_failure_counts_towards_tool_error_cutoff(quote_document):
     quote_document["limits"]["tool_errors"] = 1
     episode = ToolEpisode.from_dict(quote_document)
     fixture = ToolFixture.from_dict({
-        "schema": "ldp.tool-fixture.v2",
+        "schema": "decisiongraph.tool-fixture.v2",
         "steps": [
             {
                 "reply": {

@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.formats import decode, encode
-from ldp.tooling.json_answer import JsonAnswerContract, JsonAnswerIssue
-from ldp.values import FormatError, number
+from decisiongraph.cli import main
+from decisiongraph.formats import decode, encode
+from decisiongraph.tooling.json_answer import JsonAnswerContract, JsonAnswerIssue
+from decisiongraph.values import FormatError, number
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -61,7 +61,7 @@ def test_policy_solve_keeps_existing_report_when_a_settings_exponent_overflows(
     tmp_path, capsys
 ):
     settings, report = tmp_path / "settings.json", tmp_path / "report.json"
-    settings.write_bytes(b'{"schema":"ldp.adaptive-policy.v2","max_depth":1e999}')
+    settings.write_bytes(b'{"schema":"decisiongraph.adaptive-policy.v2","max_depth":1e999}')
     report.write_bytes(b"previously published result\n")
     assert (
         main((
@@ -77,4 +77,4 @@ def test_policy_solve_keeps_existing_report_when_a_settings_exponent_overflows(
     assert "finite binary64 range" in rejected.err
     assert not rejected.out
     assert report.read_bytes() == b"previously published result\n"
-    assert not list(tmp_path.glob(".ldp-trace-*"))
+    assert not list(tmp_path.glob(".decisiongraph-trace-*"))

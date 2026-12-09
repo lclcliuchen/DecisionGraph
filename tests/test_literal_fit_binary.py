@@ -3,21 +3,21 @@ from decimal import Decimal, localcontext
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     LiteralFitCheckpoint,
     complete_literal_fit,
     fit_literals,
     iter_literal_fit,
     verify_literal_fit,
 )
-from ldp.experiment import ReplayMismatchError
-from ldp.records import Case
-from ldp.values import FormatError
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.records import Case
+from decisiongraph.values import FormatError
 
 
 def _graph(gain=0, bias=0):
     return {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "x", "op": "input", "name": "x", "type": "number"},
             {"id": "gain", "op": "literal", "value": gain},
@@ -33,7 +33,7 @@ def _settings(bounds=None, iterations=8, learning_rate=1):
     if bounds is None:
         bounds = {"gain": (-4, 4), "bias": (-4, 4)}
     return {
-        "schema": "ldp.literal-fit.v2",
+        "schema": "decisiongraph.literal-fit.v2",
         "bounds": {key: {"lower": lo, "upper": hi} for key, (lo, hi) in bounds.items()},
         "iterations": iterations,
         "learning_rate": learning_rate,

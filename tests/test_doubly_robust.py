@@ -11,17 +11,17 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.decision import DecisionGraph
-from ldp.doubly_robust import (
+from decisiongraph.cli import main
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.doubly_robust import (
     DoublyRobustSettings,
     evaluate_doubly_robust,
     verify_doubly_robust,
 )
-from ldp.experiment import ReplayMismatchError
-from ldp.off_policy import OffPolicySettings, evaluate_off_policy
-from ldp.policy import CategoricalPolicy, PolicyEnvironment
-from ldp.values import FormatError
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.off_policy import OffPolicySettings, evaluate_off_policy
+from decisiongraph.policy import CategoricalPolicy, PolicyEnvironment
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -124,7 +124,7 @@ def test_doubly_robust_cli_rejects_retargeted_behavior_trace(
 
 def _graph(logits):
     return DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": action, "op": "literal", "value": score}
             for action, score in logits.items()
@@ -135,7 +135,7 @@ def _graph(logits):
 
 def _environment(states, *, horizon=3, discount=0.5):
     return {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "start",
         "horizon": horizon,
         "discount": discount,

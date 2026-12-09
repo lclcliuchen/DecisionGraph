@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from ldp.cli import main
+from decisiongraph.cli import main
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 _EPISODE = _EXAMPLES / "catalog.tool-episode.json"

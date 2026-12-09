@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.literal-fit.v2",
+  "schema": "decisiongraph.literal-fit.v2",
   "bounds": {
     "starter_stock": {"lower": 0, "upper": 20},
     "sensor_stock": {"lower": 0, "upper": 20},

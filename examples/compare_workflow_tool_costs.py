@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ldp.decision import DecisionGraph
-from ldp.formats import decode, encode
-from ldp.tooling import (
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.formats import decode, encode
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
@@ -25,7 +25,7 @@ def _episode() -> ToolEpisode:
 
 def _workflow(tool: str) -> ToolWorkflow:
     return ToolWorkflow.from_dict({
-        "schema": "ldp.tool-workflow.v2",
+        "schema": "decisiongraph.tool-workflow.v2",
         "start": "lookup",
         "inputs": {"product": "label"},
         "steps": [
@@ -48,7 +48,7 @@ def _workflow(tool: str) -> ToolWorkflow:
 
 def _suite(label: str, product: str, units: int) -> ToolWorkflowSuite:
     return ToolWorkflowSuite.from_dict({
-        "schema": "ldp.tool-workflow-suite.v2",
+        "schema": "decisiongraph.tool-workflow-suite.v2",
         "id": label,
         "cases": [
             {
@@ -63,7 +63,7 @@ def _suite(label: str, product: str, units: int) -> ToolWorkflowSuite:
 
 def _objective() -> DecisionGraph:
     return DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {
                 "id": "outcome",

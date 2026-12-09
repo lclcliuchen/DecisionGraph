@@ -5,16 +5,16 @@ from pathlib import Path
 
 import pytest
 
-from ldp import FormatError, ReplayMismatch, cli
-from ldp.tooling import ToolEpisode, verify_tool_episode
-from ldp.tooling.episode import run_tool_episode
-from ldp.tooling.search import (
+from decisiongraph import FormatError, ReplayMismatch, cli
+from decisiongraph.tooling import ToolEpisode, verify_tool_episode
+from decisiongraph.tooling.episode import run_tool_episode
+from decisiongraph.tooling.search import (
     ToolSearchFixtures,
     ToolSearchSettings,
     search_tool_episode,
     verify_tool_search,
 )
-from ldp.tooling.transport import FixtureTransport
+from decisiongraph.tooling.transport import FixtureTransport
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -337,7 +337,7 @@ def test_bounded_search_proves_late_winner_against_exhaustive_fixture(bounded_ca
         episode,
         fixtures,
         {
-            "schema": "ldp.tool-search.v2",
+            "schema": "decisiongraph.tool-search.v2",
             "beam_width": 1,
             "max_expansions": settings["max_expansions"],
             "max_tool_calls": settings["max_tool_calls"],
@@ -420,7 +420,7 @@ def test_invalid_or_incomplete_fixture_cannot_prove_optimality(bounded_catalog, 
 def test_pure_lookup_reward_is_bounded_without_executing_unvisited_tools(
     bounded_catalog, monkeypatch
 ):
-    from ldp.tooling.tools import ToolSpec
+    from decisiongraph.tooling.tools import ToolSpec
 
     episode, fixtures, settings = bounded_catalog
     episode["tools"][0]["entries"]["unused-high-value"] = 50
@@ -475,7 +475,7 @@ def test_bounded_report_replay_rejects_forged_optimality(bounded_catalog):
     settings = ToolSearchSettings.from_dict(settings)
     report = search_tool_episode(episode, fixtures, settings)
     document = report.to_dict()
-    assert document["schema"] == "ldp.tool-search-report.v3"
+    assert document["schema"] == "decisiongraph.tool-search-report.v3"
     assert verify_tool_search(episode, fixtures, settings, document) == report
     altered = deepcopy(document)
     altered["certificate"]["pruned"][0]["upper_bound"] += 1

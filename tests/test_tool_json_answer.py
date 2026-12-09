@@ -2,26 +2,26 @@ import json
 
 import pytest
 
-from ldp.experiment import ReplayMismatchError
-from ldp.formats import encode
-from ldp.tooling import FixtureTransport, run_tool_episode
-from ldp.tooling.evaluation import (
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.formats import encode
+from decisiongraph.tooling import FixtureTransport, run_tool_episode
+from decisiongraph.tooling.evaluation import (
     evaluate_tools,
     search_tool_prompts,
     verify_tool_evaluation,
 )
-from ldp.tooling.evaluation_data import (
+from decisiongraph.tooling.evaluation_data import (
     PromptSearchSettings,
     ToolCase,
     ToolReplyCache,
     ToolSuite,
 )
-from ldp.tooling.json_answer import JsonAnswerContract, JsonAnswerIssue
-from ldp.tooling.prompt_holdout import (
+from decisiongraph.tooling.json_answer import JsonAnswerContract, JsonAnswerIssue
+from decisiongraph.tooling.prompt_holdout import (
     review_tool_prompt_holdout,
     verify_tool_prompt_holdout_review,
 )
-from ldp.values import FormatError
+from decisiongraph.values import FormatError
 
 _EXPECTED = {"eligible": True, "amount": 0.3}
 _TOLERANCE = {"amount": {"abs_tol": 1e-15}}
@@ -31,7 +31,7 @@ _ROUNDED = '{"eligible": true, "amount": 0.30000000000000004}'
 def _case(identifier, expected=None, tolerance=None):
     raw = {
         "episode": {
-            "schema": "ldp.tool-episode.v2",
+            "schema": "decisiongraph.tool-episode.v2",
             "id": identifier,
             "model": "fixture",
             "messages": [
@@ -55,7 +55,7 @@ def _case(identifier, expected=None, tolerance=None):
 
 def _record(episode, text):
     transport = FixtureTransport.from_dict({
-        "schema": "ldp.tool-fixture.v2",
+        "schema": "decisiongraph.tool-fixture.v2",
         "steps": [
             {
                 "reply": {
@@ -182,7 +182,7 @@ def test_holdout_review_reports_json_field_failure_for_the_frozen_prompt():
     training = ToolCase.from_dict(_case("training-order", tolerance=_TOLERANCE))
     holdout = ToolCase.from_dict(_case("holdout-order", tolerance=_TOLERANCE))
     settings = PromptSearchSettings.from_dict({
-        "schema": "ldp.tool-prompt-search.v2",
+        "schema": "decisiongraph.tool-prompt-search.v2",
         "candidates": [
             {"id": "quote-json", "instruction": "Respond with a JSON quote."}
         ],

@@ -9,7 +9,7 @@ from threading import Barrier, Event, Lock
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     CategoricalPolicy,
     FormatError,
     PolicyBatchManifest,
@@ -17,9 +17,9 @@ from ldp import (
     run_policy_batch,
     verify_policy_batch,
 )
-from ldp.cli import main
-from ldp.formats import encode
-from ldp.policy_batch_checkpoint import PolicyBatchCheckpoint
+from decisiongraph.cli import main
+from decisiongraph.formats import encode
+from decisiongraph.policy_batch_checkpoint import PolicyBatchCheckpoint
 
 MANIFEST = Path(__file__).resolve().parents[1] / "examples/service.policy-batch.json"
 
@@ -391,7 +391,7 @@ def test_batch_manifest_rejects_nonreplayable_shapes(raw_manifest, malformation)
 def test_batch_checkpoint_rejects_oversized_trace_before_decode(
     raw_manifest, tmp_path, monkeypatch
 ):
-    from ldp import policy_batch_checkpoint
+    from decisiongraph import policy_batch_checkpoint
 
     manifest = PolicyBatchManifest.from_dict(raw_manifest)
     path = tmp_path / "trace-limit.sqlite"

@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from ldp import FormatError
-from ldp.formats import encode
-from ldp.tooling import (
+from decisiongraph import FormatError
+from decisiongraph.formats import encode
+from decisiongraph.tooling import (
     ModelErrorCode,
     StopReason,
     ToolEpisode,
@@ -17,7 +17,7 @@ from ldp.tooling import (
     run_tool_workflow,
     verify_tool_workflow,
 )
-from ldp.tooling.tools import ToolError
+from decisiongraph.tooling.tools import ToolError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -175,7 +175,7 @@ def test_grouped_workflow_validates_dependencies_and_result_ids(
 
 def test_oversized_group_reply_counts_as_a_repeatable_model_failure(episode):
     workflow = ToolWorkflow.from_dict({
-        "schema": "ldp.tool-workflow.v2",
+        "schema": "decisiongraph.tool-workflow.v2",
         "start": "read",
         "inputs": {"key": "label"},
         "steps": [

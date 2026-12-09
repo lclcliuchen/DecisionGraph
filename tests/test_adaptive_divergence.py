@@ -3,14 +3,14 @@ from pathlib import Path
 
 import pytest
 
-from ldp.adaptive import AdaptivePolicySettings, solve_adaptive_policy
-from ldp.adaptive_divergence import adaptive_action_divergence, main
-from ldp.adaptive_rollouts import AdaptiveRolloutPolicy
-from ldp.experiment import ReplayMismatch
-from ldp.formats import decode, document_hash, encode
-from ldp.policy import PolicyEnvironment
-from ldp.records import write_document
-from ldp.values import FormatError
+from decisiongraph.adaptive import AdaptivePolicySettings, solve_adaptive_policy
+from decisiongraph.adaptive_divergence import adaptive_action_divergence, main
+from decisiongraph.adaptive_rollouts import AdaptiveRolloutPolicy
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.formats import decode, document_hash, encode
+from decisiongraph.policy import PolicyEnvironment
+from decisiongraph.records import write_document
+from decisiongraph.values import FormatError
 
 _RARE_STOP = ((1, (("rare", ("stop",)),)),)
 
@@ -26,7 +26,7 @@ def _environment_document(discount=0.0):
         }
 
     return {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "source",
         "horizon": 4,
         "discount": discount,
@@ -189,10 +189,10 @@ def test_adaptive_divergence_checks_environment_horizon_and_work_limits(plans):
 def test_adaptive_divergence_bounds_exact_mass_and_report_rows(plans, monkeypatch):
     baseline, candidate = plans
     with monkeypatch.context() as patch:
-        patch.setattr("ldp.adaptive_divergence._MAX_MASS_BITS", 4)
+        patch.setattr("decisiongraph.adaptive_divergence._MAX_MASS_BITS", 4)
         with pytest.raises(FormatError, match="4-bit mass limit"):
             adaptive_action_divergence(baseline, candidate)
-    monkeypatch.setattr("ldp.adaptive_divergence._MAX_ROW_BYTES", 1)
+    monkeypatch.setattr("decisiongraph.adaptive_divergence._MAX_ROW_BYTES", 1)
     with pytest.raises(FormatError, match="divergence rows exceed 1 bytes"):
         adaptive_action_divergence(baseline, candidate)
 

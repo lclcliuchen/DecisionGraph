@@ -8,15 +8,15 @@ from pathlib import Path
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     EvaluationError,
     FormatError,
     PolicyEnvironment,
     PolicyEpisode,
     ReplayMismatch,
 )
-from ldp.cli import main
-from ldp.formats import encode
+from decisiongraph.cli import main
+from decisiongraph.formats import encode
 
 try:
     import torch
@@ -26,7 +26,7 @@ except ModuleNotFoundError as error:
     torch = None
 
 if torch is not None:
-    from ldp.neural import (
+    from decisiongraph.neural import (
         ActorSpec,
         EnvironmentBatch,
         NeuralActor,
@@ -44,7 +44,7 @@ UNCERTAIN = EXAMPLES / "service.neural.uncertain.json"
 
 def choice(inputs, positive, reward=1):
     return PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "choice",
         "horizon": 1,
         "discount": 0,
@@ -181,7 +181,7 @@ class TestNeuralPolicy:
         document = {
             **self.configuration,
             "actor": {
-                "schema": "ldp.neural-actor.v2",
+                "schema": "decisiongraph.neural-actor.v2",
                 "features": [
                     {"name": name, "type": "boolean"} for name in ("left", "right")
                 ],
@@ -267,7 +267,7 @@ class TestNeuralPolicy:
 
     def test_finite_features_logits_and_clipping_at_large_scales(self):
         spec = ActorSpec.from_dict({
-            "schema": "ldp.neural-actor.v2",
+            "schema": "decisiongraph.neural-actor.v2",
             "features": [
                 {"name": "value", "type": "number", "center": -1e308, "scale": 1e308},
                 {"name": "open", "type": "boolean"},

@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.graph.v2",
+  "schema": "decisiongraph.graph.v2",
   "nodes": [
     {"id": "load-input", "op": "input", "name": "load", "type": "number"},
     {"id": "queue-input", "op": "input", "name": "queue", "type": "number"},

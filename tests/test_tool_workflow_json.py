@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from ldp.formats import encode
-from ldp.tooling import (
+from decisiongraph.formats import encode
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
@@ -19,8 +19,8 @@ from ldp.tooling import (
     run_tool_workflow_async,
     verify_tool_workflow,
 )
-from ldp.tooling.evaluation import evaluate_tools, verify_tool_evaluation
-from ldp.values import FormatError
+from decisiongraph.tooling.evaluation import evaluate_tools, verify_tool_evaluation
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 

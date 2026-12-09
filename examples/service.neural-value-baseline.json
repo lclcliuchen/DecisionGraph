@@ -1,9 +1,9 @@
 {
-  "schema": "ldp.neural-on-policy.v2",
+  "schema": "decisiongraph.neural-on-policy.v2",
   "trainer": {
-    "schema": "ldp.neural-trainer.v2",
+    "schema": "decisiongraph.neural-trainer.v2",
     "actor": {
-      "schema": "ldp.neural-actor.v2",
+      "schema": "decisiongraph.neural-actor.v2",
       "features": [{"name": "load", "type": "number"}],
       "actions": ["allocate", "defer"],
       "hidden": [4]
@@ -22,7 +22,7 @@
       "id": "offset-training",
       "domain": {
         "environment": {
-          "schema": "ldp.policy-environment.v2",
+          "schema": "decisiongraph.policy-environment.v2",
           "initial": "request",
           "horizon": 2,
           "discount": 1,
@@ -59,7 +59,7 @@
       "id": "smaller-load",
       "domain": {
         "environment": {
-          "schema": "ldp.policy-environment.v2",
+          "schema": "decisiongraph.policy-environment.v2",
           "initial": "request",
           "horizon": 2,
           "discount": 1,

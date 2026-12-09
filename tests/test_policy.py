@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     CategoricalPolicy,
     DecisionGraph,
     EvaluationError,
@@ -20,7 +20,7 @@ from ldp import (
     ReplayMismatch,
     optimize_policy,
 )
-from ldp.cli import main
+from decisiongraph.cli import main
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 GRAPH = EXAMPLES / "service.policy.graph.json"
@@ -42,7 +42,7 @@ def logistic(value):
 
 def single_step(graph):
     environment = PolicyEnvironment.from_dict({
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "start",
         "horizon": 1,
         "discount": 0,
@@ -61,7 +61,7 @@ def single_step(graph):
 
 def settings(parameters, iterations=60, rate=1):
     return {
-        "schema": "ldp.policy-optimizer.v2",
+        "schema": "decisiongraph.policy-optimizer.v2",
         "parameters": parameters,
         "iterations": iterations,
         "learning_rate": rate,
@@ -134,7 +134,7 @@ class TestPolicy:
 
     def test_gradient_flows_through_division_shared_edges_and_fixed_selections(self):
         declaration = {
-            "schema": "ldp.graph.v2",
+            "schema": "decisiongraph.graph.v2",
             "nodes": [
                 {"id": "w", "op": "literal", "value": 0.6},
                 {"id": "two", "op": "literal", "value": 2},
@@ -236,7 +236,7 @@ class TestPolicy:
 
     def test_probability_normalization_handles_extreme_finite_logits(self):
         policy = single_step({
-            "schema": "ldp.graph.v2",
+            "schema": "decisiongraph.graph.v2",
             "nodes": [
                 {"id": "winner", "op": "literal", "value": 1.7e308},
                 {"id": "loser", "op": "literal", "value": -1.7e308},
@@ -380,7 +380,7 @@ class TestPolicy:
 
     def test_line_search_backtracks_and_does_not_move_flat_objective(self):
         graph = {
-            "schema": "ldp.graph.v2",
+            "schema": "decisiongraph.graph.v2",
             "nodes": [
                 {"id": "w", "op": "literal", "value": 1},
                 {"id": "zero", "op": "literal", "value": 0},
@@ -404,7 +404,7 @@ class TestPolicy:
 
     def test_nonfinite_trial_is_rejected_and_backtracking_retains_a_valid_graph(self):
         graph = {
-            "schema": "ldp.graph.v2",
+            "schema": "decisiongraph.graph.v2",
             "nodes": [
                 {"id": "w", "op": "literal", "value": -1},
                 {"id": "one", "op": "literal", "value": 1},
@@ -529,7 +529,7 @@ def test_replay_policy_retains_duplicate_diagnostics_and_record_limit(
     assert f"{trace}:2: duplicate episode ID 'episode-1'" in capsys.readouterr().err
 
     record_size = len(line.rstrip(b"\n"))
-    monkeypatch.setattr("ldp.policy_trace_source._MAX_TRACE_RECORD_BYTES", record_size)
+    monkeypatch.setattr("decisiongraph.policy_trace_source._MAX_TRACE_RECORD_BYTES", record_size)
     trace.write_bytes(line.rstrip(b"\n") + b" \r\n")
     assert main(("replay-policy", *args)) == 1
     assert (

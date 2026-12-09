@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.decision import DecisionGraph
-from ldp.experiment import ReplayMismatchError, verify_trace
-from ldp.formats import encode
-from ldp.tooling import (
+from decisiongraph.cli import main
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.experiment import ReplayMismatchError, verify_trace
+from decisiongraph.formats import encode
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSelectionCheckpoint,
@@ -21,9 +21,9 @@ from ldp.tooling import (
     optimize_tool_workflows,
     verify_tool_workflow_optimization,
 )
-from ldp.tooling import workflow_comparison as comparison_runner
-from ldp.tooling import workflow_objective as objective_runner
-from ldp.values import FormatError
+from decisiongraph.tooling import workflow_comparison as comparison_runner
+from decisiongraph.tooling import workflow_objective as objective_runner
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -169,7 +169,7 @@ def test_selection_uses_exact_mean_before_float_serialization(inputs):
         training, cases=(first, replace(second, expected_outputs={"total": -1}))
     )
     graph = DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {
                 "id": "outcome",
@@ -274,7 +274,7 @@ def test_graph_checkpoint_locks_utility_winner_before_holdout_and_replays_exactl
     assert frozen.selected_index == 2
     assert frozen.holdout_reports == ()
     serialized = json.loads(encode(frozen.to_dict()))
-    assert serialized["schema"] == "ldp.tool-workflow-optimization-checkpoint.v2"
+    assert serialized["schema"] == "decisiongraph.tool-workflow-optimization-checkpoint.v2"
     assert serialized["graph_sha256"] == graph.fingerprint
     saved = ToolWorkflowSelectionCheckpoint.from_dict(serialized)
     assert saved == frozen
@@ -438,7 +438,7 @@ def test_per_tool_cost_selects_a_cheaper_workflow_with_the_same_typed_outcomes()
 
     def workflow(tool):
         return ToolWorkflow.from_dict({
-            "schema": "ldp.tool-workflow.v2",
+            "schema": "decisiongraph.tool-workflow.v2",
             "start": "lookup",
             "inputs": {"product": "label"},
             "steps": [
@@ -460,7 +460,7 @@ def test_per_tool_cost_selects_a_cheaper_workflow_with_the_same_typed_outcomes()
 
     def suite(id_, product, stock):
         return ToolWorkflowSuite.from_dict({
-            "schema": "ldp.tool-workflow-suite.v2",
+            "schema": "decisiongraph.tool-workflow-suite.v2",
             "id": id_,
             "cases": [
                 {
@@ -473,7 +473,7 @@ def test_per_tool_cost_selects_a_cheaper_workflow_with_the_same_typed_outcomes()
         })
 
     graph = DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {
                 "id": "outcome",
@@ -549,7 +549,7 @@ def test_named_tool_counts_include_errors_and_ignore_undispatched_group_members(
     first["expected_calls"] = [{"tool": "unit_price", "error": "unknown_key"}]
     training = ToolWorkflowSuite.from_dict(physical)
     graph = DecisionGraph.from_dict({
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {
                 "id": "calls",

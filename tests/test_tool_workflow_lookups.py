@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from ldp.experiment import ReplayMismatchError
-from ldp.tooling import (
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolWorkflow,
     ToolWorkflowSuite,
@@ -20,9 +20,9 @@ from ldp.tooling import (
     verify_tool_workflow_evaluation,
     verify_tool_workflow_suite_progress,
 )
-from ldp.tooling.evaluation import ToolReplyCache, evaluate_tools
-from ldp.tooling.tools import ToolSpec
-from ldp.values import FormatError
+from decisiongraph.tooling.evaluation import ToolReplyCache, evaluate_tools
+from decisiongraph.tooling.tools import ToolSpec
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -42,7 +42,7 @@ def _catalog_cases():
     }
     multiply = {"tool": "multiply", "arguments": {"left": 12, "right": 6}, "value": 72}
     return {
-        "schema": "ldp.tool-workflow-suite.v2",
+        "schema": "decisiongraph.tool-workflow-suite.v2",
         "id": "inventory-catalogs",
         "cases": [
             {
@@ -242,7 +242,7 @@ def test_catalog_can_narrow_the_possible_types_of_a_declared_lookup():
     ]
     episode = ToolEpisode.from_dict(raw)
     workflow = ToolWorkflow.from_dict({
-        "schema": "ldp.tool-workflow.v2",
+        "schema": "decisiongraph.tool-workflow.v2",
         "start": "stock",
         "inputs": {"key": "label"},
         "steps": [
@@ -260,7 +260,7 @@ def test_catalog_can_narrow_the_possible_types_of_a_declared_lookup():
         ],
     })
     suite = ToolWorkflowSuite.from_dict({
-        "schema": "ldp.tool-workflow-suite.v2",
+        "schema": "decisiongraph.tool-workflow-suite.v2",
         "id": "modes",
         "cases": [
             {

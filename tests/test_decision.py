@@ -4,7 +4,7 @@ from functools import partial
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     DecisionGraph,
     EvaluationError,
     FormatError,
@@ -13,11 +13,11 @@ from ldp import (
     decision,
     directional_derivatives,
 )
-from ldp.formats import document_hash
+from decisiongraph.formats import document_hash
 
 
 def spec(nodes, output="result"):
-    return {"schema": "ldp.graph.v2", "nodes": nodes, "outputs": {"value": output}}
+    return {"schema": "decisiongraph.graph.v2", "nodes": nodes, "outputs": {"value": output}}
 
 
 class TestDecisionGraph:

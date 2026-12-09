@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.tool-workflow-case-projection.v2",
+  "schema": "decisiongraph.tool-workflow-case-projection.v2",
   "features": {
     "delivery": {"source": "input", "name": "delivery"},
     "fee": {"source": "input", "name": "fee"}

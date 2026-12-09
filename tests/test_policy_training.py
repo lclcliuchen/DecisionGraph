@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     CategoricalPolicy,
     EvaluationError,
     FormatError,
@@ -15,10 +15,10 @@ from ldp import (
     run_policy_training,
     verify_policy_training,
 )
-from ldp.cli import main
-from ldp.formats import encode
-from ldp.policy_batch_checkpoint import PolicyBatchCheckpoint
-from ldp.policy_training_math import clip_gradient
+from decisiongraph.cli import main
+from decisiongraph.formats import encode
+from decisiongraph.policy_batch_checkpoint import PolicyBatchCheckpoint
+from decisiongraph.policy_training_math import clip_gradient
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples/service.policy-training.json"
 
@@ -36,13 +36,13 @@ def _bandit(*, log_domain=False):
     if log_domain:
         nodes.append({"id": "score", "op": "log", "args": ["theta"]})
     graph = {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": nodes,
         "outputs": {"choose": "score" if log_domain else "theta", "wait": "zero"},
     }
     left, right = (-1, 1) if log_domain else (2, 0)
     environment = {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "start",
         "horizon": 1,
         "discount": 1,
@@ -59,7 +59,7 @@ def _bandit(*, log_domain=False):
     holdout = deepcopy(environment)
     holdout["states"]["start"]["actions"]["choose"]["reward"] += 2
     return {
-        "schema": "ldp.policy-training.v2",
+        "schema": "decisiongraph.policy-training.v2",
         "graph": graph,
         "parameters": ["theta"],
         "training": [{"id": "training", "environment": environment}],

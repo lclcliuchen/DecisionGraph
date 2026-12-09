@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.tool-fixture.v2",
+  "schema": "decisiongraph.tool-fixture.v2",
   "steps": [
     {
       "request_sha256": "8c3c75706b630560544fbbb2c62118c7d7375d1669e8894951f086a3fcc3b88c",

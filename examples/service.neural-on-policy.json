@@ -1,9 +1,9 @@
 {
-  "schema": "ldp.neural-on-policy.v2",
+  "schema": "decisiongraph.neural-on-policy.v2",
   "trainer": {
-    "schema": "ldp.neural-trainer.v2",
+    "schema": "decisiongraph.neural-trainer.v2",
     "actor": {
-      "schema": "ldp.neural-actor.v2",
+      "schema": "decisiongraph.neural-actor.v2",
       "features": [{"name": "load", "type": "number", "scale": 2}],
       "actions": ["allocate", "defer", "hold"],
       "hidden": [8, 8]
@@ -21,7 +21,7 @@
       "id": "service",
       "domain": {
         "environment": {
-          "schema": "ldp.policy-environment.v2",
+          "schema": "decisiongraph.policy-environment.v2",
           "initial": "request",
           "horizon": 2,
           "discount": 0.8,
@@ -64,7 +64,7 @@
       "id": "shifted-service",
       "domain": {
         "environment": {
-          "schema": "ldp.policy-environment.v2",
+          "schema": "decisiongraph.policy-environment.v2",
           "initial": "intake",
           "horizon": 2,
           "discount": 0.7,

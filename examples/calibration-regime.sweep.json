@@ -1,4 +1,4 @@
 {
-  "schema": "ldp.sweep.v2",
+  "schema": "decisiongraph.sweep.v2",
   "literals": {"linear": [false, true]}
 }

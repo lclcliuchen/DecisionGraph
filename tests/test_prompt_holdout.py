@@ -4,19 +4,19 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.decision import DecisionGraph
-from ldp.experiment import ReplayMismatchError
-from ldp.formats import document_hash, encode
-from ldp.tooling.evaluation import search_tool_prompts
-from ldp.tooling.evaluation_data import PromptSearchSettings, ToolReplyCache, ToolSuite
-from ldp.tooling.prompt_holdout import (
+from decisiongraph.cli import main
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.formats import document_hash, encode
+from decisiongraph.tooling.evaluation import search_tool_prompts
+from decisiongraph.tooling.evaluation_data import PromptSearchSettings, ToolReplyCache, ToolSuite
+from decisiongraph.tooling.prompt_holdout import (
     review_tool_prompt_holdout,
     verify_tool_prompt_holdout_review,
 )
-from ldp.tooling.prompt_objective import optimize_tool_prompts
-from ldp.tooling.tool_expectations import ExpectedToolResult, WorkflowCallIssue
-from ldp.values import FormatError
+from decisiongraph.tooling.prompt_objective import optimize_tool_prompts
+from decisiongraph.tooling.tool_expectations import ExpectedToolResult, WorkflowCallIssue
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 _SETTINGS = "catalog.prompt-search.json"

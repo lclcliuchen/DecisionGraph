@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from ldp.formats import decode, encode
-from ldp.policy_batch import PolicyBatchManifest, run_policy_batch
-from ldp.policy_corpus import PolicyCorpus, main
-from ldp.policy_corpus_compare import compare_policy_cohorts
-from ldp.values import FormatError
+from decisiongraph.formats import decode, encode
+from decisiongraph.policy_batch import PolicyBatchManifest, run_policy_batch
+from decisiongraph.policy_corpus import PolicyCorpus, main
+from decisiongraph.policy_corpus_compare import compare_policy_cohorts
+from decisiongraph.values import FormatError
 
 _MANIFEST = Path(__file__).resolve().parents[1] / "examples/service.policy-batch.json"
 

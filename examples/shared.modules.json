@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.modules.v2",
+  "schema": "decisiongraph.modules.v2",
   "entry": "score",
   "modules": {
     "affine": {

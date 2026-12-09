@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     DecisionGraph,
     Episode,
     EpisodeTrace,
@@ -17,8 +17,8 @@ from ldp import (
     score_episodes,
     verify_episode,
 )
-from ldp.cli import main
-from ldp.records import read_records
+from decisiongraph.cli import main
+from decisiongraph.records import read_records
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 GRAPH = EXAMPLES / "battery.graph.json"
@@ -57,7 +57,7 @@ class TestRollout:
         assert score.step_score.matched_outputs == 6
 
     def test_rejects_invalid_bindings_and_terminal_kinds(self):
-        spec = {"schema": "ldp.rollout.v2", "state": {"stored": "empty"}}
+        spec = {"schema": "decisiongraph.rollout.v2", "state": {"stored": "empty"}}
         with pytest.raises(FormatError, match="requires matching types"):
             RolloutPlan.from_dict(self.graph, spec)
         spec.update(state={"stored": "remaining"}, terminal="remaining")
@@ -112,4 +112,4 @@ class TestRollout:
             assert (status, out) == (1, "")
             assert f"{episodes}:3: duplicate episode ID" in err
             assert trace.read_text() == "previous report"
-            assert list(root.glob(".ldp-trace-*")) == []
+            assert list(root.glob(".decisiongraph-trace-*")) == []

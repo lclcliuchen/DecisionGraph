@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.tool-memory-embeddings.v1",
+  "schema": "decisiongraph.tool-memory-embeddings.v1",
   "model": "catalog-intents-example-v1",
   "dimensions": 2,
   "vectors": [

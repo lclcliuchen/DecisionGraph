@@ -5,8 +5,8 @@ Run the examples from the repository root. [Start here](../README.md)
 ## Verify and score in one pass
 
 ```sh
-ldp run examples/admission.graph.json examples/admission.cases.jsonl admission.trace.jsonl
-ldp score admission.trace.jsonl --verify-graph examples/admission.graph.json
+decisiongraph run examples/admission.graph.json examples/admission.cases.jsonl admission.trace.jsonl
+decisiongraph score admission.trace.jsonl --verify-graph examples/admission.graph.json
 ```
 
 The scorer replays each record, including unlabeled cases, before comparing
@@ -19,7 +19,7 @@ were edited together with the trace.
 
 ## Graph and record formats
 
-A graph object uses the `ldp.graph.v2` schema. It contains a `nodes` array and an `outputs` map from result names to node IDs. References can point forward or backward in the array as long as the graph has no cycles. The compiler checks arity and scalar types before any cases are evaluated.
+A graph object uses the `decisiongraph.graph.v2` schema. It contains a `nodes` array and an `outputs` map from result names to node IDs. References can point forward or backward in the array as long as the graph has no cycles. The compiler checks arity and scalar types before any cases are evaluated.
 
 | Node or operation | Inputs | Result |
 | --- | --- | --- |
@@ -48,19 +48,19 @@ and labels are strings. Each case has an `id`, an `inputs` object, and an option
 {"id":"trial-1","inputs":{"estimated_cost":5,"budget_limit":8,"reviewed":true},"expected":{"decision":"accept"}}
 ```
 
-Each line of a trace uses `ldp.trace.v2` and stores the graph's SHA-256 identifier, the case, typed outputs, and node values. The fingerprint is calculated from a sorted-key JSON encoding of the graph declaration. Declaration order within arrays contributes to the identity. The formats reject duplicate JSON keys and repeated case IDs within one file.
+Each line of a trace uses `decisiongraph.trace.v2` and stores the graph's SHA-256 identifier, the case, typed outputs, and node values. The fingerprint is calculated from a sorted-key JSON encoding of the graph declaration. Declaration order within arrays contributes to the identity. The formats reject duplicate JSON keys and repeated case IDs within one file.
 
 ### Compose typed graph modules
 
-Use `ldp.modules.v2` to describe modules with typed inputs, named outputs,
+Use `decisiongraph.modules.v2` to describe modules with typed inputs, named outputs,
 local nodes, and reusable calls. The compiler validates the call graph and
-expands the chosen entry into an ordinary `ldp.graph.v2` document. All calls to
+expands the chosen entry into an ordinary `decisiongraph.graph.v2` document. All calls to
 the same module share its declared parameters. Expanded nodes retain their
 call path and source node in the Python provenance map.
 
 ```sh
-ldp compile-modules examples/shared.modules.json shared.graph.json
-ldp inspect shared.graph.json
+decisiongraph compile-modules examples/shared.modules.json shared.graph.json
+decisiongraph inspect shared.graph.json
 ```
 
 The compile command prints both graph fingerprints and maps qualified parameter
@@ -93,11 +93,11 @@ vectors or `jacobian()` for one row per selected output. All rows reuse the
 same evaluated trace. Omitted cotangents have weight zero.
 
 ```sh
-ldp gradient examples/routing.gradient.graph.json examples/routing.gradient.request.json sensitivities.json
-ldp replay-gradient examples/routing.gradient.graph.json examples/routing.gradient.request.json sensitivities.json
+decisiongraph gradient examples/routing.gradient.graph.json examples/routing.gradient.request.json sensitivities.json
+decisiongraph replay-gradient examples/routing.gradient.graph.json examples/routing.gradient.request.json sensitivities.json
 ```
 
-The `ldp.graph-gradient.v2` request specifies the differentiated names,
+The `decisiongraph.graph-gradient.v2` request specifies the differentiated names,
 optional output aliases, and ordered cases. Each case has an ID, typed
 inputs, optional `cotangents`, and an optional `jacobian` flag. The report
 records numeric outputs, selected branches, and gradient rows, and binds
@@ -118,15 +118,15 @@ Evaluate alternative settings for a graph without changing its inputs, outputs,
 or operation types.
 
 ```sh
-ldp tune examples/admission.graph.json examples/admission.reserve.cases.jsonl examples/admission.sweep.json > sweep.json
+decisiongraph tune examples/admission.graph.json examples/admission.reserve.cases.jsonl examples/admission.sweep.json > sweep.json
 ```
 
-A sweep uses the `ldp.sweep.v2` schema and maps literal node IDs to arrays of
+A sweep uses the `decisiongraph.sweep.v2` schema and maps literal node IDs to arrays of
 distinct, same-type values. The example selects a budget reserve of 2, moving
-from two to three fully matched cases. The `ldp.sweep-report.v2` report
+from two to three fully matched cases. The `decisiongraph.sweep-report.v2` report
 includes the baseline, every alternative's score or evaluation error, and the chosen graph
 declaration in `graph`. The declaration can be saved as JSON and passed to
-`ldp run` on a separate set of cases.
+`decisiongraph run` on a separate set of cases.
 
 Search is limited to 256 combinations and requires at least one labeled
 case. Alternatives rank by fully matched cases and then by matched outputs,
@@ -139,7 +139,7 @@ excluded from selection.
 ### Evaluate on holdout cases
 
 ```sh
-ldp tune examples/admission.graph.json examples/admission.reserve.cases.jsonl \
+decisiongraph tune examples/admission.graph.json examples/admission.reserve.cases.jsonl \
   examples/admission.sweep.json --holdout examples/admission.holdout.cases.jsonl
 ```
 
@@ -172,11 +172,11 @@ graph=examples/calibration.graph.json
 training=examples/calibration.training.jsonl
 holdout=examples/calibration.holdout.jsonl
 settings=examples/calibration.literal-fit.json
-ldp fit-literals "$graph" "$training" "$settings" calibration.fit.json --holdout "$holdout"
-ldp replay-literal-fit "$graph" "$training" "$settings" calibration.fit.json \
+decisiongraph fit-literals "$graph" "$training" "$settings" calibration.fit.json --holdout "$holdout"
+decisiongraph replay-literal-fit "$graph" "$training" "$settings" calibration.fit.json \
   --holdout "$holdout" --graph-out calibration.fitted.graph.json
-ldp run calibration.fitted.graph.json "$holdout" calibration.holdout.trace.jsonl
-ldp replay calibration.fitted.graph.json calibration.holdout.trace.jsonl
+decisiongraph run calibration.fitted.graph.json "$holdout" calibration.holdout.trace.jsonl
+decisiongraph replay calibration.fitted.graph.json calibration.holdout.trace.jsonl
 ```
 
 The calibration cases fit latency changes from the load offset. The
@@ -185,7 +185,7 @@ error drops from 20/3 to 2/3 on training. The frozen graph reduces mean
 squared error from 20 to 4 on the two holdout cases. Replay verifies the
 training and holdout cases, accepted updates, and fitted graph before
 exporting it. Python callers can use `fit_literals` and `verify_literal_fit`
-from `ldp`.
+from `decisiongraph`.
 
 ### Resume verified training updates
 
@@ -201,15 +201,15 @@ training=examples/calibration.training.jsonl
 settings=examples/calibration.staged-fit.json
 holdout=examples/calibration.holdout.jsonl
 checkpoint=calibration.fit.checkpoint.json
-ldp fit-literals-stage "$graph" "$training" "$settings" "$checkpoint"
-ldp fit-literals-stage "$graph" "$training" "$settings" "$checkpoint" --resume --max-new-updates 3
-ldp replay-literal-fit-stage "$graph" "$training" "$settings" "$checkpoint" \
+decisiongraph fit-literals-stage "$graph" "$training" "$settings" "$checkpoint"
+decisiongraph fit-literals-stage "$graph" "$training" "$settings" "$checkpoint" --resume --max-new-updates 3
+decisiongraph replay-literal-fit-stage "$graph" "$training" "$settings" "$checkpoint" \
   --holdout "$holdout" --report-out calibration.resumed.fit.json
-ldp fit-literals "$graph" "$training" "$settings" calibration.direct.fit.json --holdout "$holdout"
+decisiongraph fit-literals "$graph" "$training" "$settings" calibration.direct.fit.json --holdout "$holdout"
 cmp calibration.resumed.fit.json calibration.direct.fit.json
 ```
 
-Use `iter_literal_fit` and `complete_literal_fit` from `ldp` for the same
+Use `iter_literal_fit` and `complete_literal_fit` from `decisiongraph` for the same
 checkpoint behavior through Python.
 
 ### Fit a calibration with outlying measurements
@@ -226,9 +226,9 @@ training=examples/calibration-outliers.training.jsonl
 holdout=examples/calibration-outliers.holdout.jsonl
 mse=examples/calibration-outliers.mse-fit.json
 huber=examples/calibration-outliers.huber-fit.json
-ldp fit-literals "$graph" "$training" "$mse" outliers.mse.fit.json --holdout "$holdout"
-ldp fit-literals "$graph" "$training" "$huber" outliers.huber.fit.json --holdout "$holdout"
-ldp replay-literal-fit "$graph" "$training" "$huber" outliers.huber.fit.json \
+decisiongraph fit-literals "$graph" "$training" "$mse" outliers.mse.fit.json --holdout "$holdout"
+decisiongraph fit-literals "$graph" "$training" "$huber" outliers.huber.fit.json --holdout "$holdout"
+decisiongraph replay-literal-fit "$graph" "$training" "$huber" outliers.huber.fit.json \
   --holdout "$holdout" --graph-out outliers.fitted.graph.json
 ```
 
@@ -272,7 +272,7 @@ cost and task outcome together, see
 ### Fit continuous values across fixed graph choices
 
 `fit-literals-search` takes the usual calibration settings and a
-`ldp.sweep.v2` declaration for fixed literals. Those literal IDs are
+`decisiongraph.sweep.v2` declaration for fixed literals. Those literal IDs are
 separate from the bounded parameters fitted by gradients. It fits the
 original graph and up to 15 alternatives on the same training cases.
 The lowest fitted training loss selects the winner, with ties keeping
@@ -284,8 +284,8 @@ training=examples/calibration-regime.training.jsonl
 settings=examples/calibration-regime.literal-fit.json
 sweep=examples/calibration-regime.sweep.json
 holdout=examples/calibration-regime.holdout.jsonl
-ldp fit-literals-search "$graph" "$training" "$settings" "$sweep" regime.fit.json --holdout "$holdout"
-ldp replay-literal-fit-search "$graph" "$training" "$settings" "$sweep" regime.fit.json \
+decisiongraph fit-literals-search "$graph" "$training" "$settings" "$sweep" regime.fit.json --holdout "$holdout"
+decisiongraph replay-literal-fit-search "$graph" "$training" "$settings" "$sweep" regime.fit.json \
   --holdout "$holdout" --graph-out regime.fitted.graph.json
 ```
 
@@ -308,11 +308,11 @@ Export uses the verified source records and preserves their order.
 ```sh
 cases=examples/inventory.case-folds.jsonl
 settings=examples/inventory.case-fold-settings.json
-ldp case-folds "$cases" "$settings" inventory.folds.json
-ldp replay-case-folds "$cases" "$settings" inventory.folds.json
-ldp case-fold-export "$cases" "$settings" inventory.folds.json 0 training inventory.fold0.train.jsonl
-ldp case-fold-export "$cases" "$settings" inventory.folds.json 0 validation inventory.fold0.validation.jsonl
-ldp fit-literals-select examples/inventory.forecast.graph.json inventory.fold0.train.jsonl \
+decisiongraph case-folds "$cases" "$settings" inventory.folds.json
+decisiongraph replay-case-folds "$cases" "$settings" inventory.folds.json
+decisiongraph case-fold-export "$cases" "$settings" inventory.folds.json 0 training inventory.fold0.train.jsonl
+decisiongraph case-fold-export "$cases" "$settings" inventory.folds.json 0 validation inventory.fold0.validation.jsonl
+decisiongraph fit-literals-select examples/inventory.forecast.graph.json inventory.fold0.train.jsonl \
   inventory.fold0.validation.jsonl examples/inventory.forecast.literal-fit.json inventory.fold0.fit.json
 ```
 
@@ -335,16 +335,16 @@ training=examples/calibration-validation.training.jsonl
 validation=examples/calibration-validation.validation.jsonl
 settings=examples/calibration-validation.literal-fit.json
 holdout=examples/calibration-validation.holdout.jsonl
-ldp fit-literals-select "$graph" "$training" "$validation" "$settings" validation.fit.json \
+decisiongraph fit-literals-select "$graph" "$training" "$validation" "$settings" validation.fit.json \
   --holdout "$holdout"
-ldp replay-literal-fit-selection "$graph" "$training" "$validation" "$settings" \
+decisiongraph replay-literal-fit-selection "$graph" "$training" "$validation" "$settings" \
   validation.fit.json --holdout "$holdout" --graph-out validation.fitted.graph.json
-ldp run validation.fitted.graph.json "$holdout" validation.trace.jsonl
-ldp replay validation.fitted.graph.json validation.trace.jsonl
+decisiongraph run validation.fitted.graph.json "$holdout" validation.trace.jsonl
+decisiongraph replay validation.fitted.graph.json validation.trace.jsonl
 
-ldp fit-literals-select "$graph" "$training" "$validation" "$settings" patience.fit.json \
+decisiongraph fit-literals-select "$graph" "$training" "$validation" "$settings" patience.fit.json \
   --holdout "$holdout" --patience 1
-ldp replay-literal-fit-selection "$graph" "$training" "$validation" "$settings" \
+decisiongraph replay-literal-fit-selection "$graph" "$training" "$validation" "$settings" \
   patience.fit.json --holdout "$holdout" --patience 1
 ```
 
@@ -364,14 +364,14 @@ the same held-out loss of 0.3125.
 ## Run local episodes
 
 A rollout carries selected outputs into the next graph evaluation. A plan
-uses the `ldp.rollout.v2` schema and maps graph input names to same-type graph
+uses the `decisiongraph.rollout.v2` schema and maps graph input names to same-type graph
 outputs in `state`. An optional `terminal` field names a boolean output. A
 true terminal output ends the episode after recording that step.
 
 ```sh
-ldp rollout examples/battery.graph.json examples/battery.rollout.json examples/battery.episodes.jsonl battery.trace.jsonl
-ldp replay-rollouts examples/battery.graph.json examples/battery.rollout.json battery.trace.jsonl
-ldp score-rollouts battery.trace.jsonl
+decisiongraph rollout examples/battery.graph.json examples/battery.rollout.json examples/battery.episodes.jsonl battery.trace.jsonl
+decisiongraph replay-rollouts examples/battery.graph.json examples/battery.rollout.json battery.trace.jsonl
+decisiongraph score-rollouts battery.trace.jsonl
 ```
 
 Each input line contains an episode ID, an `initial` value for each state
@@ -381,7 +381,7 @@ example runs two episodes, records four steps, and matches six labeled
 outputs. One episode stops early when the battery is depleted. The other
 uses all of its observations.
 
-Each `ldp.rollout-trace.v2` record stores the plan fingerprint, original
+Each `decisiongraph.rollout-trace.v2` record stores the plan fingerprint, original
 episode, termination flag, and ordinary step traces. Replay reruns the
 episode and compares the ordered evidence. Scoring counts only visited
 steps. It reports how many episodes terminated and grades their executed

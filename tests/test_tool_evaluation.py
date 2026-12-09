@@ -9,12 +9,12 @@ from threading import Event, Lock
 
 import pytest
 
-from ldp.cli import main
-from ldp.experiment import ReplayMismatch
-from ldp.formats import encode
-from ldp.tooling import ModelError, ModelErrorCode, run_tool_episode
-from ldp.tooling import evaluation as scheduler
-from ldp.tooling.evaluation import (
+from decisiongraph.cli import main
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.formats import encode
+from decisiongraph.tooling import ModelError, ModelErrorCode, run_tool_episode
+from decisiongraph.tooling import evaluation as scheduler
+from decisiongraph.tooling.evaluation import (
     PromptSearchSettings,
     ToolReplyCache,
     ToolSuite,
@@ -23,14 +23,14 @@ from ldp.tooling.evaluation import (
     verify_tool_evaluation,
     verify_tool_prompt_search,
 )
-from ldp.tooling.prompt_repair import (
+from decisiongraph.tooling.prompt_repair import (
     PromptIssue,
     PromptRepairSettings,
     propose_tool_prompts,
     repair_tool_prompts,
     verify_tool_prompt_repair,
 )
-from ldp.values import FormatError
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -112,7 +112,7 @@ def test_evaluation_rejects_altered_bindings_and_metrics(catalog):
 def _case(identifier, *, turns=4, calls=4, retries=0, errors=2, expected_tools=None):
     raw = {
         "episode": {
-            "schema": "ldp.tool-episode.v2",
+            "schema": "decisiongraph.tool-episode.v2",
             "id": identifier,
             "model": "fixture",
             "messages": [{"role": "user", "content": f"Fixture {identifier}"}],
@@ -176,10 +176,10 @@ def _capture_document(suite, model_steps):
         capture = _Capture(steps)
         run_tool_episode(case.episode, capture)
         records[case.episode.fingerprint] = {
-            "schema": "ldp.tool-fixture.v2",
+            "schema": "decisiongraph.tool-fixture.v2",
             "steps": capture.requests,
         }
-    return {"schema": "ldp.tool-reply-cache.v2", "episodes": records}
+    return {"schema": "decisiongraph.tool-reply-cache.v2", "episodes": records}
 
 
 def _capture_cache(suite, model_steps):
@@ -192,7 +192,7 @@ def test_evaluator_matches_expected_calls_including_a_recovered_error():
         {"tool": "price", "error": "unknown_key"},
         {"tool": "price"},
     ]
-    raw = {"schema": "ldp.tool-suite.v2", "id": "typed-calls", "cases": [case]}
+    raw = {"schema": "decisiongraph.tool-suite.v2", "id": "typed-calls", "cases": [case]}
     suite = ToolSuite.from_dict(raw)
     fixtures = _capture_cache(suite, ((_lookup("missing", "known"), _FINAL),))
     report = evaluate_tools(suite, fixtures)
@@ -213,7 +213,7 @@ def test_evaluator_matches_expected_calls_including_a_recovered_error():
 def test_evaluator_can_expect_a_recovered_unrecognized_tool():
     case = _case("unknown-tool-recovery")
     case["expected_calls"] = [{"tool": "undeclared", "error": "unknown_tool"}]
-    raw = {"schema": "ldp.tool-suite.v2", "id": "unknown-tool", "cases": [case]}
+    raw = {"schema": "decisiongraph.tool-suite.v2", "id": "unknown-tool", "cases": [case]}
     suite = ToolSuite.from_dict(raw)
     reply = _lookup("known")
     reply["message"]["tool_calls"][0]["function"]["name"] = "undeclared"
@@ -232,7 +232,7 @@ def test_evaluation_cases_reject_two_competing_call_contracts():
     case["expected_calls"] = [{"tool": "price"}]
     with pytest.raises(FormatError, match="expected_tools or expected_calls"):
         ToolSuite.from_dict({
-            "schema": "ldp.tool-suite.v2",
+            "schema": "decisiongraph.tool-suite.v2",
             "id": "typed-calls",
             "cases": [case],
         })
@@ -244,7 +244,7 @@ def test_metrics_include_failures_retries_and_budgeted_tool_dispatch():
         {"role": "user", "content": "x" + "\x00" * 16_383}
     ] * 8
     suite = ToolSuite.from_dict({
-        "schema": "ldp.tool-suite.v2",
+        "schema": "decisiongraph.tool-suite.v2",
         "id": "failures",
         "cases": [
             _case("recovered", retries=1, expected_tools=["price"]),
@@ -396,7 +396,7 @@ def test_baseline_breaks_ties_and_reuses_equal_request_sequences(
 def test_concurrent_evaluation_orders_reports_and_bounds_completed_backlog(monkeypatch):
     ids = [f"case-{index}" for index in range(6)]
     suite = ToolSuite.from_dict({
-        "schema": "ldp.tool-suite.v2",
+        "schema": "decisiongraph.tool-suite.v2",
         "id": "ordered-window",
         "cases": [_case(identifier, expected_tools=["price"]) for identifier in ids],
     })
@@ -544,7 +544,7 @@ def test_cli_concurrent_failure_preserves_last_report(
     assert main([*arguments, "--workers", "2"]) != 0
     assert "exactly fit the requests" in capsys.readouterr().err
     assert report.read_bytes() == original
-    assert not list(tmp_path.glob(".ldp-trace-*"))
+    assert not list(tmp_path.glob(".decisiongraph-trace-*"))
 
 
 def _repair_example():
@@ -561,7 +561,7 @@ def _answer(text):
 
 def _suite(identifier, *cases):
     return ToolSuite.from_dict({
-        "schema": "ldp.tool-suite.v2",
+        "schema": "decisiongraph.tool-suite.v2",
         "id": identifier,
         "cases": list(cases),
     })
@@ -671,7 +671,7 @@ def test_repair_control_gate_freezes_only_eligible_prompt_before_holdout(
         )
         rows.update(heldout_repair["episodes"])
     trials = ToolReplyCache.from_dict({
-        "schema": "ldp.tool-reply-cache.v2",
+        "schema": "decisiongraph.tool-reply-cache.v2",
         "episodes": rows,
     })
     report = repair_tool_prompts(settings, training, holdout, baseline, source, trials)

@@ -1,6 +1,6 @@
-# Language Decision Processes v2
+# DecisionGraph
 
-LDP evaluates decision graphs against local cases and environments, learns from recorded tool episodes, and optimizes stochastic policies. The core runtime uses Python 3.11 or newer and the standard library. The optional PyTorch backend trains neural policies on finite environments.
+DecisionGraph evaluates decision graphs against local cases and environments, learns from recorded tool episodes, and optimizes stochastic policies. The core runtime uses Python 3.11 or newer and the standard library. The optional PyTorch backend trains neural policies on finite environments.
 
 ## Run an experiment
 
@@ -8,12 +8,12 @@ From an installed checkout:
 
 ```sh
 python -m pip install .
-ldp inspect examples/admission.graph.json
-ldp run examples/admission.graph.json examples/admission.cases.jsonl admission.trace.jsonl
-ldp score admission.trace.jsonl --verify-graph examples/admission.graph.json
+decisiongraph inspect examples/admission.graph.json
+decisiongraph run examples/admission.graph.json examples/admission.cases.jsonl admission.trace.jsonl
+decisiongraph score admission.trace.jsonl --verify-graph examples/admission.graph.json
 ```
 
-Each command prints one JSON result for further processing. To run directly from the checkout, use `PYTHONPATH=python python -m ldp` in place of `ldp`. The admission example writes three cases, verifies three traces, and matches all five labeled outputs.
+Each command prints one JSON result for further processing. To run directly from the checkout, use `PYTHONPATH=python python -m decisiongraph` in place of `decisiongraph`. The admission example writes three cases, verifies three traces, and matches all five labeled outputs.
 
 - `inspect GRAPH` reports the graph fingerprint and its input and output types.
 - `run GRAPH CASES TRACE` evaluates a JSONL file of cases. The destination is replaced only after all records are valid and written.
@@ -27,10 +27,10 @@ price and calculating the total. It runs with the standard library and returns
 `Order total: 72.0.` for the provided order.
 
 ```sh
-ldp tool-workflow-run examples/inventory.workflow-episode.json \
+decisiongraph tool-workflow-run examples/inventory.workflow-episode.json \
   examples/inventory.tool-workflow.json examples/inventory.workflow-inputs.json \
   inventory.trace.json
-ldp replay-tool-workflow examples/inventory.workflow-episode.json \
+decisiongraph replay-tool-workflow examples/inventory.workflow-episode.json \
   examples/inventory.tool-workflow.json examples/inventory.workflow-inputs.json \
   inventory.trace.json
 ```
@@ -51,13 +51,11 @@ ldp replay-tool-workflow examples/inventory.workflow-episode.json \
 - [Python API recipes](guides/python-api.md) shows the corresponding package
   entry points.
 
-## Version boundary
-
-The pre-v2 Git archive preserves the original LDP and LMI packages and the replay-buffer work. LDP v2 replaces their Python APIs, command-line contract, and record formats. The neural backend optimizes dense actors for declarative finite environments. The tool runtime supports local declarative functions and the text/function subset of Chat Completions. Provider-specific adapters, rollout servers, language model training, and v1 trajectory conversion are outside the v2 implementation.
+The neural backend optimizes dense actors for declarative finite environments. The tool runtime supports local declarative functions and the text/function subset of Chat Completions.
 
 ```sh
 python -m pip install '.[test]'
 python -m pytest
 ```
 
-Original LDP research and code are credited to FutureHouse and contributors. [Citation](CITATION.cff) · [Apache-2.0 license](LICENSE)
+Distributed under the [Apache-2.0 license](LICENSE).

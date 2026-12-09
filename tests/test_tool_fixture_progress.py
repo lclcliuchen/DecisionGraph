@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from ldp import FormatError, ReplayMismatch
-from ldp.tooling import (
+from decisiongraph import FormatError, ReplayMismatch
+from decisiongraph.tooling import (
     MemoryFeedback,
     MemoryStore,
     ModelErrorCode,
@@ -35,7 +35,7 @@ def _example(name):
 
 def _fixture(*steps):
     return ToolFixture.from_dict({
-        "schema": "ldp.tool-fixture.v2",
+        "schema": "decisiongraph.tool-fixture.v2",
         "steps": list(steps),
     })
 

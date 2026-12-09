@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.decision import EvaluationError
-from ldp.experiment import ReplayMismatchError
-from ldp.tooling import (
+from decisiongraph.cli import main
+from decisiongraph.decision import EvaluationError
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.tooling import (
     StopReason,
     ToolEpisode,
     ToolWorkflow,
@@ -20,8 +20,8 @@ from ldp.tooling import (
     select_tool_workflow,
     verify_tool_workflow_plan,
 )
-from ldp.tooling.tools import ToolSpec
-from ldp.values import FormatError
+from decisiongraph.tooling.tools import ToolSpec
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -41,7 +41,7 @@ def _call(name):
 
 def _resource_workflow():
     return {
-        "schema": "ldp.tool-workflow.v2",
+        "schema": "decisiongraph.tool-workflow.v2",
         "start": "probe",
         "inputs": {"mode": "number"},
         "steps": [
@@ -55,7 +55,7 @@ def _resource_workflow():
                 "id": "choose",
                 "condition": {
                     "graph": {
-                        "schema": "ldp.graph.v2",
+                        "schema": "decisiongraph.graph.v2",
                         "nodes": [
                             {
                                 "id": "seen",
@@ -226,7 +226,7 @@ def test_known_condition_failure_only_plans_the_reachable_fallback(episode, fall
 
 def test_model_error_allowance_includes_the_last_failed_attempt(episode):
     workflow = ToolWorkflow.from_dict({
-        "schema": "ldp.tool-workflow.v2",
+        "schema": "decisiongraph.tool-workflow.v2",
         "start": "done",
         "inputs": {"message": "label"},
         "steps": [{"id": "done", "answer": [{"input": "message"}]}],
@@ -260,7 +260,7 @@ def test_verification_rejects_a_changed_binding_path_or_schema(episode):
 def test_selection_reserves_one_alternative_across_the_whole_holdout(episode):
     done = {"id": "ready", "answer": ["Ready."]}
     common = {
-        "schema": "ldp.tool-workflow.v2",
+        "schema": "decisiongraph.tool-workflow.v2",
         "inputs": {"request": "number", "group": "boolean"},
     }
     baseline = ToolWorkflow.from_dict({**common, "start": "ready", "steps": [done]})
@@ -302,7 +302,7 @@ def test_selection_reserves_one_alternative_across_the_whole_holdout(episode):
 
     def cases(name, start):
         return ToolWorkflowSuite.from_dict({
-            "schema": "ldp.tool-workflow-suite.v2",
+            "schema": "decisiongraph.tool-workflow-suite.v2",
             "id": name,
             "cases": [
                 {

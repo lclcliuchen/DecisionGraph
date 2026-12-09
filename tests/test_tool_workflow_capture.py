@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from ldp import FormatError, ReplayMismatchError
-from ldp.cli import main
-from ldp.tooling import (
+from decisiongraph import FormatError, ReplayMismatchError
+from decisiongraph.cli import main
+from decisiongraph.tooling import (
     ModelErrorCode,
     StopReason,
     ToolEpisode,
@@ -19,13 +19,13 @@ from ldp.tooling import (
     run_tool_workflow,
     verify_tool_workflow,
 )
-from ldp.tooling.evaluation import (
+from decisiongraph.tooling.evaluation import (
     ToolReplyCache,
     ToolSuite,
     evaluate_tools,
     verify_tool_evaluation,
 )
-from ldp.tooling.protocol import MAX_INITIAL_MESSAGES, MAX_MESSAGE_BYTES
+from decisiongraph.tooling.protocol import MAX_INITIAL_MESSAGES, MAX_MESSAGE_BYTES
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -82,7 +82,7 @@ def test_workflow_inputs_are_visible_in_declared_request_context(episode, progra
 
 def test_fixture_binding_distinguishes_equal_renderings_of_different_inputs(episode):
     workflow = ToolWorkflow.from_dict({
-        "schema": "ldp.tool-workflow.v2",
+        "schema": "decisiongraph.tool-workflow.v2",
         "start": "done",
         "inputs": {"first": "label", "second": "label"},
         "input_message": [{"input": "first"}, {"input": "second"}],
@@ -250,13 +250,13 @@ def test_workflow_captures_feed_named_cases_to_the_native_evaluator(episode, pro
         tapes[selected.episode.fingerprint] = tape.to_dict()
 
     suite = ToolSuite.from_dict({
-        "schema": "ldp.tool-suite.v2",
+        "schema": "decisiongraph.tool-suite.v2",
         "id": "captured-delivery-fees",
         "cases": cases,
     })
     assert len({case.user_input for case in suite.cases}) == 2
     cache = ToolReplyCache.from_dict({
-        "schema": "ldp.tool-reply-cache.v2",
+        "schema": "decisiongraph.tool-reply-cache.v2",
         "episodes": tapes,
     })
     evaluation = evaluate_tools(suite, cache)
@@ -270,7 +270,7 @@ def test_workflow_captures_feed_named_cases_to_the_native_evaluator(episode, pro
     local, remote = tapes
     tapes[local], tapes[remote] = tapes[remote], tapes[local]
     substituted = ToolReplyCache.from_dict({
-        "schema": "ldp.tool-reply-cache.v2",
+        "schema": "decisiongraph.tool-reply-cache.v2",
         "episodes": tapes,
     })
     with pytest.raises(ReplayMismatchError, match="replies do not exactly fit"):

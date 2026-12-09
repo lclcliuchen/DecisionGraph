@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.policy-search.v2",
+  "schema": "decisiongraph.policy-search.v2",
   "width": 2,
   "max_depth": 2,
   "max_expansions": 16,

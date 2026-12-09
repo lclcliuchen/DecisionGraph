@@ -1,9 +1,9 @@
 import json
 from pathlib import Path
 
-from ldp.cli import main
-from ldp.formats import encode
-from ldp.tooling import ToolEpisode, ToolFixture, run_tool_episode, verify_tool_episode
+from decisiongraph.cli import main
+from decisiongraph.formats import encode
+from decisiongraph.tooling import ToolEpisode, ToolFixture, run_tool_episode, verify_tool_episode
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -37,7 +37,7 @@ def test_compiled_module_graph_runs_as_a_bound_tool(tmp_path, capsys):
     assert [tool.name for tool in episode.tools] == ["quote", "score"]
 
     fixture = ToolFixture.from_dict({
-        "schema": "ldp.tool-fixture.v2",
+        "schema": "decisiongraph.tool-fixture.v2",
         "steps": [
             {
                 "reply": {

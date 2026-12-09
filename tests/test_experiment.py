@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     Case,
     DecisionGraph,
     FormatError,
@@ -15,7 +15,7 @@ from ldp import (
     score_traces,
     verify_trace,
 )
-from ldp.cli import main
+from decisiongraph.cli import main
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 GRAPH = EXAMPLES / "admission.graph.json"
@@ -125,7 +125,7 @@ class TestExperiment:
             assert status == 1
             assert f"{dataset}:2: duplicate case ID" in error
             assert trace.read_bytes() == b"old complete trace"
-            assert list(folder.glob(".ldp-trace-*")) == []
+            assert list(folder.glob(".decisiongraph-trace-*")) == []
 
     def test_run_rejects_aliases_of_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -156,7 +156,7 @@ class TestExperiment:
     def test_json_rejects_duplicate_fields_and_legacy_formats(self):
         with tempfile.TemporaryDirectory() as directory:
             graph = Path(directory) / "graph.json"
-            graph.write_bytes(b'{"schema":"old","schema":"ldp.graph.v2"}')
+            graph.write_bytes(b'{"schema":"old","schema":"decisiongraph.graph.v2"}')
             with pytest.raises(FormatError, match="duplicate JSON field"):
                 DecisionGraph.load(graph)
             graph.write_bytes(b'{"schema":"old","nodes":[],"outputs":{}}')

@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main as ldp_main
-from ldp.decision import DecisionGraph
-from ldp.experiment import ReplayMismatchError
-from ldp.formats import decode, encode
-from ldp.policy import CategoricalPolicy, PolicyEnvironment
-from ldp.policy_records import PolicyEpisode
-from ldp.policy_trace_compare import compare_policy_traces
-from ldp.policy_trace_corpus import PolicyTraceCorpus, main
-from ldp.records import read_records, write_document, write_traces
+from decisiongraph.cli import main as decisiongraph_main
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.experiment import ReplayMismatchError
+from decisiongraph.formats import decode, encode
+from decisiongraph.policy import CategoricalPolicy, PolicyEnvironment
+from decisiongraph.policy_records import PolicyEpisode
+from decisiongraph.policy_trace_compare import compare_policy_traces
+from decisiongraph.policy_trace_corpus import PolicyTraceCorpus, main
+from decisiongraph.records import read_records, write_document, write_traces
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 _GRAPH = _EXAMPLES / "service.policy.graph.json"
@@ -38,7 +38,7 @@ def scalar_pair(tmp_path, capsys):
         (candidate, 3, candidate_trace),
     ):
         assert (
-            ldp_main((
+            decisiongraph_main((
                 "policy-sample",
                 str(policy),
                 str(_ENVIRONMENT),
@@ -174,7 +174,7 @@ def test_numeric_overflow_keeps_both_returns_and_qualified_counts():
 
 def _masked_pair(tmp_path):
     pytest.importorskip("torch")
-    from ldp.neural import NeuralOnPolicyManifest, PolicyTrainer
+    from decisiongraph.neural import NeuralOnPolicyManifest, PolicyTrainer
 
     settings = decode(_ON_POLICY.read_bytes())
     settings.update(epochs=1, repetitions=2)
@@ -185,7 +185,7 @@ def _masked_pair(tmp_path):
     manifest, report = tmp_path / "manifest.json", tmp_path / "fit.json"
     write_document(manifest, settings)
     assert (
-        ldp_main((
+        decisiongraph_main((
             "neural-policy-train",
             str(manifest),
             str(tmp_path / "fit.sqlite3"),

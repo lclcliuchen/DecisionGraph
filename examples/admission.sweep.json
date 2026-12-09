@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.sweep.v2",
+  "schema": "decisiongraph.sweep.v2",
   "literals": {
     "zero": [0, 1, 2, 3, 4]
   }

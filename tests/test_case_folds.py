@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     Case,
     CaseFoldSettings,
     FormatError,
@@ -11,12 +11,12 @@ from ldp import (
     partition_case_folds,
     verify_case_folds,
 )
-from ldp.cli import main
+from decisiongraph.cli import main
 
 
 def _settings(*group_by, folds=3, seed=0):
     return {
-        "schema": "ldp.case-fold-settings.v2",
+        "schema": "decisiongraph.case-fold-settings.v2",
         "group_by": list(group_by),
         "folds": folds,
         "seed": seed,

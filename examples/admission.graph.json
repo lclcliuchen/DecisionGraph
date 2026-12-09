@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.graph.v2",
+  "schema": "decisiongraph.graph.v2",
   "nodes": [
     {"id": "cost", "op": "input", "type": "number", "name": "estimated_cost"},
     {"id": "limit", "op": "input", "type": "number", "name": "budget_limit"},

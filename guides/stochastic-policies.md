@@ -10,15 +10,15 @@ and next states for every action. Softmax turns the logits for a state into
 action probabilities.
 
 ```sh
-ldp policy-evaluate examples/service.policy.graph.json \
+decisiongraph policy-evaluate examples/service.policy.graph.json \
   examples/service.policy.environment.json --parameter gain --parameter bias
-ldp policy-optimize examples/service.policy.graph.json \
+decisiongraph policy-optimize examples/service.policy.graph.json \
   examples/service.policy.environment.json examples/service.policy.optimizer.json > service.fit.json
 python -c 'import json, sys; json.dump(json.load(sys.stdin)["graph"], sys.stdout)' \
   < service.fit.json > service.trained.json
-ldp policy-sample service.trained.json examples/service.policy.environment.json \
+decisiongraph policy-sample service.trained.json examples/service.policy.environment.json \
   service.trace.jsonl --seed 42 --count 10
-ldp replay-policy service.trained.json examples/service.policy.environment.json service.trace.jsonl
+decisiongraph replay-policy service.trained.json examples/service.policy.environment.json service.trace.jsonl
 ```
 
 The service example starts with an expected discounted reward of -0.3.
@@ -29,9 +29,9 @@ ordinary `run` command with suitable cases.
 ### Optimize in a KL trust region
 
 ```sh
-ldp policy-trust-region examples/service.policy.graph.json examples/service.policy.environment.json \
+decisiongraph policy-trust-region examples/service.policy.graph.json examples/service.policy.environment.json \
   examples/service.policy.trust-region.json service.trust.json
-ldp replay-policy-trust-region examples/service.policy.graph.json examples/service.policy.environment.json \
+decisiongraph replay-policy-trust-region examples/service.policy.graph.json examples/service.policy.environment.json \
   examples/service.policy.trust-region.json service.trust.json
 ```
 
@@ -45,7 +45,7 @@ Use `policy_fisher` to inspect the geometry without training.
 
 ### Environment and objective
 
-The `ldp.policy-environment.v2` document declares an initial state, a horizon
+The `decisiongraph.policy-environment.v2` document declares an initial state, a horizon
 from 1 to 1,024, a discount from 0 to 1, and a map of states. Include the same
 action names at every state and declare one graph output per action. A direct
 action has a finite `reward` and a `next` state. Set `next` to null for a
@@ -63,7 +63,7 @@ then differentiates the scalar graph back to the named numeric literals.
 Parameters can feed arithmetic or a selected branch. Branch conditions
 used to determine policy logits must be independent of those parameters.
 
-An `ldp.policy-optimizer.v2` document names the trainable literals and gives a
+An `decisiongraph.policy-optimizer.v2` document names the trainable literals and gives a
 positive learning rate, 1 to 1,000 iterations, and an optional nonnegative
 `gradient_tolerance` (default `1e-12`). Gradient ascent halves the step size
 up to 15 times when an update is invalid or fails to improve the objective.
@@ -75,7 +75,7 @@ stationary point can end the search before a global optimum.
 
 `policy-sample` writes 1 to 4,096 episodes atomically, using consecutive
 unsigned 64-bit seeds starting at `--seed`. It samples actions in alphabetical
-order and outcomes in declaration order. Each `ldp.policy-trace.v2` JSONL record
+order and outcomes in declaration order. Each `decisiongraph.policy-trace.v2` JSONL record
 stores the graph and environment fingerprints, seed, sampled actions and
 outcomes, their draws and probabilities, the transitions, and the discounted
 return. `replay-policy` recomputes the trajectory and checks each recorded
@@ -96,14 +96,14 @@ and shows the distribution of returns and sampled actions. Keep the first
 matching episode per starting seed with `--unique-seeds`.
 
 ```sh
-ldp policy-sample examples/service.policy.graph.json examples/service.policy.environment.json \
+decisiongraph policy-sample examples/service.policy.graph.json examples/service.policy.environment.json \
   sampled-service.trace.jsonl --seed 0 --count 10
-python -m ldp.policy_trace_corpus inspect examples/service.policy.graph.json \
+python -m decisiongraph.policy_trace_corpus inspect examples/service.policy.graph.json \
   examples/service.policy.environment.json sampled-service.trace.jsonl
-python -m ldp.policy_trace_corpus select examples/service.policy.graph.json \
+python -m decisiongraph.policy_trace_corpus select examples/service.policy.graph.json \
   examples/service.policy.environment.json sampled-service.trace.jsonl low-return.trace.jsonl \
   --max-return 0 --unique-seeds
-ldp replay-policy examples/service.policy.graph.json examples/service.policy.environment.json \
+decisiongraph replay-policy examples/service.policy.graph.json examples/service.policy.environment.json \
   low-return.trace.jsonl
 ```
 
@@ -136,7 +136,7 @@ command before emitting a report or replacing an existing selection.
 ### Explain one sampled decision
 
 ```sh
-python -m ldp.policy_trace_corpus explain examples/service.policy.graph.json \
+python -m decisiongraph.policy_trace_corpus explain examples/service.policy.graph.json \
   examples/service.policy.environment.json sampled-service.trace.jsonl \
   --episode episode-1 --step 1
 ```
@@ -162,9 +162,9 @@ and the best action and gap are left undefined for that decision.
 ### Compare recorded visits with model coverage
 
 ```sh
-python -m ldp.policy_trace_corpus coverage examples/service.policy.graph.json \
+python -m decisiongraph.policy_trace_corpus coverage examples/service.policy.graph.json \
   examples/service.policy.environment.json sampled-service.trace.jsonl
-python -m ldp.policy_trace_corpus coverage examples/service.policy.graph.json \
+python -m decisiongraph.policy_trace_corpus coverage examples/service.policy.graph.json \
   examples/service.policy.environment.json sampled-service.trace.jsonl --state request
 ```
 
@@ -193,7 +193,7 @@ Use `--neural` or `--neural-domain` for the corresponding [neural inputs](neural
 ### Measure modeled return spread
 
 ```sh
-python -m ldp.policy_moments examples/service.policy.graph.json \
+python -m decisiongraph.policy_moments examples/service.policy.graph.json \
   examples/service.policy.environment.json
 ```
 
@@ -206,10 +206,10 @@ The Python API returns the same numeric report.
 ```python
 from pathlib import Path
 
-from ldp.decision import DecisionGraph
-from ldp.formats import decode
-from ldp.policy import CategoricalPolicy, PolicyEnvironment
-from ldp.policy_moments import policy_return_moments
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.formats import decode
+from decisiongraph.policy import CategoricalPolicy, PolicyEnvironment
+from decisiongraph.policy_moments import policy_return_moments
 
 environment = PolicyEnvironment.from_dict(
     decode(Path("examples/service.policy.environment.json").read_bytes())
@@ -242,12 +242,12 @@ actual number of evaluated terms.
 ### Inspect exact return probabilities
 
 ```sh
-python -m ldp.policy_return_distribution examples/service.policy.graph.json \
+python -m decisiongraph.policy_return_distribution examples/service.policy.graph.json \
   examples/service.policy.environment.json --at-or-below 0 --lower-tail 1/4
 ```
 
 Use `policy_return_distribution(policy)` from
-`ldp.policy_return_distribution` when individual return probabilities
+`decisiongraph.policy_return_distribution` when individual return probabilities
 matter. The report's ordered `atoms` pair each possible discounted return
 with its probability. Python exposes both as `Fraction` values.
 `report.to_dict()` uses rational strings such as `"3/4"` and `"1"`
@@ -279,7 +279,7 @@ models whose exact support exceeds these limits.
 ### Bound a return probability on a grid
 
 ```sh
-python -m ldp.policy_risk_bounds examples/service.policy.graph.json \
+python -m decisiongraph.policy_risk_bounds examples/service.policy.graph.json \
   examples/service.policy.environment.json --grid-step 1/8 --threshold 0 --threshold 1/2
 ```
 
@@ -291,7 +291,7 @@ the same calculation to a local actor checkpoint and its environment.
 ```python
 from fractions import Fraction
 
-from ldp.policy_risk_bounds import bound_return_cdf
+from decisiongraph.policy_risk_bounds import bound_return_cdf
 
 report = bound_return_cdf(policy, 0, grid_step=Fraction(1, 4))
 print(report.to_dict())
@@ -323,9 +323,9 @@ Sample the original graph over the seeds used above for `service.trace.jsonl`.
 Supply each policy with its own trace file and use the same environment.
 
 ```sh
-ldp policy-sample examples/service.policy.graph.json examples/service.policy.environment.json \
+decisiongraph policy-sample examples/service.policy.graph.json examples/service.policy.environment.json \
   baseline.service.trace.jsonl --seed 42 --count 10
-python -m ldp.policy_trace_corpus compare examples/service.policy.graph.json \
+python -m decisiongraph.policy_trace_corpus compare examples/service.policy.graph.json \
   examples/service.policy.environment.json baseline.service.trace.jsonl \
   service.trained.json service.trace.jsonl
 ```
@@ -349,17 +349,17 @@ has to match its own actor and the shared domain.
 
 Use `policy-batch` to compare fixed graph policies on seeded training
 rollouts and then evaluate the winner on separate holdout environments.
-The `ldp.policy-batch.v2` manifest declares ordered policy graphs, named
+The `decisiongraph.policy-batch.v2` manifest declares ordered policy graphs, named
 training and holdout environments, a root seed, repetitions, batch size,
 and a total trajectory-step budget. The first policy is the baseline.
 Give training and holdout environments distinct names and fingerprints.
 
 ```sh
-ldp policy-batch examples/service.policy-batch.json service.batch.sqlite3 service.batch.json \
+decisiongraph policy-batch examples/service.policy-batch.json service.batch.sqlite3 service.batch.json \
   --max-new-jobs 7
-ldp policy-batch examples/service.policy-batch.json service.batch.sqlite3 service.batch.json \
+decisiongraph policy-batch examples/service.policy-batch.json service.batch.sqlite3 service.batch.json \
   --workers 2 --max-in-flight 4
-ldp replay-policy-batch examples/service.policy-batch.json service.batch.json
+decisiongraph replay-policy-batch examples/service.policy-batch.json service.batch.json
 ```
 
 Policies share the seed for each training environment and repetition.
@@ -389,12 +389,12 @@ and environment, with discounted return statistics, termination counts,
 action counts, and the minimum probability of a sampled action.
 
 ```sh
-python -m ldp.policy_corpus inspect examples/service.policy-batch.json service.batch.json \
+python -m decisiongraph.policy_corpus inspect examples/service.policy-batch.json service.batch.json \
   --split holdout --policy baseline --environment weekend
-python -m ldp.policy_corpus select examples/service.policy-batch.json service.batch.json \
+python -m decisiongraph.policy_corpus select examples/service.policy-batch.json service.batch.json \
   weekend.selection.json --split holdout --policy baseline --environment weekend \
   --termination terminal --state waiting --action defer --max-return 0
-python -m ldp.policy_corpus export examples/service.policy-batch.json service.batch.json \
+python -m decisiongraph.policy_corpus export examples/service.policy-batch.json service.batch.json \
   weekend.selection.json weekend.trace.jsonl
 ```
 
@@ -424,13 +424,13 @@ environment = next(item["environment"] for item in manifest["holdout"] if item["
 Path("weekend.graph.json").write_text(json.dumps(graph))
 Path("weekend.environment.json").write_text(json.dumps(environment))
 PY
-ldp replay-policy weekend.graph.json weekend.environment.json weekend.trace.jsonl
+decisiongraph replay-policy weekend.graph.json weekend.environment.json weekend.trace.jsonl
 ```
 
 ### Compare named policies on matched rollouts
 
 ```sh
-python -m ldp.policy_corpus compare examples/service.policy-batch.json service.batch.json \
+python -m decisiongraph.policy_corpus compare examples/service.policy-batch.json service.batch.json \
   --split holdout --baseline baseline --candidate load-aware --environment weekend
 ```
 
@@ -471,8 +471,8 @@ manifest["policies"][0]["graph"] = manifest["policies"][1]["graph"]
 manifest["repetitions"] = 3
 Path("service.updated.manifest.json").write_text(json.dumps(manifest))
 PY
-ldp policy-batch service.updated.manifest.json service.updated.sqlite3 service.updated.batch.json
-python -m ldp.policy_corpus compare-runs \
+decisiongraph policy-batch service.updated.manifest.json service.updated.sqlite3 service.updated.batch.json
+python -m decisiongraph.policy_corpus compare-runs \
   examples/service.policy-batch.json service.batch.json \
   service.updated.manifest.json service.updated.batch.json \
   --split holdout --baseline baseline --candidate baseline --environment weekend
@@ -491,18 +491,18 @@ environment produces zero pairs.
 
 `policy-train` uses the current graph to sample a fresh training batch at
 each epoch, then updates named numeric literals using the sampled
-reward-to-go gradient. The `ldp.policy-training.v2` manifest includes a graph,
+reward-to-go gradient. The `decisiongraph.policy-training.v2` manifest includes a graph,
 parameters, disjoint training and holdout environments, a seed, epochs,
 repetitions, a step budget, and a learning rate. Set `value_baseline` to use
 the current policy's action-independent state value to reduce gradient
 variance. The optional `max_gradient_norm` caps the applied update.
 
 ```sh
-ldp policy-train examples/service.policy-training.json service.train.sqlite3 service.train.json \
+decisiongraph policy-train examples/service.policy-training.json service.train.sqlite3 service.train.json \
   --max-new-jobs 5
-ldp policy-train examples/service.policy-training.json service.train.sqlite3 service.train.json \
+decisiongraph policy-train examples/service.policy-training.json service.train.sqlite3 service.train.json \
   --workers 2
-ldp replay-policy-train examples/service.policy-training.json service.train.json
+decisiongraph replay-policy-train examples/service.policy-training.json service.train.json
 ```
 
 A partial epoch keeps its original parameters. Each complete epoch records
@@ -522,11 +522,11 @@ graph against the same environment. The estimator replays every behavior
 episode before using its recorded probabilities and rewards.
 
 ```sh
-ldp policy-sample examples/service.policy.graph.json examples/service.neural.uncertain.json \
+decisiongraph policy-sample examples/service.policy.graph.json examples/service.neural.uncertain.json \
   behavior.jsonl --count 256 --seed 50
-ldp policy-off-policy examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+decisiongraph policy-off-policy examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
   examples/service.neural.uncertain.json behavior.jsonl examples/service.off-policy.json off-policy.json
-ldp replay-policy-off-policy examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+decisiongraph replay-policy-off-policy examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
   examples/service.neural.uncertain.json behavior.jsonl examples/service.off-policy.json off-policy.json
 ```
 
@@ -551,10 +551,10 @@ The command checks it before writing a sealed report or confirming replay.
 ### Correct a working model with observed residuals
 
 ```sh
-ldp policy-doubly-robust examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+decisiongraph policy-doubly-robust examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
   examples/service.neural.uncertain.json examples/service.doubly-robust.model.json \
   behavior.jsonl examples/service.doubly-robust.json doubly-robust.json
-ldp replay-policy-doubly-robust examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
+decisiongraph replay-policy-doubly-robust examples/service.policy.graph.json examples/service.off-policy.target.graph.json \
   examples/service.neural.uncertain.json examples/service.doubly-robust.model.json \
   behavior.jsonl examples/service.doubly-robust.json doubly-robust.json
 ```
@@ -575,11 +575,11 @@ still reach. The search averages weighted outcomes, combines probability mass
 at shared successor states, and retains rewards earned on terminal outcomes.
 
 ```sh
-ldp policy-search examples/service.policy.environment.json \
+decisiongraph policy-search examples/service.policy.environment.json \
   examples/service.policy.search.json service.search.json
-ldp replay-policy-search examples/service.policy.environment.json \
+decisiongraph replay-policy-search examples/service.policy.environment.json \
   examples/service.policy.search.json service.search.json
-ldp policy-search examples/service.policy.environment.json \
+decisiongraph policy-search examples/service.policy.environment.json \
   examples/service.policy.narrow-search.json service.narrow-search.json
 ```
 
@@ -587,7 +587,7 @@ Width two finds `allocate`, then `defer`, for expected return 1.4. Width one
 retains the stronger immediate prefix `defer`, then chooses `allocate` for
 0.8. Beam pruning can discard an action sequence with a better later return.
 
-An `ldp.policy-search.v2` document gives a beam `width` from 1 to 128,
+An `decisiongraph.policy-search.v2` document gives a beam `width` from 1 to 128,
 `max_depth` from 1 to 1,024, `max_expansions` from 1 to 4,096, and
 `max_transition_terms` from 1 to 1,000,000. Effective depth is the smaller of
 the requested depth and the environment's horizon. Each expansion applies
@@ -617,9 +617,9 @@ within the finite horizon. It combines weighted rewards with the optimal
 continuation value at each possible successor.
 
 ```sh
-ldp policy-solve examples/service.neural.uncertain.json \
+decisiongraph policy-solve examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json
-ldp replay-policy-solve examples/service.neural.uncertain.json \
+decisiongraph replay-policy-solve examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json
 ```
 
@@ -628,7 +628,7 @@ chooses `defer` if the observed state is `served` and `allocate` if it is
 `waiting`. The resulting expected return is 0.94. On the same environment,
 the best fixed action sequence returns 0.8.
 
-An `ldp.adaptive-policy.v2` document sets `max_depth`, `max_state_steps`,
+An `decisiongraph.adaptive-policy.v2` document sets `max_depth`, `max_state_steps`,
 and `max_transition_terms`. Depth is capped at the environment's horizon.
 The solver visits each reachable state and step once, pooling repeated
 arrivals. It includes transitions under every eligible action, with at most
@@ -653,11 +653,11 @@ immediate rewards through termination or the horizon. Alphabetical action
 order resolves ties in `comparison_value`, the decimal value used to choose
 an action. A SHA-256 seal binds the policy and its inputs. Replay checks the
 seal and recomputes the decisions. From Python, use `solve_adaptive_policy`
-and `verify_adaptive_policy` in `ldp.adaptive`, then call `policy.action(state,
+and `verify_adaptive_policy` in `decisiongraph.adaptive`, then call `policy.action(state,
 step)` with an observed state and zero-based step.
 
 `AdaptiveRolloutPolicy(environment, settings, saved_report)` from
-`ldp.adaptive_rollouts` validates a saved plan before using it.
+`decisiongraph.adaptive_rollouts` validates a saved plan before using it.
 `policy.sample("trial-1", seed=18)` then executes the selected actions
 at their observed states and steps, sampling weighted outcomes with the
 seeded trace format. `policy.verify(episode)` recomputes the draws, actions,
@@ -669,10 +669,10 @@ After saving the adaptive report, record or replay trajectories from the
 same environment and settings.
 
 ```sh
-python -m ldp.adaptive_rollouts sample examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_rollouts sample examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json service.adaptive.trace.jsonl \
   --seed 10 --count 8
-python -m ldp.adaptive_rollouts verify examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_rollouts verify examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json service.adaptive.trace.jsonl
 ```
 
@@ -681,7 +681,7 @@ The sampler accepts consecutive unsigned 64-bit seeds and writes up to
 `--expected-source-sha256` for the raw JSONL.
 
 To compare two saved plans, run
-`python -m ldp.adaptive_rollouts compare ENV BASE_SETTINGS BASE_REPORT BASE_TRACE CANDIDATE_SETTINGS CANDIDATE_REPORT CANDIDATE_TRACE`.
+`python -m decisiongraph.adaptive_rollouts compare ENV BASE_SETTINGS BASE_REPORT BASE_TRACE CANDIDATE_SETTINGS CANDIDATE_REPORT CANDIDATE_TRACE`.
 The plans must verify against the same environment and have the same
 effective horizon. Each trace is replayed with its own plan and eligible
 actions. The comparison pairs the first episode for each shared seed,
@@ -697,7 +697,7 @@ digests, recomputes each plan, and repeats the pairing and return
 calculation. Both commands print the comparison JSON.
 
 Use `adaptive_action_divergence(baseline, candidate)` from
-`ldp.adaptive_divergence` to measure where two verified plans first select
+`decisiongraph.adaptive_divergence` to measure where two verified plans first select
 different actions under the same environment and horizon. The calculation
 shares each modeled outcome while the actions agree and stops that path at
 its first different action. The report assigns exact probability mass to
@@ -723,12 +723,12 @@ settings = json.loads(Path("examples/service.policy.adaptive.json").read_bytes()
 settings["available_actions_by_step"] = {"1": {"waiting": ["defer"]}}
 Path("service.scheduled.settings.json").write_text(json.dumps(settings) + "\n", encoding="utf-8")
 PY
-ldp policy-solve examples/service.neural.uncertain.json \
+decisiongraph policy-solve examples/service.neural.uncertain.json \
   service.scheduled.settings.json service.scheduled.json
-python -m ldp.adaptive_divergence examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_divergence examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json \
   service.scheduled.settings.json service.scheduled.json --report divergence.json
-python -m ldp.adaptive_divergence examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_divergence examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json \
   service.scheduled.settings.json service.scheduled.json --verify-report divergence.json
 ```
@@ -739,7 +739,7 @@ and checks the saved report. Both commands print the computed result.
 comparison.
 
 Use `adaptive_reward_bounds(baseline, candidate, reward_radius=...)` from
-`ldp.adaptive_reward_bounds` to measure how bounded reward changes affect the
+`decisiongraph.adaptive_reward_bounds` to measure how bounded reward changes affect the
 return difference between two verified plans. Each plan keeps its selected
 actions and transition probabilities over the common horizon. A reward field
 is one environment state, action, and outcome ordinal. The same field uses one
@@ -761,10 +761,10 @@ use up to 4,096 bits.
 The service plans above can be compared with a reward radius of 1/2.
 
 ```sh
-python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_reward_bounds examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json \
   service.scheduled.settings.json service.scheduled.json --reward-radius 1/2 --report reward-bounds.json
-python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_reward_bounds examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json \
   service.scheduled.settings.json service.scheduled.json --reward-radius 1/2 --verify-report reward-bounds.json
 ```
@@ -782,17 +782,17 @@ same discounted visit count.
 ```sh
 cat > service.reward-intervals.json <<'JSON'
 {
-  "schema": "ldp.reward-change-intervals.v2",
+  "schema": "decisiongraph.reward-change-intervals.v2",
   "intervals": [
     {"state": "waiting", "action": "defer", "outcome": 0, "lower": "0", "upper": "1/4"}
   ]
 }
 JSON
-python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_reward_bounds examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json \
   service.scheduled.settings.json service.scheduled.json --reward-radius 1/2 \
   --reward-intervals service.reward-intervals.json --report service.reward-intervals-report.json
-python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_reward_bounds examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json \
   service.scheduled.settings.json service.scheduled.json --reward-radius 1/2 \
   --reward-intervals service.reward-intervals.json --verify-report service.reward-intervals-report.json
@@ -807,7 +807,7 @@ and outcome order. The report includes a feasible reward assignment for each
 endpoint. Replay recomputes both assignments with the supplied budget.
 
 ```sh
-python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_reward_bounds examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json \
   service.scheduled.settings.json service.scheduled.json --reward-radius 1/2 \
   --reward-intervals service.reward-intervals.json --total-reward-budget 1/4
@@ -815,7 +815,7 @@ python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
 
 For several uncertainty settings on the same pair, pass a sequence of
 `RewardBoundQuery` values to `adaptive_reward_bounds_many` in
-`ldp.adaptive_reward_bounds`. The function computes discounted visit
+`decisiongraph.adaptive_reward_bounds`. The function computes discounted visit
 coefficients once. Its `queries` list follows input order, including
 repeated settings. The common fields include the nominal change and
 discounted visit coefficients. A group supports up to 64 queries and
@@ -823,12 +823,12 @@ discounted visit coefficients. A group supports up to 64 queries and
 
 The standalone command accepts the same requests in a local JSON file.
 Each query declares `reward_radius` and can include `total_reward_budget`
-or an embedded `ldp.reward-change-intervals.v2` document under `reward_intervals`.
+or an embedded `decisiongraph.reward-change-intervals.v2` document under `reward_intervals`.
 
 ```sh
 cat > service.reward-queries.json <<'JSON'
 {
-  "schema": "ldp.adaptive-reward-queries.v2",
+  "schema": "decisiongraph.adaptive-reward-queries.v2",
   "queries": [
     {"reward_radius": "0"},
     {"reward_radius": "1/2", "total_reward_budget": "1/4"},
@@ -836,17 +836,17 @@ cat > service.reward-queries.json <<'JSON'
   ]
 }
 JSON
-python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_reward_bounds examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json \
   service.scheduled.settings.json service.scheduled.json \
   --queries service.reward-queries.json --report service.reward-queries-report.json
-python -m ldp.adaptive_reward_bounds examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_reward_bounds examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json \
   service.scheduled.settings.json service.scheduled.json \
   --queries service.reward-queries.json --verify-report service.reward-queries-report.json
 ```
 
-Use `python -m ldp.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
+Use `python -m decisiongraph.adaptive_rollouts explain ENV SETTINGS REPORT TRACE --episode episode-1 --step 0`
 to inspect one decision after replaying the entire trace file. The command
 keeps the requested episode while verifying the rest of the file and
 checking the source identity. Steps are zero-based.
@@ -857,7 +857,7 @@ outcomes and for the final step. The outcome deviation is that outcome's
 value minus the chosen action's modeled value. These fields use decimal
 strings from the plan's arithmetic.
 
-Use `audit_adaptive_rollouts(policy, trace_path)` from `ldp.adaptive_coverage`
+Use `audit_adaptive_rollouts(policy, trace_path)` from `decisiongraph.adaptive_coverage`
 to compare observed visits with the plan's predicted visits at each state
 and step. The report covers the selected action and its outcomes for every
 decision in the plan. `reachable` marks a decision with positive modeled
@@ -877,7 +877,7 @@ limits selected-outcome rows to 16,384, cumulative decision row JSON to
 The same audit is available from the command line after sampling a plan.
 
 ```sh
-python -m ldp.adaptive_coverage examples/service.neural.uncertain.json \
+python -m decisiongraph.adaptive_coverage examples/service.neural.uncertain.json \
   examples/service.policy.adaptive.json service.adaptive.json service.adaptive.trace.jsonl
 ```
 
@@ -897,12 +897,12 @@ The return analysis commands also accept a sealed report as the policy input
 when you supply its settings.
 
 ```sh
-python -m ldp.policy_moments service.adaptive.json \
+python -m decisiongraph.policy_moments service.adaptive.json \
   examples/service.neural.uncertain.json --adaptive-settings examples/service.policy.adaptive.json
-python -m ldp.policy_return_distribution service.adaptive.json \
+python -m decisiongraph.policy_return_distribution service.adaptive.json \
   examples/service.neural.uncertain.json --adaptive-settings examples/service.policy.adaptive.json \
   --at-or-below 0 --lower-tail 1/4
-python -m ldp.policy_risk_bounds service.adaptive.json \
+python -m decisiongraph.policy_risk_bounds service.adaptive.json \
   examples/service.neural.uncertain.json --adaptive-settings examples/service.policy.adaptive.json \
   --grid-step 1/8 --threshold 0
 ```

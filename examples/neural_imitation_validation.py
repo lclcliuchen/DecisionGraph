@@ -7,8 +7,8 @@ from pathlib import Path
 import torch
 from neural_imitation import service_data
 
-from ldp import PolicyEnvironment
-from ldp.neural import (
+from decisiongraph import PolicyEnvironment
+from decisiongraph.neural import (
     ImitationDataset,
     ImitationSelectionCheckpoint,
     ImitationSelectionSettings,
@@ -20,7 +20,7 @@ def third_service_data():
     """Declare three independent service states and teacher probabilities."""
     rows = (("quiet", -2.2, 0.045), ("steady", 0.55, 0.72), ("full", 3.25, 0.985))
     raw = {
-        "schema": "ldp.policy-environment.v2",
+        "schema": "decisiongraph.policy-environment.v2",
         "initial": "steady",
         "horizon": 1,
         "discount": 1,
@@ -37,7 +37,7 @@ def third_service_data():
     }
     environment = PolicyEnvironment.from_dict(raw)
     dataset = ImitationDataset.from_dict({
-        "schema": "ldp.neural-demonstrations.v2",
+        "schema": "decisiongraph.neural-demonstrations.v2",
         "cases": [
             {
                 "id": name,

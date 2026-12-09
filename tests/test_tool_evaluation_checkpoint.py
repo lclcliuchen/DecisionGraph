@@ -4,16 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from ldp.cli import main
-from ldp.experiment import ReplayMismatch
-from ldp.formats import encode
-from ldp.tooling.evaluation import ToolReplyCache, ToolSuite, evaluate_tools
-from ldp.tooling.evaluation_checkpoint import (
+from decisiongraph.cli import main
+from decisiongraph.experiment import ReplayMismatch
+from decisiongraph.formats import encode
+from decisiongraph.tooling.evaluation import ToolReplyCache, ToolSuite, evaluate_tools
+from decisiongraph.tooling.evaluation_checkpoint import (
     ToolEvaluationCheckpoint,
     advance_tool_evaluation,
     verify_tool_evaluation_checkpoint,
 )
-from ldp.values import FormatError
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 _SUITE = _EXAMPLES / "catalog.training.tool-suite.json"
@@ -91,7 +91,7 @@ def test_stage_validates_identity_and_quota_before_playback(
 @pytest.mark.parametrize(
     ("field", "replacement", "message"),
     [
-        ("schema", "ldp.tool-evaluation.v2", "checkpoint schema"),
+        ("schema", "decisiongraph.tool-evaluation.v2", "checkpoint schema"),
         ("total_cases", True, "checkpoint total cases"),
         ("total_cases", 1, "contain a case prefix"),
     ],

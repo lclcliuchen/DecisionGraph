@@ -1,5 +1,5 @@
 {
-  "schema": "ldp.graph.v2",
+  "schema": "decisiongraph.graph.v2",
   "nodes": [
     {"id": "outcome", "op": "input", "type": "boolean", "name": "outcome_matched"},
     {"id": "calls_match", "op": "input", "type": "boolean", "name": "calls_matched"},

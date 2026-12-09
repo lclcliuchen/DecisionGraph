@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from ldp import EvaluationError, FormatError, ReplayMismatchError
-from ldp.cli import main
-from ldp.policy import PolicyDistribution
-from ldp.policy_batch_checkpoint import PolicyBatchCheckpoint
+from decisiongraph import EvaluationError, FormatError, ReplayMismatchError
+from decisiongraph.cli import main
+from decisiongraph.policy import PolicyDistribution
+from decisiongraph.policy_batch_checkpoint import PolicyBatchCheckpoint
 
 try:
     import torch
@@ -19,7 +19,7 @@ except ModuleNotFoundError as error:
     torch = None
 
 if torch is not None:
-    from ldp.neural import (
+    from decisiongraph.neural import (
         NeuralActor,
         NeuralCheckpoint,
         NeuralOnPolicyManifest,
@@ -29,7 +29,7 @@ if torch is not None:
         run_neural_on_policy_training,
         verify_neural_on_policy_training,
     )
-    from ldp.neural.on_policy_math import reward_to_go
+    from decisiongraph.neural.on_policy_math import reward_to_go
 
 
 @pytest.fixture

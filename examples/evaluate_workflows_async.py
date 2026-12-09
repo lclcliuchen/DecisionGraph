@@ -7,9 +7,9 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from ldp.formats import decode, encode
-from ldp.records import write_document
-from ldp.tooling import (
+from decisiongraph.formats import decode, encode
+from decisiongraph.records import write_document
+from decisiongraph.tooling import (
     AsyncWorkflowSuiteCheckpoint,
     ToolEpisode,
     ToolWorkflow,
@@ -17,9 +17,9 @@ from ldp.tooling import (
     evaluate_tool_workflow_async,
     verify_tool_workflow_evaluation,
 )
-from ldp.tooling.protocol import ToolCall
-from ldp.tooling.tools import ToolResult, ToolSpec
-from ldp.values import FormatError
+from decisiongraph.tooling.protocol import ToolCall
+from decisiongraph.tooling.tools import ToolResult, ToolSpec
+from decisiongraph.values import FormatError
 
 _EXAMPLES = Path(__file__).resolve().parent
 _MAX_DOCUMENT_BYTES = 32 * 1024 * 1024

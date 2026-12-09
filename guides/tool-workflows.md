@@ -5,16 +5,16 @@ Run the examples from the repository root. [Start here](../README.md)
 ## Run a text and tool episode
 
 ```sh
-ldp tool-run examples/catalog.tool-episode.json catalog.trace.json \
+decisiongraph tool-run examples/catalog.tool-episode.json catalog.trace.json \
   --fixture examples/catalog.tool-fixture.json
-ldp replay-tools examples/catalog.tool-episode.json catalog.trace.json
+decisiongraph replay-tools examples/catalog.tool-episode.json catalog.trace.json
 ```
 
 The catalog example looks up a unit price and multiplies it by six. It uses
 three model turns, makes two tool calls, and returns a total of 72. The
 fixture pins each reply to the SHA-256 fingerprint of its expected request.
 
-An `ldp.tool-episode.v2` document gives the model name, initial text messages,
+An `decisiongraph.tool-episode.v2` document gives the model name, initial text messages,
 an explicit tool allowlist, and the limits. Messages may start with a system
 or developer instruction and must include user text. The tool declarations use
 unique function names and one of these operations.
@@ -40,7 +40,7 @@ values. Declared lookup entries stay local until a requested key is returned.
 | `tool_errors` | Stops immediately on the specified error count, even during a batch |
 | `completion_tokens` | Optional per-request model limit between 1 and 8,192 that defaults to 1,024 |
 
-`tool-run` writes one atomic `ldp.tool-transcript.v2` document and reports its
+`tool-run` writes one atomic `decisiongraph.tool-transcript.v2` document and reports its
 stopping reason. A refusal, truncation, or exhausted budget still produces a
 trace. `replay-tools` rebuilds each request from the supplied episode and
 the recorded model replies. It reruns the local tools and verifies their
@@ -53,17 +53,17 @@ defaults to one. Replay checks each saved attempt against the supplied fixture
 and exports an ordinary transcript once the episode reaches a stopping point.
 
 ```sh
-ldp tool-stage examples/catalog.tool-episode.json catalog.checkpoint.json \
+decisiongraph tool-stage examples/catalog.tool-episode.json catalog.checkpoint.json \
   --fixture examples/catalog.tool-fixture.json
-ldp tool-stage examples/catalog.tool-episode.json catalog.checkpoint.json \
+decisiongraph tool-stage examples/catalog.tool-episode.json catalog.checkpoint.json \
   --fixture examples/catalog.tool-fixture.json --resume --max-new-attempts 2
-ldp replay-tool-stage examples/catalog.tool-episode.json catalog.checkpoint.json \
+decisiongraph replay-tool-stage examples/catalog.tool-episode.json catalog.checkpoint.json \
   --fixture examples/catalog.tool-fixture.json --trace catalog.trace.json
 ```
 
 ### Run from actual local tool observations
 
-An `ldp.tool-workflow.v2` program supplies a local controller for a tool
+An `decisiongraph.tool-workflow.v2` program supplies a local controller for a tool
 episode. It declares typed inputs, a starting step, and an acyclic graph of
 tool calls, conditions, and final answers. A step can read a successful
 earlier result, branch on a scalar value, or follow its `on_error` destination.
@@ -85,12 +85,12 @@ tool calls. Changing the input values can select a different route.
 episode=examples/inventory.workflow-episode.json
 workflow=examples/inventory.tool-workflow.json
 inputs=examples/inventory.workflow-inputs.json
-ldp tool-workflow-run "$episode" "$workflow" "$inputs" inventory.trace.json
-ldp replay-tool-workflow "$episode" "$workflow" "$inputs" inventory.trace.json
-ldp tool-workflow-stage "$episode" "$workflow" "$inputs" inventory.checkpoint.json
-ldp tool-workflow-stage "$episode" "$workflow" "$inputs" inventory.checkpoint.json \
+decisiongraph tool-workflow-run "$episode" "$workflow" "$inputs" inventory.trace.json
+decisiongraph replay-tool-workflow "$episode" "$workflow" "$inputs" inventory.trace.json
+decisiongraph tool-workflow-stage "$episode" "$workflow" "$inputs" inventory.checkpoint.json
+decisiongraph tool-workflow-stage "$episode" "$workflow" "$inputs" inventory.checkpoint.json \
   --resume --max-new-attempts 4
-ldp replay-tool-workflow-stage "$episode" "$workflow" "$inputs" \
+decisiongraph replay-tool-workflow-stage "$episode" "$workflow" "$inputs" \
   inventory.checkpoint.json --trace inventory.recovered.json
 ```
 
@@ -110,8 +110,8 @@ successor consumes zero model turns and zero tool calls.
 episode=examples/delivery.workflow-episode.json
 workflow=examples/delivery.optional-fee.tool-workflow.json
 suite=examples/delivery.optional-fee.tool-workflow-suite.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" routing.report.json
-ldp replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" routing.report.json
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$suite" routing.report.json
+decisiongraph replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" routing.report.json
 ```
 
 The pickup case returns a total of 35 in one turn with zero tool calls. The
@@ -127,10 +127,10 @@ decisions.
 episode=examples/delivery.workflow-episode.json
 workflow=examples/delivery.optional-fee.tool-workflow.json
 printf '%s\n' '{"delivery":false,"price":35,"fee":6}' > pickup.inputs.json
-ldp tool-workflow-run "$episode" "$workflow" pickup.inputs.json pickup.trace.json
-ldp tool-workflow-review-branches "$episode" "$workflow" pickup.inputs.json \
+decisiongraph tool-workflow-run "$episode" "$workflow" pickup.inputs.json pickup.trace.json
+decisiongraph tool-workflow-review-branches "$episode" "$workflow" pickup.inputs.json \
   pickup.trace.json pickup.route.json
-ldp replay-tool-workflow-branch-review "$episode" "$workflow" pickup.inputs.json \
+decisiongraph replay-tool-workflow-branch-review "$episode" "$workflow" pickup.inputs.json \
   pickup.trace.json pickup.route.json
 ```
 
@@ -148,8 +148,8 @@ route.
 episode=examples/delivery.workflow-episode.json
 workflow=examples/delivery.graph-fee.tool-workflow.json
 suite=examples/delivery.graph-fee.tool-workflow-suite.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" graph-routing.report.json
-ldp replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" graph-routing.report.json
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$suite" graph-routing.report.json
+decisiongraph replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" graph-routing.report.json
 ```
 
 The graph tests whether delivery is selected and the fee is nonzero. The
@@ -166,10 +166,10 @@ whole group must fit the remaining call budget, and a tool error limit can
 stop dispatch partway through the group.
 
 ```sh
-ldp tool-workflow-run examples/delivery.workflow-episode.json \
+decisiongraph tool-workflow-run examples/delivery.workflow-episode.json \
   examples/delivery.batch.tool-workflow.json examples/delivery.workflow-inputs.json \
   delivery.trace.json
-ldp replay-tool-workflow examples/delivery.workflow-episode.json \
+decisiongraph replay-tool-workflow examples/delivery.workflow-episode.json \
   examples/delivery.batch.tool-workflow.json examples/delivery.workflow-inputs.json \
   delivery.trace.json
 ```
@@ -189,7 +189,7 @@ asynchronous runs share the same checkpoint and trace formats.
 
 ### Evaluate and resume a workflow suite
 
-An `ldp.tool-workflow-suite.v2` document supplies up to 32 ordered task cases
+An `decisiongraph.tool-workflow-suite.v2` document supplies up to 32 ordered task cases
 with typed inputs, an expected stop, and the expected ordered list of dispatched
 tool names and error codes. A completed case checks the final answer, typed
 outputs, or both. Reports count outcome matches, call sequence matches, and
@@ -201,15 +201,15 @@ and the caps reserved per suite. For a budget stop, the case supplies
 episode=examples/inventory.workflow-episode.json
 workflow=examples/inventory.tool-workflow.json
 suite=examples/inventory.tool-workflow-suite.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" inventory.report.json
-ldp replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" inventory.report.json
-ldp tool-workflow-evaluate "$episode" examples/inventory.quote-only.workflow.json \
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$suite" inventory.report.json
+decisiongraph replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" inventory.report.json
+decisiongraph tool-workflow-evaluate "$episode" examples/inventory.quote-only.workflow.json \
   "$suite" quote-only.report.json
-ldp tool-workflow-evaluate-stage "$episode" "$workflow" "$suite" suite.checkpoint.json \
+decisiongraph tool-workflow-evaluate-stage "$episode" "$workflow" "$suite" suite.checkpoint.json \
   --max-new-attempts 7
-ldp tool-workflow-evaluate-stage "$episode" "$workflow" "$suite" suite.checkpoint.json \
+decisiongraph tool-workflow-evaluate-stage "$episode" "$workflow" "$suite" suite.checkpoint.json \
   --resume --max-new-attempts 14
-ldp replay-tool-workflow-evaluation-stage "$episode" "$workflow" "$suite" \
+decisiongraph replay-tool-workflow-evaluation-stage "$episode" "$workflow" "$suite" \
   suite.checkpoint.json --report inventory.recovered.report.json
 ```
 
@@ -235,13 +235,13 @@ with a missing price, and with zero stock.
 episode=examples/inventory.workflow-episode.json
 workflow=examples/inventory.tool-workflow.json
 suite=examples/inventory.catalogs.tool-workflow-suite.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" catalogs.report.json
-ldp replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" catalogs.report.json
-ldp tool-workflow-suite-bind "$episode" "$workflow" "$suite" catalogs.native-suite.json
-ldp tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$suite" catalogs.report.json
+decisiongraph replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" catalogs.report.json
+decisiongraph tool-workflow-suite-bind "$episode" "$workflow" "$suite" catalogs.native-suite.json
+decisiongraph tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
   catalogs.report.json catalogs.reply-cache.json
-ldp tool-evaluate catalogs.native-suite.json catalogs.reply-cache.json catalogs.native-report.json
-ldp replay-tool-evaluation catalogs.native-suite.json catalogs.native-report.json \
+decisiongraph tool-evaluate catalogs.native-suite.json catalogs.reply-cache.json catalogs.native-report.json
+decisiongraph replay-tool-evaluation catalogs.native-suite.json catalogs.native-report.json \
   --fixtures catalogs.reply-cache.json
 ```
 
@@ -328,8 +328,8 @@ and every diagnosis.
 episode=examples/inventory.workflow-episode.json
 workflow=examples/inventory.quote-only.workflow.json
 suite=examples/inventory.tool-workflow-suite.json
-ldp tool-workflow-diagnose "$episode" "$workflow" "$suite" quote-only.report.json quote-only.diagnostics.json
-ldp replay-tool-workflow-diagnostics "$episode" "$workflow" "$suite" \
+decisiongraph tool-workflow-diagnose "$episode" "$workflow" "$suite" quote-only.report.json quote-only.diagnostics.json
+decisiongraph replay-tool-workflow-diagnostics "$episode" "$workflow" "$suite" \
   quote-only.report.json quote-only.diagnostics.json
 ```
 
@@ -349,13 +349,13 @@ object or result alongside its call ID.
 episode=examples/inventory.workflow-episode.json
 workflow=examples/inventory.tool-workflow.json
 suite=examples/inventory.tool-contracts.tool-workflow-suite.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" strict-inventory.report.json
-ldp tool-workflow-suite-bind "$episode" "$workflow" "$suite" strict-inventory.native-suite.json
-ldp tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$suite" strict-inventory.report.json
+decisiongraph tool-workflow-suite-bind "$episode" "$workflow" "$suite" strict-inventory.native-suite.json
+decisiongraph tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
   strict-inventory.report.json strict-inventory.reply-cache.json
-ldp tool-evaluate strict-inventory.native-suite.json strict-inventory.reply-cache.json \
+decisiongraph tool-evaluate strict-inventory.native-suite.json strict-inventory.reply-cache.json \
   strict-inventory.native-report.json
-ldp replay-tool-evaluation strict-inventory.native-suite.json strict-inventory.native-report.json \
+decisiongraph replay-tool-evaluation strict-inventory.native-suite.json strict-inventory.native-report.json \
   --fixtures strict-inventory.reply-cache.json
 ```
 
@@ -382,9 +382,9 @@ exactly.
 episode=examples/inventory.workflow-episode.json
 workflow=examples/inventory.availability.tool-workflow.json
 suite=examples/inventory.availability.tool-workflow-suite.json
-ldp tool-workflow-run "$episode" "$workflow" examples/inventory.workflow-inputs.json availability.trace.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" availability.report.json
-ldp replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" availability.report.json
+decisiongraph tool-workflow-run "$episode" "$workflow" examples/inventory.workflow-inputs.json availability.trace.json
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$suite" availability.report.json
+decisiongraph replay-tool-workflow-evaluation "$episode" "$workflow" "$suite" availability.report.json
 ```
 
 The availability workflow exposes the boolean stock decision separately from
@@ -406,11 +406,11 @@ and evaluation commands.
 episode=examples/delivery.workflow-episode.json
 workflow=examples/delivery.fee.tool-workflow.json
 inputs=examples/delivery.fee-inputs.json
-ldp tool-workflow-run "$episode" "$workflow" "$inputs" fee.workflow.json
-ldp tool-workflow-bind "$episode" "$workflow" "$inputs" fee.episode.json
-ldp tool-workflow-capture "$episode" "$workflow" "$inputs" fee.workflow.json fee.fixture.json
-ldp tool-run fee.episode.json fee.trace.jsonl --fixture fee.fixture.json
-ldp replay-tools fee.episode.json fee.trace.jsonl
+decisiongraph tool-workflow-run "$episode" "$workflow" "$inputs" fee.workflow.json
+decisiongraph tool-workflow-bind "$episode" "$workflow" "$inputs" fee.episode.json
+decisiongraph tool-workflow-capture "$episode" "$workflow" "$inputs" fee.workflow.json fee.fixture.json
+decisiongraph tool-run fee.episode.json fee.trace.jsonl --fixture fee.fixture.json
+decisiongraph replay-tools fee.episode.json fee.trace.jsonl
 ```
 
 Capture reruns the bound workflow and checks the supplied trace. The exported
@@ -433,12 +433,12 @@ so the native evaluator scores the same task contract.
 episode=examples/inventory.workflow-episode.json
 workflow=examples/inventory.tool-workflow.json
 suite=examples/inventory.tool-workflow-suite.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" quotes.workflow-report.json
-ldp tool-workflow-suite-bind "$episode" "$workflow" "$suite" quotes.tool-suite.json
-ldp tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$suite" quotes.workflow-report.json
+decisiongraph tool-workflow-suite-bind "$episode" "$workflow" "$suite" quotes.tool-suite.json
+decisiongraph tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
   quotes.workflow-report.json quotes.reply-cache.json
-ldp tool-evaluate quotes.tool-suite.json quotes.reply-cache.json quotes.native-report.json
-ldp replay-tool-evaluation quotes.tool-suite.json quotes.native-report.json \
+decisiongraph tool-evaluate quotes.tool-suite.json quotes.reply-cache.json quotes.native-report.json
+decisiongraph replay-tool-evaluation quotes.tool-suite.json quotes.native-report.json \
   --fixtures quotes.reply-cache.json
 ```
 
@@ -453,13 +453,13 @@ after export.
 episode=examples/inventory.workflow-episode.json
 workflow=examples/inventory.availability-json.tool-workflow.json
 suite=examples/inventory.availability-json.tool-workflow-suite.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$suite" json-inventory.report.json
-ldp tool-workflow-suite-bind "$episode" "$workflow" "$suite" json-inventory.native-suite.json
-ldp tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$suite" json-inventory.report.json
+decisiongraph tool-workflow-suite-bind "$episode" "$workflow" "$suite" json-inventory.native-suite.json
+decisiongraph tool-workflow-evaluation-capture "$episode" "$workflow" "$suite" \
   json-inventory.report.json json-inventory.reply-cache.json
-ldp tool-evaluate json-inventory.native-suite.json json-inventory.reply-cache.json \
+decisiongraph tool-evaluate json-inventory.native-suite.json json-inventory.reply-cache.json \
   json-inventory.native-report.json
-ldp replay-tool-evaluation json-inventory.native-suite.json json-inventory.native-report.json \
+decisiongraph replay-tool-evaluation json-inventory.native-suite.json json-inventory.native-report.json \
   --fixtures json-inventory.reply-cache.json
 ```
 
@@ -476,11 +476,11 @@ from multiple episodes. Merge those caches with caches exported from a suite
 to use one collection of recordings across evaluations.
 
 ```sh
-ldp tool-reply-cache-capture fee.reply-cache.json --record fee.episode.json fee.trace.jsonl
-ldp tool-reply-cache-merge combined.reply-cache.json \
+decisiongraph tool-reply-cache-capture fee.reply-cache.json --record fee.episode.json fee.trace.jsonl
+decisiongraph tool-reply-cache-merge combined.reply-cache.json \
   fee.reply-cache.json quotes.reply-cache.json strict-inventory.reply-cache.json
-ldp tool-evaluate strict-inventory.native-suite.json combined.reply-cache.json combined.native-report.json
-ldp replay-tool-evaluation strict-inventory.native-suite.json combined.native-report.json \
+decisiongraph tool-evaluate strict-inventory.native-suite.json combined.reply-cache.json combined.native-report.json
+decisiongraph replay-tool-evaluation strict-inventory.native-suite.json combined.native-report.json \
   --fixtures combined.reply-cache.json
 ```
 
@@ -516,20 +516,20 @@ workflow=examples/delivery.graph-fee.tool-workflow.json
 train=examples/delivery.graph-fee.tool-workflow-suite.json
 holdout=examples/delivery.graph-fee.holdout.tool-workflow-suite.json
 projection=examples/delivery.attempts.workflow-case-projection.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$train" delivery.train-report.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$holdout" delivery.holdout-report.json
-ldp tool-workflow-project-cases "$episode" "$workflow" "$train" \
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$train" delivery.train-report.json
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$holdout" delivery.holdout-report.json
+decisiongraph tool-workflow-project-cases "$episode" "$workflow" "$train" \
   delivery.train-report.json "$projection" delivery.train.jsonl
-ldp tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
+decisiongraph tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
   delivery.holdout-report.json "$projection" delivery.holdout.jsonl
-ldp replay-tool-workflow-projected-cases "$episode" "$workflow" "$train" \
+decisiongraph replay-tool-workflow-projected-cases "$episode" "$workflow" "$train" \
   delivery.train-report.json "$projection" delivery.train.jsonl
-ldp replay-tool-workflow-projected-cases "$episode" "$workflow" "$holdout" \
+decisiongraph replay-tool-workflow-projected-cases "$episode" "$workflow" "$holdout" \
   delivery.holdout-report.json "$projection" delivery.holdout.jsonl
-ldp fit-literals examples/delivery.attempts.graph.json delivery.train.jsonl \
+decisiongraph fit-literals examples/delivery.attempts.graph.json delivery.train.jsonl \
   examples/delivery.attempts.literal-fit.json delivery.fit.json \
   --holdout delivery.holdout.jsonl
-ldp replay-literal-fit examples/delivery.attempts.graph.json delivery.train.jsonl \
+decisiongraph replay-literal-fit examples/delivery.attempts.graph.json delivery.train.jsonl \
   examples/delivery.attempts.literal-fit.json delivery.fit.json \
   --holdout delivery.holdout.jsonl --graph-out delivery.fitted.graph.json
 ```
@@ -555,20 +555,20 @@ holdout=examples/delivery.graph-fee.holdout.tool-workflow-suite.json
 projection=examples/delivery.success.workflow-case-projection.json
 graph=examples/delivery.success.graph.json
 settings=examples/delivery.success.literal-fit.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$train" delivery.success.train-report.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$holdout" delivery.success.holdout-report.json
-ldp tool-workflow-project-cases "$episode" "$workflow" "$train" \
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$train" delivery.success.train-report.json
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$holdout" delivery.success.holdout-report.json
+decisiongraph tool-workflow-project-cases "$episode" "$workflow" "$train" \
   delivery.success.train-report.json "$projection" delivery.success.train.jsonl
-ldp tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
+decisiongraph tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
   delivery.success.holdout-report.json "$projection" delivery.success.holdout.jsonl
-ldp fit-literals-stage "$graph" delivery.success.train.jsonl "$settings" \
+decisiongraph fit-literals-stage "$graph" delivery.success.train.jsonl "$settings" \
   delivery.success.checkpoint.json --max-new-updates 2
-ldp fit-literals-stage "$graph" delivery.success.train.jsonl "$settings" \
+decisiongraph fit-literals-stage "$graph" delivery.success.train.jsonl "$settings" \
   delivery.success.checkpoint.json --resume --max-new-updates 6
-ldp replay-literal-fit-stage "$graph" delivery.success.train.jsonl "$settings" \
+decisiongraph replay-literal-fit-stage "$graph" delivery.success.train.jsonl "$settings" \
   delivery.success.checkpoint.json --holdout delivery.success.holdout.jsonl \
   --report-out delivery.success.fit.json
-ldp replay-literal-fit "$graph" delivery.success.train.jsonl "$settings" \
+decisiongraph replay-literal-fit "$graph" delivery.success.train.jsonl "$settings" \
   delivery.success.fit.json --holdout delivery.success.holdout.jsonl \
   --graph-out delivery.success.fitted.graph.json
 ```
@@ -594,17 +594,17 @@ holdout=examples/delivery.graph-fee.holdout.tool-workflow-suite.json
 projection=examples/delivery.joint.workflow-case-projection.json
 graph=examples/delivery.joint.graph.json
 settings=examples/delivery.joint.literal-fit.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$train" delivery.joint.train-report.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$holdout" delivery.joint.holdout-report.json
-ldp tool-workflow-project-cases "$episode" "$workflow" "$train" \
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$train" delivery.joint.train-report.json
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$holdout" delivery.joint.holdout-report.json
+decisiongraph tool-workflow-project-cases "$episode" "$workflow" "$train" \
   delivery.joint.train-report.json "$projection" delivery.joint.train.jsonl
-ldp tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
+decisiongraph tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
   delivery.joint.holdout-report.json "$projection" delivery.joint.holdout.jsonl
-ldp replay-tool-workflow-projected-cases "$episode" "$workflow" "$holdout" \
+decisiongraph replay-tool-workflow-projected-cases "$episode" "$workflow" "$holdout" \
   delivery.joint.holdout-report.json "$projection" delivery.joint.holdout.jsonl
-ldp fit-literals "$graph" delivery.joint.train.jsonl "$settings" delivery.joint.fit.json \
+decisiongraph fit-literals "$graph" delivery.joint.train.jsonl "$settings" delivery.joint.fit.json \
   --holdout delivery.joint.holdout.jsonl
-ldp replay-literal-fit "$graph" delivery.joint.train.jsonl "$settings" delivery.joint.fit.json \
+decisiongraph replay-literal-fit "$graph" delivery.joint.train.jsonl "$settings" delivery.joint.fit.json \
   --holdout delivery.joint.holdout.jsonl --graph-out delivery.joint.fitted.graph.json
 ```
 
@@ -627,17 +627,17 @@ holdout=examples/inventory.availability-json.holdout.tool-workflow-suite.json
 projection=examples/inventory.forecast.workflow-case-projection.json
 graph=examples/inventory.forecast.graph.json
 settings=examples/inventory.forecast.literal-fit.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$train" inventory.sparse.train-report.json
-ldp tool-workflow-evaluate "$episode" "$workflow" "$holdout" inventory.sparse.holdout-report.json
-ldp tool-workflow-project-cases "$episode" "$workflow" "$train" \
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$train" inventory.sparse.train-report.json
+decisiongraph tool-workflow-evaluate "$episode" "$workflow" "$holdout" inventory.sparse.holdout-report.json
+decisiongraph tool-workflow-project-cases "$episode" "$workflow" "$train" \
   inventory.sparse.train-report.json "$projection" inventory.sparse.train.jsonl
-ldp tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
+decisiongraph tool-workflow-project-cases "$episode" "$workflow" "$holdout" \
   inventory.sparse.holdout-report.json "$projection" inventory.sparse.holdout.jsonl
-ldp replay-tool-workflow-projected-cases "$episode" "$workflow" "$holdout" \
+decisiongraph replay-tool-workflow-projected-cases "$episode" "$workflow" "$holdout" \
   inventory.sparse.holdout-report.json "$projection" inventory.sparse.holdout.jsonl
-ldp fit-literals "$graph" inventory.sparse.train.jsonl "$settings" inventory.sparse.fit.json \
+decisiongraph fit-literals "$graph" inventory.sparse.train.jsonl "$settings" inventory.sparse.fit.json \
   --holdout inventory.sparse.holdout.jsonl
-ldp replay-literal-fit "$graph" inventory.sparse.train.jsonl "$settings" inventory.sparse.fit.json \
+decisiongraph replay-literal-fit "$graph" inventory.sparse.train.jsonl "$settings" inventory.sparse.fit.json \
   --holdout inventory.sparse.holdout.jsonl --graph-out inventory.sparse.fitted.graph.json
 ```
 
@@ -659,8 +659,8 @@ episode=examples/inventory.workflow-episode.json
 baseline=examples/inventory.quote-only.workflow.json
 candidate=examples/inventory.tool-workflow.json
 suite=examples/inventory.tool-workflow-suite.json
-ldp tool-workflow-compare "$episode" "$baseline" "$candidate" "$suite" comparison.json
-ldp replay-tool-workflow-comparison "$episode" "$baseline" "$candidate" "$suite" comparison.json
+decisiongraph tool-workflow-compare "$episode" "$baseline" "$candidate" "$suite" comparison.json
+decisiongraph replay-tool-workflow-comparison "$episode" "$baseline" "$candidate" "$suite" comparison.json
 ```
 
 The candidate fixes three final outcomes and all six combined task scores.
@@ -669,7 +669,7 @@ report records each version's answer and stopping reason, call and error
 counts, and trace fingerprint. Replay reruns the local tools for both
 programs and checks the per-case observations and summary. Python callers
 can use `compare_tool_workflows` and `verify_tool_workflow_comparison` from
-`ldp.tooling`.
+`decisiongraph.tooling`.
 
 ### Select a workflow on training tasks
 
@@ -686,9 +686,9 @@ baseline=examples/delivery.sequential.tool-workflow.json
 batch=examples/delivery.batch.tool-workflow.json
 training=examples/delivery.selection-training.tool-workflow-suite.json
 holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
-ldp tool-workflow-select "$episode" "$baseline" "$training" "$holdout" delivery.selection.json \
+decisiongraph tool-workflow-select "$episode" "$baseline" "$training" "$holdout" delivery.selection.json \
   --candidate "$batch" --model-turn-budget 40 --tool-call-budget 32
-ldp replay-tool-workflow-selection "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph replay-tool-workflow-selection "$episode" "$baseline" "$training" "$holdout" \
   delivery.selection.json --candidate "$batch" --model-turn-budget 40 \
   --tool-call-budget 32 --selected-out delivery.selected.workflow.json
 ```
@@ -714,16 +714,16 @@ Replay checks the saved plan against the same workflow, episode and inputs.
 episode=examples/delivery.workflow-episode.json
 workflow=examples/delivery.graph-fee.tool-workflow.json
 printf '{"delivery":true,"price":35,"fee":0}\n' > waived-fee.inputs.json
-ldp tool-workflow-plan "$episode" "$workflow" waived-fee.inputs.json waived-fee.plan.json
-ldp replay-tool-workflow-plan "$episode" "$workflow" waived-fee.inputs.json waived-fee.plan.json
+decisiongraph tool-workflow-plan "$episode" "$workflow" waived-fee.inputs.json waived-fee.plan.json
+decisiongraph replay-tool-workflow-plan "$episode" "$workflow" waived-fee.inputs.json waived-fee.plan.json
 
 baseline=examples/delivery.sequential.tool-workflow.json
 batch=examples/delivery.batch.tool-workflow.json
 training=examples/delivery.selection-training.tool-workflow-suite.json
 holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
-ldp tool-workflow-select "$episode" "$baseline" "$training" "$holdout" delivery.planned.json \
+decisiongraph tool-workflow-select "$episode" "$baseline" "$training" "$holdout" delivery.planned.json \
   --candidate "$batch" --plan-resources --model-turn-budget 36 --tool-call-budget 32
-ldp replay-tool-workflow-selection "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph replay-tool-workflow-selection "$episode" "$baseline" "$training" "$holdout" \
   delivery.planned.json --candidate "$batch" --plan-resources \
   --model-turn-budget 36 --tool-call-budget 32
 ```
@@ -741,7 +741,7 @@ and their corresponding replay commands. Staged selection and graph
 optimization bind the same setting into their checkpoints. Resume and replay
 verify prior work and may execute those controller paths again. Python callers
 can use `plan_tool_workflow`, `verify_tool_workflow_plan`, and
-`WorkflowSelectionLimits(plan_resources=True)` from `ldp.tooling`.
+`WorkflowSelectionLimits(plan_resources=True)` from `decisiongraph.tooling`.
 
 #### Resume workflow selection between trials
 
@@ -759,13 +759,13 @@ baseline=examples/delivery.sequential.tool-workflow.json
 batch=examples/delivery.batch.tool-workflow.json
 training=examples/delivery.selection-training.tool-workflow-suite.json
 holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
-ldp tool-workflow-select-stage "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph tool-workflow-select-stage "$episode" "$baseline" "$training" "$holdout" \
   delivery.selection.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
   --tool-call-budget 32 --max-new-trials 2
-ldp tool-workflow-select-stage "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph tool-workflow-select-stage "$episode" "$baseline" "$training" "$holdout" \
   delivery.selection.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
   --tool-call-budget 32 --resume --max-new-trials 2
-ldp replay-tool-workflow-selection-stage "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph replay-tool-workflow-selection-stage "$episode" "$baseline" "$training" "$holdout" \
   delivery.selection.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
   --tool-call-budget 32 --report-out delivery.restored.selection.json
 cmp delivery.selection.json delivery.restored.selection.json
@@ -811,9 +811,9 @@ baseline=examples/delivery.sequential.tool-workflow.json
 batch=examples/delivery.batch.tool-workflow.json
 training=examples/delivery.selection-training.tool-workflow-suite.json
 holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
-ldp tool-workflow-optimize "$graph" "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph tool-workflow-optimize "$graph" "$episode" "$baseline" "$training" "$holdout" \
   delivery.optimization.json --candidate "$batch" --model-turn-budget 40 --tool-call-budget 32
-ldp replay-tool-workflow-optimization "$graph" "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph replay-tool-workflow-optimization "$graph" "$episode" "$baseline" "$training" "$holdout" \
   delivery.optimization.json --candidate "$batch" --model-turn-budget 40 \
   --tool-call-budget 32 --selected-out delivery.optimized.workflow.json
 ```
@@ -831,13 +831,13 @@ baseline=examples/delivery.sequential.tool-workflow.json
 batch=examples/delivery.batch.tool-workflow.json
 training=examples/delivery.selection-training.tool-workflow-suite.json
 holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
-ldp tool-workflow-optimize-stage "$graph" "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph tool-workflow-optimize-stage "$graph" "$episode" "$baseline" "$training" "$holdout" \
   delivery.optimization.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
   --tool-call-budget 32 --max-new-trials 2
-ldp tool-workflow-optimize-stage "$graph" "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph tool-workflow-optimize-stage "$graph" "$episode" "$baseline" "$training" "$holdout" \
   delivery.optimization.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
   --tool-call-budget 32 --resume --max-new-trials 2
-ldp replay-tool-workflow-optimization-stage "$graph" "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph replay-tool-workflow-optimization-stage "$graph" "$episode" "$baseline" "$training" "$holdout" \
   delivery.optimization.checkpoint.json --candidate "$batch" --model-turn-budget 40 \
   --tool-call-budget 32 --report-out delivery.restored.optimization.json
 cmp delivery.optimization.json delivery.restored.optimization.json
@@ -863,12 +863,12 @@ baseline=examples/delivery.sequential.tool-workflow.json
 training=examples/delivery.selection-training.tool-workflow-suite.json
 holdout=examples/delivery.selection-holdout.tool-workflow-suite.json
 risk=examples/delivery.batching-risk.tool-workflow-suite.json
-ldp tool-workflow-batch-optimize "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph tool-workflow-batch-optimize "$episode" "$baseline" "$training" "$holdout" \
   delivery.batch-optimization.json --model-turn-budget 40 --tool-call-budget 32
-ldp replay-tool-workflow-batch-optimization "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph replay-tool-workflow-batch-optimization "$episode" "$baseline" "$training" "$holdout" \
   delivery.batch-optimization.json --model-turn-budget 40 --tool-call-budget 32 \
   --selected-out delivery.grouped.workflow.json
-ldp tool-workflow-batch-optimize "$episode" "$baseline" "$training" "$risk" \
+decisiongraph tool-workflow-batch-optimize "$episode" "$baseline" "$training" "$risk" \
   delivery.batch-risk.json --model-turn-budget 40 --tool-call-budget 32
 ```
 
@@ -889,10 +889,10 @@ episode=examples/inventory.workflow-episode.json
 baseline=examples/inventory.product-comparison.tool-workflow.json
 training=examples/inventory.product-comparison-training.tool-workflow-suite.json
 holdout=examples/inventory.product-comparison-holdout.tool-workflow-suite.json
-ldp tool-workflow-batch-optimize "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph tool-workflow-batch-optimize "$episode" "$baseline" "$training" "$holdout" \
   inventory.batch-optimization.json --max-group-size 4 --max-candidates 3 \
   --model-turn-budget 60 --tool-call-budget 48
-ldp replay-tool-workflow-batch-optimization "$episode" "$baseline" "$training" "$holdout" \
+decisiongraph replay-tool-workflow-batch-optimization "$episode" "$baseline" "$training" "$holdout" \
   inventory.batch-optimization.json --max-group-size 4 --max-candidates 3 \
   --model-turn-budget 60 --tool-call-budget 48 --selected-out inventory.grouped.workflow.json
 ```
@@ -903,17 +903,17 @@ with five for the sequential program.
 
 ### Bind a decision graph as a tool
 
-A `graph` tool declares an `ldp.graph.v2` document, a selected `output`, and a
+A `graph` tool declares an `decisiongraph.graph.v2` document, a selected `output`, and a
 model-visible `description`. The model receives the description and the graph's
-typed parameter names. LDP evaluates the graph locally and returns the selected
+typed parameter names. DecisionGraph evaluates the graph locally and returns the selected
 number, boolean, or string. Graph tools accept up to 128 nodes and 64 KiB of
 graph JSON. Invalid arguments, evaluation errors, and oversized result strings
 produce typed tool failures that count against the episode's budget.
 
 ```sh
-ldp tool-run examples/quote.graph-tool.episode.json quote.trace.json \
+decisiongraph tool-run examples/quote.graph-tool.episode.json quote.trace.json \
   --fixture examples/quote.graph-tool.fixture.json
-ldp replay-tools examples/quote.graph-tool.episode.json quote.trace.json
+decisiongraph replay-tools examples/quote.graph-tool.episode.json quote.trace.json
 ```
 
 The quote graph computes a total of 39 for four units, a membership discount,
@@ -924,8 +924,8 @@ against that binding before inserting a historical example.
 `tool-bind-graph` can attach a standalone or compiled graph to another episode.
 
 ```sh
-ldp compile-modules examples/shared.modules.json score.graph.json
-ldp tool-bind-graph examples/quote.graph-tool.episode.json score.graph.json with-score.episode.json \
+decisiongraph compile-modules examples/shared.modules.json score.graph.json
+decisiongraph tool-bind-graph examples/quote.graph-tool.episode.json score.graph.json with-score.episode.json \
   --name score --graph-output score --description 'Compute the score for x and y.'
 ```
 
@@ -966,7 +966,7 @@ import json
 from contextlib import aclosing
 from pathlib import Path
 
-from ldp.tooling import (
+from decisiongraph.tooling import (
     ToolEpisode,
     ToolFixture,
     ToolFixtureProgress,
@@ -997,9 +997,9 @@ print(asyncio.run(catalog()))
 ### Search offline tool branches
 
 ```sh
-ldp tool-search examples/catalog.tool-episode.json \
+decisiongraph tool-search examples/catalog.tool-episode.json \
   examples/catalog.tool-search-fixtures.json examples/catalog.tool-search.json search.json
-ldp replay-tool-search examples/catalog.tool-episode.json \
+decisiongraph replay-tool-search examples/catalog.tool-episode.json \
   examples/catalog.tool-search-fixtures.json examples/catalog.tool-search.json search.json
 ```
 
@@ -1010,7 +1010,7 @@ tools. Beam selection ranks by descending score and then lexical path. Reports
 record candidate evaluations, prune decisions, and the chosen completed
 transcript. Replay checks the entire report against the original inputs.
 
-Use `ldp.tool-search.v3` with `strategy: "branch_and_bound"` to prioritize
+Use `decisiongraph.tool-search.v3` with `strategy: "branch_and_bound"` to prioritize
 captured branches by their remaining score upper bounds. This mode accepts
 integer candidate increments from −1,000,000,000 to 1,000,000,000. Reward
 tools, when configured, must be lookup tools with integer entries in the
@@ -1022,11 +1022,11 @@ branch only when its ceiling is strictly below the best completed score.
 Equal scores use the full lexical path as the tie breaker.
 
 ```sh
-ldp tool-search examples/catalog.tool-episode.json \
+decisiongraph tool-search examples/catalog.tool-episode.json \
   examples/catalog.tool-bounded-search-fixtures.json examples/catalog.tool-bounded-search.json bounded.json
-ldp replay-tool-search examples/catalog.tool-episode.json \
+decisiongraph replay-tool-search examples/catalog.tool-episode.json \
   examples/catalog.tool-bounded-search-fixtures.json examples/catalog.tool-bounded-search.json bounded.json
-ldp tool-search examples/catalog.tool-episode.json \
+decisiongraph tool-search examples/catalog.tool-episode.json \
   examples/catalog.tool-bounded-search-fixtures.json examples/catalog.tool-bounded-cost.json limited.json
 ```
 
@@ -1047,12 +1047,12 @@ After recording the six-kit quote above, use a scratch SQLite file to teach
 the episode and run a separate eight-kit request.
 
 ```sh
-ldp memory-learn catalog.memory.sqlite3 examples/catalog.tool-episode.json \
+decisiongraph memory-learn catalog.memory.sqlite3 examples/catalog.tool-episode.json \
   catalog.trace.json examples/catalog.tool-feedback.json
-ldp memory-search catalog.memory.sqlite3 examples/catalog.heldout.tool-episode.json
-ldp tool-run examples/catalog.heldout.tool-episode.json heldout.trace.json \
+decisiongraph memory-search catalog.memory.sqlite3 examples/catalog.heldout.tool-episode.json
+decisiongraph tool-run examples/catalog.heldout.tool-episode.json heldout.trace.json \
   --memory catalog.memory.sqlite3 --fixture examples/catalog.heldout.tool-fixture.json
-ldp replay-tools examples/catalog.heldout.tool-episode.json heldout.trace.json \
+decisiongraph replay-tools examples/catalog.heldout.tool-episode.json heldout.trace.json \
   --memory catalog.memory.sqlite3
 ```
 
@@ -1061,7 +1061,7 @@ and returns `The total is 96.` after two local tool calls. It uses 8 as the
 quantity and looks up the current price. The historical example is the
 six-kit quote for 72.
 
-A feedback file uses `ldp.tool-feedback.v2`, a stable `id`, a finite `reward`
+A feedback file uses `decisiongraph.tool-feedback.v2`, a stable `id`, a finite `reward`
 between -1 and 1, and an optional `expected_final` string. Positive feedback
 with a reference answer requires an exact text match. `memory-learn` replays
 the transcript before updating SQLite. It accepts completed episodes and stores
@@ -1078,16 +1078,16 @@ evaluation with the same cases preserves the original ratings, including
 when a larger cache supplies the same replies.
 
 ```sh
-ldp memory-learn-evaluation inventory.memory.sqlite3 json-inventory.native-suite.json \
+decisiongraph memory-learn-evaluation inventory.memory.sqlite3 json-inventory.native-suite.json \
   json-inventory.reply-cache.json json-inventory.native-report.json
-ldp memory-search inventory.memory.sqlite3 examples/inventory.workflow-episode.json
-ldp memory-learn-evaluation inventory.memory.sqlite3 json-inventory.native-suite.json \
+decisiongraph memory-search inventory.memory.sqlite3 examples/inventory.workflow-episode.json
+decisiongraph memory-learn-evaluation inventory.memory.sqlite3 json-inventory.native-suite.json \
   json-inventory.reply-cache.json json-inventory.native-report.json
 ```
 
 These commands use the three JSON inventory cases exported earlier. The
 first import saves three ratings. The same report then yields zero added
-ratings. In Python, `ldp.tooling.memory_evaluation.learn_tool_evaluation`
+ratings. In Python, `decisiongraph.tooling.memory_evaluation.learn_tool_evaluation`
 returns a receipt with the evaluation, case, and demonstration fingerprints.
 
 For a staged prompt search, learn from the selected prompt at the training
@@ -1100,11 +1100,11 @@ settings=examples/catalog.prompt-search.json
 train=examples/catalog.training.tool-suite.json
 holdout=examples/catalog.holdout.tool-suite.json
 replies=examples/catalog.tool-reply-cache.json
-ldp prompt-search-stage "$settings" "$train" "$holdout" "$replies" memory.training.json \
+decisiongraph prompt-search-stage "$settings" "$train" "$holdout" "$replies" memory.training.json \
   --max-new-cases 6
-ldp memory-learn-prompt-training prompt.memory.sqlite3 "$settings" "$train" "$holdout" \
+decisiongraph memory-learn-prompt-training prompt.memory.sqlite3 "$settings" "$train" "$holdout" \
   "$replies" memory.training.json
-ldp memory-search prompt.memory.sqlite3 examples/catalog.heldout.tool-episode.json
+decisiongraph memory-search prompt.memory.sqlite3 examples/catalog.heldout.tool-episode.json
 ```
 
 The catalog checkpoint freezes `use-catalog` after six training cases. The
@@ -1127,20 +1127,20 @@ after the memory database changes. Supplying `--memory` during replay also
 checks whether the original selection can be reproduced from that database.
 
 For offline embedding retrieval, pass a fixed table to `memory-search` or
-`tool-run --fixture`. The table uses `ldp.tool-memory-embeddings.v1` with an
+`tool-run --fixture`. The table uses `decisiongraph.tool-memory-embeddings.v1` with an
 encoder `model` identifier, 1 to 128 `dimensions`, and up to 1,024 `vectors`.
 Each row has `input_sha256` and a nonzero `vector` of signed integers from
 −32,767 through 32,767. Generate each key with
-`ldp.tooling.memory_input_fingerprint` on the ordered user messages, or hash
+`decisiongraph.tooling.memory_input_fingerprint` on the ordered user messages, or hash
 their compact ASCII JSON array. Use the same encoder and quantization for
 history and queries. The command loads vectors from the table without invoking
 an encoder.
 
 ```sh
-ldp tool-run examples/catalog.heldout.tool-episode.json semantic.trace.json \
+decisiongraph tool-run examples/catalog.heldout.tool-episode.json semantic.trace.json \
   --memory catalog.memory.sqlite3 --memory-embeddings examples/catalog.memory-embeddings.json \
   --fixture examples/catalog.heldout.tool-fixture.json
-ldp replay-tools examples/catalog.heldout.tool-episode.json semantic.trace.json \
+decisiongraph replay-tools examples/catalog.heldout.tool-episode.json semantic.trace.json \
   --memory catalog.memory.sqlite3 --memory-embeddings examples/catalog.memory-embeddings.json
 ```
 
@@ -1161,14 +1161,14 @@ The catalog example trains on quantities 4 and 12 and reserves quantities 8
 and 3 for evaluation of the frozen baseline and winning instruction.
 
 ```sh
-ldp tool-evaluate examples/catalog.training.tool-suite.json \
+decisiongraph tool-evaluate examples/catalog.training.tool-suite.json \
   examples/catalog.tool-reply-cache.json baseline.report.json
-ldp replay-tool-evaluation examples/catalog.training.tool-suite.json baseline.report.json \
+decisiongraph replay-tool-evaluation examples/catalog.training.tool-suite.json baseline.report.json \
   --fixtures examples/catalog.tool-reply-cache.json
-ldp prompt-search examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
+decisiongraph prompt-search examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
   examples/catalog.holdout.tool-suite.json examples/catalog.tool-reply-cache.json search.report.json \
   --workers 2 --max-in-flight 4
-ldp replay-prompt-search examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
+decisiongraph replay-prompt-search examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
   examples/catalog.holdout.tool-suite.json search.report.json --fixtures examples/catalog.tool-reply-cache.json
 ```
 
@@ -1199,11 +1199,11 @@ settings=examples/catalog.prompt-search.json
 train=examples/catalog.training.tool-suite.json
 holdout=examples/catalog.holdout.tool-suite.json
 replies=examples/catalog.tool-reply-cache.json
-ldp prompt-search-stage "$settings" "$train" "$holdout" "$replies" search.checkpoint.json \
+decisiongraph prompt-search-stage "$settings" "$train" "$holdout" "$replies" search.checkpoint.json \
   --max-new-cases 6
-ldp prompt-search-stage "$settings" "$train" "$holdout" "$replies" search.checkpoint.json \
+decisiongraph prompt-search-stage "$settings" "$train" "$holdout" "$replies" search.checkpoint.json \
   --resume --max-new-cases 4 --workers 2
-ldp replay-prompt-search-stage "$settings" "$train" "$holdout" "$replies" search.checkpoint.json \
+decisiongraph replay-prompt-search-stage "$settings" "$train" "$holdout" "$replies" search.checkpoint.json \
   --report resumed.search.json
 cmp search.report.json resumed.search.json
 ```
@@ -1214,7 +1214,7 @@ A process interruption can discard the unfinished portion of the current
 trial. Once the search is complete, `replay-prompt-search-stage --report`
 writes the same report as a single `prompt-search` invocation.
 
-An `ldp.tool-suite.v2` document contains 1 to 32 cases with unique episode IDs.
+An `decisiongraph.tool-suite.v2` document contains 1 to 32 cases with unique episode IDs.
 Each case provides a tool episode and its expected final string. A match
 requires completion and exact text equality. Use `expected_tools` to also
 require an exact sequence of successful tool calls. Use `expected_calls` to
@@ -1225,7 +1225,7 @@ dispatched tools. The report records model attempts,
 model errors, dispatched tools, tool errors, and each stopping reason. Every
 case contributes to the accuracy denominator, including exhausted budgets.
 
-The `ldp.tool-reply-cache.v2` file maps effective episode hashes to fixture
+The `decisiongraph.tool-reply-cache.v2` file maps effective episode hashes to fixture
 tapes. All attempts in each tape carry the expected request hash. The tape
 includes recorded errors and keeps failed attempts in order when requests repeat.
 The evaluator requires a complete matching tape for every measured episode.
@@ -1240,11 +1240,11 @@ Changing the suite, reply cache, saved transcript, or score causes replay to
 fail. A successful stage atomically replaces the checkpoint.
 
 ```sh
-ldp tool-evaluate-stage examples/catalog.training.tool-suite.json \
+decisiongraph tool-evaluate-stage examples/catalog.training.tool-suite.json \
   examples/catalog.tool-reply-cache.json evaluation.checkpoint.json
-ldp tool-evaluate-stage examples/catalog.training.tool-suite.json \
+decisiongraph tool-evaluate-stage examples/catalog.training.tool-suite.json \
   examples/catalog.tool-reply-cache.json evaluation.checkpoint.json --resume
-ldp replay-tool-evaluation-stage examples/catalog.training.tool-suite.json \
+decisiongraph replay-tool-evaluation-stage examples/catalog.training.tool-suite.json \
   examples/catalog.tool-reply-cache.json evaluation.checkpoint.json --report baseline.report.json
 ```
 
@@ -1272,10 +1272,10 @@ After selection, the evaluator scores only the frozen baseline and selected
 prompt on held-out cases.
 
 ```sh
-ldp prompt-optimize examples/catalog.prompt-utility.graph.json \
+decisiongraph prompt-optimize examples/catalog.prompt-utility.graph.json \
   examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
   examples/catalog.holdout.tool-suite.json examples/catalog.tool-reply-cache.json objective.report.json
-ldp replay-prompt-optimization examples/catalog.prompt-utility.graph.json \
+decisiongraph replay-prompt-optimization examples/catalog.prompt-utility.graph.json \
   examples/catalog.prompt-search.json examples/catalog.training.tool-suite.json \
   examples/catalog.holdout.tool-suite.json examples/catalog.tool-reply-cache.json objective.report.json
 ```
@@ -1299,11 +1299,11 @@ settings=examples/catalog.prompt-search.json
 train=examples/catalog.training.tool-suite.json
 holdout=examples/catalog.holdout.tool-suite.json
 replies=examples/catalog.tool-reply-cache.json
-ldp prompt-optimize-stage "$graph" "$settings" "$train" "$holdout" "$replies" objective.checkpoint.json \
+decisiongraph prompt-optimize-stage "$graph" "$settings" "$train" "$holdout" "$replies" objective.checkpoint.json \
   --max-new-cases 6
-ldp prompt-optimize-stage "$graph" "$settings" "$train" "$holdout" "$replies" objective.checkpoint.json \
+decisiongraph prompt-optimize-stage "$graph" "$settings" "$train" "$holdout" "$replies" objective.checkpoint.json \
   --resume --max-new-cases 2
-ldp replay-prompt-optimization-stage "$graph" "$settings" "$train" "$holdout" "$replies" \
+decisiongraph replay-prompt-optimization-stage "$graph" "$settings" "$train" "$holdout" "$replies" \
   objective.checkpoint.json --report resumed.objective.json
 cmp objective.report.json resumed.objective.json
 ```
@@ -1320,11 +1320,11 @@ settings=examples/catalog.prompt-search.json
 train=examples/catalog.training.tool-suite.json
 holdout=examples/catalog.holdout.tool-suite.json
 replies=examples/catalog.tool-reply-cache.json
-ldp prompt-review-holdout "$settings" "$train" "$holdout" "$replies" \
+decisiongraph prompt-review-holdout "$settings" "$train" "$holdout" "$replies" \
   search.report.json holdout.review.json
-ldp replay-prompt-holdout-review "$settings" "$train" "$holdout" "$replies" \
+decisiongraph replay-prompt-holdout-review "$settings" "$train" "$holdout" "$replies" \
   search.report.json holdout.review.json
-ldp prompt-review-holdout "$settings" "$train" "$holdout" "$replies" \
+decisiongraph prompt-review-holdout "$settings" "$train" "$holdout" "$replies" \
   objective.report.json objective.review.json --graph examples/catalog.prompt-utility.graph.json
 ```
 
@@ -1350,10 +1350,10 @@ settings=quote-demo/settings.json
 train=quote-demo/training.json
 holdout=quote-demo/holdout.json
 replies=quote-demo/replies.json
-ldp prompt-search "$settings" "$train" "$holdout" "$replies" quote-demo/search.json
-ldp prompt-review-holdout "$settings" "$train" "$holdout" "$replies" \
+decisiongraph prompt-search "$settings" "$train" "$holdout" "$replies" quote-demo/search.json
+decisiongraph prompt-review-holdout "$settings" "$train" "$holdout" "$replies" \
   quote-demo/search.json quote-demo/review.json
-ldp replay-prompt-holdout-review "$settings" "$train" "$holdout" "$replies" \
+decisiongraph replay-prompt-holdout-review "$settings" "$train" "$holdout" "$replies" \
   quote-demo/search.json quote-demo/review.json
 ```
 
@@ -1377,15 +1377,15 @@ python examples/record_json_quote_prompts.py quote-holdout --split holdout
 settings=quote-train/settings.json
 train=quote-train/training.json
 holdout=quote-train/holdout.json
-ldp prompt-search-stage "$settings" "$train" "$holdout" quote-train/replies.json \
+decisiongraph prompt-search-stage "$settings" "$train" "$holdout" quote-train/replies.json \
   quote.training.json --max-new-cases 2
-ldp tool-reply-cache-merge quote.expanded-cache.json \
+decisiongraph tool-reply-cache-merge quote.expanded-cache.json \
   quote-train/replies.json quote-holdout/replies.json
-ldp prompt-search-extend-cache "$settings" "$train" "$holdout" quote-train/replies.json \
+decisiongraph prompt-search-extend-cache "$settings" "$train" "$holdout" quote-train/replies.json \
   quote.expanded-cache.json quote.training.json quote.extended.json
-ldp prompt-search-stage "$settings" "$train" "$holdout" quote.expanded-cache.json \
+decisiongraph prompt-search-stage "$settings" "$train" "$holdout" quote.expanded-cache.json \
   quote.extended.json --resume --max-new-cases 2
-ldp replay-prompt-search-stage "$settings" "$train" "$holdout" quote.expanded-cache.json \
+decisiongraph replay-prompt-search-stage "$settings" "$train" "$holdout" quote.expanded-cache.json \
   quote.extended.json --report quote.expanded-report.json
 cmp quote-demo/search.json quote.expanded-report.json
 ```
@@ -1402,14 +1402,14 @@ triggered it, and the source evidence binds their trace hashes. The shared
 baseline instruction stays verbatim at the start of every candidate.
 
 ```sh
-ldp tool-evaluate examples/catalog.training.tool-suite.json \
+decisiongraph tool-evaluate examples/catalog.training.tool-suite.json \
   examples/catalog.tool-reply-cache.json history.json
-ldp prompt-propose examples/catalog.prompt-repair.json examples/catalog.training.tool-suite.json \
+decisiongraph prompt-propose examples/catalog.prompt-repair.json examples/catalog.training.tool-suite.json \
   history.json examples/catalog.tool-reply-cache.json proposals.json
-ldp prompt-repair examples/catalog.prompt-repair.json examples/catalog.training.tool-suite.json \
+decisiongraph prompt-repair examples/catalog.prompt-repair.json examples/catalog.training.tool-suite.json \
   history.json examples/catalog.tool-reply-cache.json examples/catalog.holdout.tool-suite.json \
   examples/catalog.prompt-repair-replies.json repair.json
-ldp replay-prompt-repair examples/catalog.prompt-repair.json examples/catalog.training.tool-suite.json \
+decisiongraph replay-prompt-repair examples/catalog.prompt-repair.json examples/catalog.training.tool-suite.json \
   history.json examples/catalog.tool-reply-cache.json examples/catalog.holdout.tool-suite.json \
   examples/catalog.prompt-repair-replies.json repair.json
 ```
@@ -1446,8 +1446,8 @@ For a caller-selected server that supports text messages and function tools,
 set the episode's `model` to a model served at the selected base URL.
 
 ```sh
-ldp tool-run episode.json conversation.trace.json --base-url "$LDP_MODEL_BASE_URL" \
-  --api-key-env LDP_MODEL_API_KEY
+decisiongraph tool-run episode.json conversation.trace.json --base-url "$DecisionGraph_MODEL_BASE_URL" \
+  --api-key-env DecisionGraph_MODEL_API_KEY
 ```
 
 The transport appends `/chat/completions` to the explicit base URL and

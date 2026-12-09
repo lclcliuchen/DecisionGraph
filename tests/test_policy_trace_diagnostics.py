@@ -3,11 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from ldp.decision import DecisionGraph
-from ldp.formats import decode, encode
-from ldp.policy import CategoricalPolicy, PolicyEnvironment
-from ldp.policy_trace_corpus import PolicyTraceCorpus, main
-from ldp.values import FormatError
+from decisiongraph.decision import DecisionGraph
+from decisiongraph.formats import decode, encode
+from decisiongraph.policy import CategoricalPolicy, PolicyEnvironment
+from decisiongraph.policy_trace_corpus import PolicyTraceCorpus, main
+from decisiongraph.values import FormatError
 
 _MANIFEST = Path(__file__).resolve().parents[1] / "examples/service.policy-batch.json"
 

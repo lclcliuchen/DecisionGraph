@@ -3,7 +3,7 @@ from fractions import Fraction
 
 import pytest
 
-from ldp import (
+from decisiongraph import (
     Case,
     FormatError,
     LiteralFitCheckpoint,
@@ -20,7 +20,7 @@ from ldp import (
 
 def _graph(*, direction=1):
     return {
-        "schema": "ldp.graph.v2",
+        "schema": "decisiongraph.graph.v2",
         "nodes": [
             {"id": "offset", "op": "literal", "value": 0},
             {"id": "direction", "op": "literal", "value": direction},
@@ -35,7 +35,7 @@ def _settings(cost_weight=2, success_weight=1, *, cost_kind="mean_squared_error"
     if cost_kind == "huber":
         cost["delta"] = 1
     return {
-        "schema": "ldp.literal-fit.v2",
+        "schema": "decisiongraph.literal-fit.v2",
         "bounds": {"offset": {"lower": -8, "upper": 8}},
         "iterations": 4,
         "learning_rate": 0.25,
@@ -195,7 +195,7 @@ def test_fixed_regime_search_reuses_weighted_training_and_holdout_metrics():
     training = _training()
     holdout = [_case("held", cost=2, success=True)]
     settings = _settings(cost_kind="huber")
-    sweep = {"schema": "ldp.sweep.v2", "literals": {"direction": [1]}}
+    sweep = {"schema": "decisiongraph.sweep.v2", "literals": {"direction": [1]}}
     args = graph, training, settings, sweep
     fitted = search_literal_fits(*args, holdout=holdout)
     assert fitted.selected_index == 1
