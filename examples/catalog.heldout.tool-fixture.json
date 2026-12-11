@@ -2,7 +2,7 @@
   "schema": "decisiongraph.tool-fixture.v2",
   "steps": [
     {
-      "request_sha256": "46a86c48b8732cead2641bd8648c87d655e35ac4b0af42d5f29aa012c3181405",
+      "request_sha256": "9fef748db3ce296ee68b353e42f37ad2e157e71ab9201e0b4019ace45f9f5a7f",
       "reply": {
         "finish_reason": "tool_calls",
         "message": {
@@ -12,14 +12,17 @@
             {
               "id": "call-price",
               "type": "function",
-              "function": {"name": "unit_price", "arguments": "{\"key\":\"starter-kit\"}"}
+              "function": {
+                "name": "unit_price",
+                "arguments": "{\"key\":\"starter-kit\"}"
+              }
             }
           ]
         }
       }
     },
     {
-      "request_sha256": "0c61b1e05e59adc7098bb9e41ff4dcafe97981780b36e41d0f381c8ed31260a7",
+      "request_sha256": "d0a652c36721c303dde12ed10f5451f180cb1b32134c05a72dbb85d5bdfebd32",
       "reply": {
         "finish_reason": "tool_calls",
         "message": {
@@ -29,15 +32,24 @@
             {
               "id": "call-total",
               "type": "function",
-              "function": {"name": "multiply", "arguments": "{\"left\":12,\"right\":8}"}
+              "function": {
+                "name": "multiply",
+                "arguments": "{\"left\":12,\"right\":8}"
+              }
             }
           ]
         }
       }
     },
     {
-      "request_sha256": "d2a4b8b02b83a481c6ce0b6feb7c42e02cbd76818ef663fb001e480fdbdc9bfe",
-      "reply": {"finish_reason": "stop", "message": {"role": "assistant", "content": "The total is 96."}}
+      "request_sha256": "32152b6ddba09d0fec87f64c741bddae65d331cc38d588f9e1f5b4de6fecb571",
+      "reply": {
+        "finish_reason": "stop",
+        "message": {
+          "role": "assistant",
+          "content": "The total is 96."
+        }
+      }
     }
   ]
 }
