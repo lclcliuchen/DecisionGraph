@@ -1,4 +1,4 @@
-"""Language Decision Processes v2, a local decision experiment runner."""
+"""DecisionGraph, a local decision experiment runner."""
 
 from .adaptive import (
     AdaptivePolicyReport,
