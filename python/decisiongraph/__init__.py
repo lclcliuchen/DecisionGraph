@@ -1,5 +1,7 @@
 """DecisionGraph, a local decision experiment runner."""
 
+__version__ = "2.0.0"
+
 from .adaptive import (
     AdaptivePolicyReport,
     AdaptivePolicySettings,
@@ -115,6 +117,7 @@ from .tuning import HoldoutResult, SweepResult, Trial, tune_literals
 from .values import FormatError, Kind, Value
 
 __all__ = [
+    "__version__",
     "AdaptivePolicyReport",
     "AdaptivePolicySettings",
     "Case",

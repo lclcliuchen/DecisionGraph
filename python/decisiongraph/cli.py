@@ -12,6 +12,7 @@ from pathlib import Path
 from stat import S_ISREG
 from typing import Protocol
 
+from . import __version__
 from .adaptive import (
     AdaptivePolicySettings,
     solve_adaptive_policy,
@@ -175,6 +176,9 @@ _MAX_TOOL_DOCUMENT_BYTES = 32 * 1024 * 1024
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="decisiongraph", description="Evaluate local decision graphs"
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
     )
     commands = parser.add_subparsers(dest="command", required=True)
     _decision_parsers(commands.add_parser)
