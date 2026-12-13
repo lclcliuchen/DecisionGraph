@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from functools import lru_cache
 from collections.abc import Mapping
 from enum import StrEnum
 from types import MappingProxyType
@@ -23,8 +24,13 @@ class Kind(StrEnum):
     LABEL = "label"
 
 
+@lru_cache(maxsize=8192)
+def _is_name(value: str) -> bool:
+    return _NAME.fullmatch(value) is not None
+
+
 def identifier(value: object, where: str) -> str:
-    if not isinstance(value, str) or not _NAME.fullmatch(value):
+    if not isinstance(value, str) or not _is_name(value):
         raise FormatError(f"{where} must be a name such as 'total-cost'")
     return value
 
