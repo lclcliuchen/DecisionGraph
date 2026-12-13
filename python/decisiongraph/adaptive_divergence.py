@@ -109,7 +109,8 @@ def adaptive_action_divergence(
         _MAX_TRANSITION_TERMS,
     )
     environment = baseline.environment
-    if environment.fingerprint != candidate.environment.fingerprint:
+    environment_fingerprint = environment.fingerprint
+    if environment_fingerprint != candidate.environment.fingerprint:
         raise ReplayMismatch("adaptive plans have different environment fingerprints")
     horizon = baseline.plan.horizon
     if horizon != candidate.plan.horizon:
@@ -137,7 +138,7 @@ def adaptive_action_divergence(
 
     return {
         "schema": "decisiongraph.adaptive-action-divergence.v2",
-        "environment_sha256": environment.fingerprint,
+        "environment_sha256": environment_fingerprint,
         "baseline_policy_sha256": baseline.fingerprint,
         "candidate_policy_sha256": candidate.fingerprint,
         "horizon": horizon,
