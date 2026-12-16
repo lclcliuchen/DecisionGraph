@@ -61,14 +61,25 @@ def fields(
     value: object,
     where: str,
     *,
-    required: set[str],
+    required: set[str] | frozenset[str],
     optional: Iterable[str] = (),
 ) -> dict[str, Any]:
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
         raise FormatError(f"{where} must be an object")
-    if missing := required - value.keys():
+    keys = value.keys()
+    if optional:
+        if missing := required - keys:
+            raise FormatError(f"{where} is missing fields: {', '.join(sorted(missing))}")
+        if unknown := keys - required - set(optional):
+            raise FormatError(
+                f"{where} contains unknown fields: {', '.join(sorted(unknown))}"
+            )
+        return value
+    if keys == required:
+        return value
+    if missing := required - keys:
         raise FormatError(f"{where} is missing fields: {', '.join(sorted(missing))}")
-    if unknown := value.keys() - required - set(optional):
+    if unknown := keys - required:
         raise FormatError(
             f"{where} contains unknown fields: {', '.join(sorted(unknown))}"
         )

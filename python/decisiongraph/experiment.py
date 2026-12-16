@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from .decision import DecisionGraph
 from .records import Case, Trace, validate_expectations
-from .values import FormatError, Value, kind_of
+from .values import FormatError, Value
 
 
 class ReplayMismatchError(ValueError):
@@ -25,7 +25,9 @@ def run_case(graph: DecisionGraph, case: Case) -> Trace:
 
 
 def _same(left: Value, right: Value) -> bool:
-    return kind_of(left) == kind_of(right) and left == right
+    if isinstance(left, (bool, str)) or isinstance(right, (bool, str)):
+        return type(left) is type(right) and left == right
+    return left == right
 
 
 def _matches_expected(

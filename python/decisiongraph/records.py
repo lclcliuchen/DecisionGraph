@@ -16,6 +16,12 @@ from .values import FormatError, Value, identifier, kind_of, scalar, scalar_fiel
 
 TRACE_SCHEMA = "decisiongraph.trace.v2"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_CASE_FIELDS = frozenset({"id", "inputs"})
+_CASE_OPTIONAL = frozenset({"expected"})
+_TRACE_FIELDS = frozenset(
+    {"schema", "graph_sha256", "case", "steps", "outputs"}
+)
+_STEP_FIELDS = frozenset({"node", "value"})
 
 
 def record_id(value: object) -> str:
@@ -32,7 +38,7 @@ class Case:
 
     @classmethod
     def from_dict(cls, value: object) -> Case:
-        row = fields(value, "case", required={"id", "inputs"}, optional={"expected"})
+        row = fields(value, "case", required=_CASE_FIELDS, optional=_CASE_OPTIONAL)
         return cls(
             record_id(row["id"]),
             scalar_fields(row["inputs"], "inputs"),
@@ -59,11 +65,7 @@ class Trace:
 
     @classmethod
     def from_dict(cls, value: object) -> Trace:
-        row = fields(
-            value,
-            "trace",
-            required={"schema", "graph_sha256", "case", "steps", "outputs"},
-        )
+        row = fields(value, "trace", required=_TRACE_FIELDS)
         if row["schema"] != TRACE_SCHEMA:
             raise FormatError(f"trace schema must be {TRACE_SCHEMA!r}")
         digest = row["graph_sha256"]
@@ -74,7 +76,7 @@ class Trace:
         names: set[str] = set()
         steps: list[Step] = []
         for raw in row["steps"]:
-            step = fields(raw, "step", required={"node", "value"})
+            step = fields(raw, "step", required=_STEP_FIELDS)
             name = identifier(step["node"], "step.node")
             if name in names:
                 raise FormatError(f"duplicate trace node {name!r}")

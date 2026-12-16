@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from decisiongraph.cli import main
-from decisiongraph.formats import decode, encode
+from decisiongraph.formats import decode, encode, fields
 from decisiongraph.tooling.json_answer import JsonAnswerContract, JsonAnswerIssue
 from decisiongraph.values import FormatError, number
 
@@ -78,3 +78,22 @@ def test_policy_solve_keeps_existing_report_when_a_settings_exponent_overflows(
     assert not rejected.out
     assert report.read_bytes() == b"previously published result\n"
     assert not list(tmp_path.glob(".decisiongraph-trace-*"))
+
+
+def test_fields_fast_paths_keep_validation_messages():
+    required = frozenset({"a", "b"})
+    row = {"a": 1, "b": 2}
+    assert fields(row, "row", required=required) is row
+    with pytest.raises(FormatError, match="missing fields: b"):
+        fields({"a": 1}, "row", required=required)
+    with pytest.raises(FormatError, match="unknown fields: c"):
+        fields({"a": 1, "b": 2, "c": 3}, "row", required=required)
+    with pytest.raises(FormatError, match="unknown fields: c"):
+        fields(
+            {"a": 1, "c": 3},
+            "row",
+            required=frozenset({"a"}),
+            optional=("b",),
+        )
+    with pytest.raises(FormatError, match="must be an object"):
+        fields({1: 2}, "row", required=required)
