@@ -28,6 +28,7 @@ from .doubly_robust import (
 )
 from .experiment import run_case, score_traces, verify_trace
 from .formats import decode, encode
+from .trace_diff import compare_traces
 from .gradient_report import GradientRequest, evaluate_gradient, verify_gradient_report
 from .literal_fit import fit_literals, verify_literal_fit
 from .literal_fit_checkpoint import (
@@ -232,6 +233,14 @@ def _decision_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     )
     score.add_argument("--abs-tol", type=float, default=0.0)
     score.add_argument("--rel-tol", type=float, default=0.0)
+    compare_trace_files = add_parser(
+        "compare-traces", help="compare two decision trace files by case ID"
+    )
+    compare_trace_files.add_argument("baseline", type=Path)
+    compare_trace_files.add_argument("candidate", type=Path)
+    compare_trace_files.add_argument(
+        "--details", action="store_true", help="include changed output values"
+    )
     tune = add_parser("tune", help="compare typed literal settings on local cases")
     tune.add_argument("graph", type=Path)
     tune.add_argument("cases", type=Path)
@@ -253,6 +262,7 @@ def _decision_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     run.set_defaults(handler=_graph_run)
     replay.set_defaults(handler=_graph_replay)
     score.set_defaults(handler=_graph_score)
+    compare_trace_files.set_defaults(handler=_graph_compare_traces)
     tune.set_defaults(handler=_graph_tune)
 
 
@@ -3116,6 +3126,12 @@ def _graph_score(command: argparse.Namespace) -> Mapping[str, object]:
     if graph is None:
         return scores
     return {**scores, "verified_graph_sha256": graph.fingerprint}
+
+
+def _graph_compare_traces(command: argparse.Namespace) -> dict[str, object]:
+    return compare_traces(
+        command.baseline, command.candidate, details=command.details
+    )
 
 
 def _graph_tune(command: argparse.Namespace) -> dict[str, object]:

@@ -96,6 +96,7 @@ from .policy_training import (
     verify_policy_training,
 )
 from .records import Case, Trace
+from .trace_diff import compare_traces
 from .rollout import (
     Episode,
     EpisodeTrace,
@@ -179,6 +180,7 @@ __all__ = [
     "TrustRegionReport",
     "TrustRegionSettings",
     "Value",
+    "compare_traces",
     "complete_literal_fit",
     "directional_derivatives",
     "evaluate_doubly_robust",

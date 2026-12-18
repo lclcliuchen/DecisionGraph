@@ -17,6 +17,18 @@ apply only to labels. Replay checks the recorded outputs and node values
 exactly. It cannot establish whether the original case inputs or labels
 were edited together with the trace.
 
+### Compare two trace files
+
+Use `compare-traces` to compare recorded cases, outputs and step sequences
+between two trace files without replaying a graph. Cases match by ID; the
+report lists added and removed case IDs, changed cases with changed, added
+or removed output names, and whether steps differ. `--details` adds the
+differing output values and step counts.
+
+```sh
+decisiongraph compare-traces baseline.trace.jsonl candidate.trace.jsonl --details
+```
+
 ## Graph and record formats
 
 A graph object uses the `decisiongraph.graph.v2` schema. It contains a `nodes` array and an `outputs` map from result names to node IDs. References can point forward or backward in the array as long as the graph has no cycles. The compiler checks arity and scalar types before any cases are evaluated.
