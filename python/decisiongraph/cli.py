@@ -29,6 +29,7 @@ from .doubly_robust import (
 from .experiment import run_case, score_traces, verify_trace
 from .formats import decode, encode
 from .trace_diff import compare_traces
+from .trace_summary import summarize_traces
 from .gradient_report import GradientRequest, evaluate_gradient, verify_gradient_report
 from .literal_fit import fit_literals, verify_literal_fit
 from .literal_fit_checkpoint import (
@@ -241,6 +242,10 @@ def _decision_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     compare_trace_files.add_argument(
         "--details", action="store_true", help="include changed output values"
     )
+    summarize_trace_files = add_parser(
+        "summarize-traces", help="summarize recorded outputs and step counts"
+    )
+    summarize_trace_files.add_argument("trace", type=Path)
     tune = add_parser("tune", help="compare typed literal settings on local cases")
     tune.add_argument("graph", type=Path)
     tune.add_argument("cases", type=Path)
@@ -263,6 +268,7 @@ def _decision_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     replay.set_defaults(handler=_graph_replay)
     score.set_defaults(handler=_graph_score)
     compare_trace_files.set_defaults(handler=_graph_compare_traces)
+    summarize_trace_files.set_defaults(handler=_graph_summarize_traces)
     tune.set_defaults(handler=_graph_tune)
 
 
@@ -3132,6 +3138,10 @@ def _graph_compare_traces(command: argparse.Namespace) -> dict[str, object]:
     return compare_traces(
         command.baseline, command.candidate, details=command.details
     )
+
+
+def _graph_summarize_traces(command: argparse.Namespace) -> dict[str, object]:
+    return summarize_traces(command.trace)
 
 
 def _graph_tune(command: argparse.Namespace) -> dict[str, object]:

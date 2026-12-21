@@ -29,6 +29,17 @@ differing output values and step counts.
 decisiongraph compare-traces baseline.trace.jsonl candidate.trace.jsonl --details
 ```
 
+### Summarize trace files
+
+Use `summarize-traces` to report case and labeled-case counts, graph
+fingerprints, total/minimum/maximum step counts, and per-output value kinds.
+Numeric outputs include their minimum, maximum and mean; label outputs include
+their distinct value count. No graph is loaded or re-evaluated.
+
+```sh
+decisiongraph summarize-traces admission.trace.jsonl
+```
+
 ## Graph and record formats
 
 A graph object uses the `decisiongraph.graph.v2` schema. It contains a `nodes` array and an `outputs` map from result names to node IDs. References can point forward or backward in the array as long as the graph has no cycles. The compiler checks arity and scalar types before any cases are evaluated.

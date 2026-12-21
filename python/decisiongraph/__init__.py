@@ -97,6 +97,7 @@ from .policy_training import (
 )
 from .records import Case, Trace
 from .trace_diff import compare_traces
+from .trace_summary import summarize_traces
 from .rollout import (
     Episode,
     EpisodeTrace,
@@ -202,6 +203,7 @@ __all__ = [
     "search_literal_fits",
     "select_literal_fit",
     "solve_adaptive_policy",
+    "summarize_traces",
     "tune_literals",
     "verify_adaptive_policy",
     "verify_case_folds",
