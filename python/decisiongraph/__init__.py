@@ -43,6 +43,7 @@ from .gradients import (
     ReverseGradient,
     directional_derivatives,
 )
+from .graph_summary import summarize_graph
 from .literal_fit import (
     LiteralFitHoldout,
     LiteralFitPoint,
@@ -203,6 +204,7 @@ __all__ = [
     "search_literal_fits",
     "select_literal_fit",
     "solve_adaptive_policy",
+    "summarize_graph",
     "summarize_traces",
     "tune_literals",
     "verify_adaptive_policy",

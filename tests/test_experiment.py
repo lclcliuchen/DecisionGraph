@@ -13,6 +13,7 @@ from decisiongraph import (
     Trace,
     run_case,
     score_traces,
+    summarize_graph,
     verify_trace,
 )
 from decisiongraph.cli import main
@@ -54,6 +55,43 @@ class TestExperiment:
                 "compared_outputs": 5,
                 "output_accuracy": 1.0,
             }
+
+    def test_cli_inspect_reports_graph_structure(self):
+        status, detail, _ = self.invoke("inspect", GRAPH)
+        assert status == 0
+        report = json.loads(detail)
+        graph = DecisionGraph.load(GRAPH)
+        assert report == summarize_graph(graph)
+        assert report == {
+            "graph_sha256": graph.fingerprint,
+            "nodes": 10,
+            "operations": {
+                "at_least": 1,
+                "both": 1,
+                "input": 3,
+                "literal": 3,
+                "select": 1,
+                "subtract": 1,
+            },
+            "dependencies": 9,
+            "inputs": {
+                "estimated_cost": "number",
+                "budget_limit": "number",
+                "reviewed": "boolean",
+            },
+            "input_nodes": {
+                "budget_limit": "limit",
+                "estimated_cost": "cost",
+                "reviewed": "reviewed",
+            },
+            "outputs": {"decision": "label", "remaining": "number"},
+            "output_nodes": {
+                "decision": "decision",
+                "remaining": "remaining",
+            },
+        }
+        with pytest.raises(TypeError, match="DecisionGraph"):
+            summarize_graph({})
 
     def test_verified_score_reads_trace_once_and_identifies_graph(
         self, tmp_path, monkeypatch

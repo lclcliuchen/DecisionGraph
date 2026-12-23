@@ -21,6 +21,7 @@ from .adaptive import (
 from .case_folds import partition_case_folds, verify_case_folds
 from .composition import ModuleGraph
 from .decision import DecisionGraph
+from .graph_summary import summarize_graph
 from .doubly_robust import (
     DoublyRobustSettings,
     evaluate_doubly_robust,
@@ -2896,12 +2897,7 @@ def _bind_graph_tool(command: argparse.Namespace) -> dict[str, object]:
 
 
 def _graph_inspect(command: argparse.Namespace) -> dict[str, object]:
-    graph = DecisionGraph.load(command.graph)
-    return {
-        "graph_sha256": graph.fingerprint,
-        "inputs": dict(graph.input_kinds),
-        "outputs": dict(graph.output_kinds),
-    }
+    return summarize_graph(DecisionGraph.load(command.graph))
 
 
 def _graph_fit(command: argparse.Namespace) -> dict[str, object]:
