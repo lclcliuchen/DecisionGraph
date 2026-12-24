@@ -300,6 +300,7 @@ class DecisionGraph:
     def evaluate(self, inputs: Mapping[str, object]) -> Evaluation:
         supplied = self._validated_inputs(inputs)
         values: dict[str, Value] = {}
+        rules = _RULES
         for node in self._nodes:
             if node.input_name is not None:
                 result = supplied[node.input_name]
@@ -309,10 +310,19 @@ class DecisionGraph:
                 result = values[node.reused_from]
             else:
                 try:
-                    result = _RULES[node.operation].apply(
-                        *(values[key] for key in node.dependencies)
-                    )
-                    if type(result) is not float or not math.isfinite(result):
+                    rule = rules[node.operation]
+                    dependencies = node.dependencies
+                    if len(dependencies) == 1:
+                        result = rule.apply(values[dependencies[0]])
+                    elif len(dependencies) == 2:
+                        result = rule.apply(
+                            values[dependencies[0]], values[dependencies[1]]
+                        )
+                    else:
+                        result = rule.apply(
+                            *(values[key] for key in dependencies)
+                        )
+                    if type(result) is float and not math.isfinite(result):
                         result = scalar(result, f"node {node.name!r} result")
                 except (ArithmeticError, FormatError) as error:
                     raise EvaluationError(
