@@ -8,7 +8,6 @@ import operator
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from itertools import starmap
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -225,6 +224,36 @@ def _with_literals(
     }
 
 
+def _compile_program(nodes, outputs):
+    positions = {node.name: index for index, node in enumerate(nodes)}
+    program = []
+    for node in nodes:
+        if node.input_name is not None:
+            program.append((0, node.name, node.input_name, None))
+        elif node.literal is not None:
+            program.append((1, node.name, node.literal, None))
+        elif node.reused_from is not None:
+            program.append((2, node.name, positions[node.reused_from], None))
+        else:
+            dependencies = tuple(positions[name] for name in node.dependencies)
+            if len(dependencies) == 1:
+                program.append(
+                    (3, node.name, node.operation, dependencies[0])
+                )
+            elif len(dependencies) == 2:
+                program.append(
+                    (4, node.name, node.operation, dependencies)
+                )
+            else:
+                program.append(
+                    (5, node.name, node.operation, dependencies)
+                )
+    output_indices = tuple(
+        (alias, positions[target]) for alias, target in outputs.items()
+    )
+    return tuple(program), tuple(node.name for node in nodes), output_indices
+
+
 @dataclass(frozen=True, slots=True)
 class DecisionGraph:
     """A compiled graph whose nodes have fixed scalar input and output types."""
@@ -234,6 +263,15 @@ class DecisionGraph:
     output_kinds: Mapping[str, Kind]
     _nodes: tuple[_Node, ...]
     _outputs: Mapping[str, str]
+    _program: tuple = field(init=False, repr=False, compare=False)
+    _node_names: tuple = field(init=False, repr=False, compare=False)
+    _output_indices: tuple = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        program, names, outputs = _compile_program(self._nodes, self._outputs)
+        object.__setattr__(self, "_program", program)
+        object.__setattr__(self, "_node_names", names)
+        object.__setattr__(self, "_output_indices", outputs)
 
     @classmethod
     def from_dict(cls, value: object) -> DecisionGraph:
@@ -284,55 +322,67 @@ class DecisionGraph:
             raise FormatError(f"{path}: {error}") from error
 
     def _validated_inputs(self, inputs: Mapping[str, object]) -> Mapping[str, Value]:
+        expected = self.input_kinds
+        if isinstance(inputs, Mapping) and inputs.keys() == expected.keys():
+            supplied: dict[str, Value] = {}
+            for key, value in inputs.items():
+                supplied[key] = scalar(value, f"inputs.{key}")
+            for name, expected_kind in expected.items():
+                actual = kind_of(supplied[name])
+                if actual != expected_kind:
+                    raise EvaluationError(
+                        f"input {name!r} expects {expected_kind}, got {actual}"
+                    )
+            return supplied
         supplied = scalar_fields(inputs, "inputs")
-        if missing := self.input_kinds.keys() - supplied.keys():
+        if missing := expected.keys() - supplied.keys():
             raise EvaluationError(f"missing inputs: {', '.join(sorted(missing))}")
-        if unknown := supplied.keys() - self.input_kinds.keys():
+        if unknown := supplied.keys() - expected.keys():
             raise EvaluationError(f"unknown inputs: {', '.join(sorted(unknown))}")
-        for name, expected in self.input_kinds.items():
+        for name, expected_kind in expected.items():
             actual = kind_of(supplied[name])
-            if actual != expected:
+            if actual != expected_kind:
                 raise EvaluationError(
-                    f"input {name!r} expects {expected}, got {actual}"
+                    f"input {name!r} expects {expected_kind}, got {actual}"
                 )
         return supplied
 
     def evaluate(self, inputs: Mapping[str, object]) -> Evaluation:
         supplied = self._validated_inputs(inputs)
-        values: dict[str, Value] = {}
+        values: list[Value] = []
         rules = _RULES
-        for node in self._nodes:
-            if node.input_name is not None:
-                result = supplied[node.input_name]
-            elif node.literal is not None:
-                result = node.literal
-            elif node.reused_from is not None:
-                result = values[node.reused_from]
+        for kind, name, first, second in self._program:
+            if kind == 0:
+                result = supplied[first]
+            elif kind == 1:
+                result = first
+            elif kind == 2:
+                result = values[first]
             else:
                 try:
-                    rule = rules[node.operation]
-                    dependencies = node.dependencies
-                    if len(dependencies) == 1:
-                        result = rule.apply(values[dependencies[0]])
-                    elif len(dependencies) == 2:
-                        result = rule.apply(
-                            values[dependencies[0]], values[dependencies[1]]
+                    if kind == 3:
+                        result = rules[first].apply(values[second])
+                    elif kind == 4:
+                        left, right = second
+                        result = rules[first].apply(
+                            values[left], values[right]
                         )
                     else:
-                        result = rule.apply(
-                            *(values[key] for key in dependencies)
+                        result = rules[first].apply(
+                            *(values[index] for index in second)
                         )
                     if type(result) is float and not math.isfinite(result):
-                        result = scalar(result, f"node {node.name!r} result")
+                        result = scalar(result, f"node {name!r} result")
                 except (ArithmeticError, FormatError) as error:
                     raise EvaluationError(
-                        f"node {node.name!r} failed: {error}"
+                        f"node {name!r} failed: {error}"
                     ) from error
-            values[node.name] = result
+            values.append(result)
 
         return Evaluation(
             MappingProxyType({
-                alias: values[target] for alias, target in self._outputs.items()
+                alias: values[index]
+                for alias, index in self._output_indices
             }),
-            tuple(starmap(Step, values.items())),
+            tuple(map(Step, self._node_names, values)),
         )
