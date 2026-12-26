@@ -18,6 +18,7 @@ TRACE_SCHEMA = "decisiongraph.trace.v2"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _CASE_FIELDS = frozenset({"id", "inputs"})
 _CASE_OPTIONAL = frozenset({"expected"})
+_CASE_KEYS = _CASE_FIELDS | _CASE_OPTIONAL
 _TRACE_FIELDS = frozenset(
     {"schema", "graph_sha256", "case", "steps", "outputs"}
 )
@@ -38,11 +39,21 @@ class Case:
 
     @classmethod
     def from_dict(cls, value: object) -> Case:
-        row = fields(value, "case", required=_CASE_FIELDS, optional=_CASE_OPTIONAL)
+        if (
+            not isinstance(value, dict)
+            or not _CASE_FIELDS <= value.keys()
+            or not value.keys() <= _CASE_KEYS
+        ):
+            value = fields(
+                value,
+                "case",
+                required=_CASE_FIELDS,
+                optional=_CASE_OPTIONAL,
+            )
         return cls(
-            record_id(row["id"]),
-            scalar_fields(row["inputs"], "inputs"),
-            scalar_fields(row.get("expected", {}), "expected"),
+            record_id(value["id"]),
+            scalar_fields(value["inputs"], "inputs"),
+            scalar_fields(value.get("expected", {}), "expected"),
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -65,7 +76,9 @@ class Trace:
 
     @classmethod
     def from_dict(cls, value: object) -> Trace:
-        row = fields(value, "trace", required=_TRACE_FIELDS)
+        if not isinstance(value, dict) or value.keys() != _TRACE_FIELDS:
+            value = fields(value, "trace", required=_TRACE_FIELDS)
+        row = value
         if row["schema"] != TRACE_SCHEMA:
             raise FormatError(f"trace schema must be {TRACE_SCHEMA!r}")
         digest = row["graph_sha256"]
@@ -75,8 +88,9 @@ class Trace:
             raise FormatError("steps must be a nonempty array")
         names: set[str] = set()
         steps: list[Step] = []
-        for raw in row["steps"]:
-            step = fields(raw, "step", required=_STEP_FIELDS)
+        for step in row["steps"]:
+            if not isinstance(step, dict) or step.keys() != _STEP_FIELDS:
+                step = fields(step, "step", required=_STEP_FIELDS)
             name = identifier(step["node"], "step.node")
             if name in names:
                 raise FormatError(f"duplicate trace node {name!r}")
