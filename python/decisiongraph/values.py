@@ -30,15 +30,30 @@ def _is_name(value: str) -> bool:
 
 
 def identifier(value: object, where: str) -> str:
-    if not isinstance(value, str) or not _is_name(value):
-        raise FormatError(f"{where} must be a name such as 'total-cost'")
-    return value
+    if type(value) is str:
+        if _is_name(value):
+            return value
+    elif isinstance(value, str) and _is_name(value):
+        return value
+    raise FormatError(f"{where} must be a name such as 'total-cost'")
 
 
 def scalar(value: object, where: str) -> Value:
-    if isinstance(value, (bool, str)):
+    kind = type(value)
+    if kind is float:
+        if math.isfinite(value):
+            return value
+    elif kind is int:
+        try:
+            number = float(value)
+        except OverflowError:
+            pass
+        else:
+            if math.isfinite(number):
+                return number
+    elif kind is bool or isinstance(value, str):
         return value
-    if isinstance(value, (float, int)):
+    elif isinstance(value, (float, int)):
         try:
             number = float(value)
         except OverflowError:
