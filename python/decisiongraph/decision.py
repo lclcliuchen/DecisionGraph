@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import scalar_operations as numeric
 from .formats import decode, encode, fields
@@ -23,10 +23,20 @@ class EvaluationError(ValueError):
     """An input or operation could not be evaluated."""
 
 
-@dataclass(frozen=True, slots=True)
-class Step:
+class Step(NamedTuple):
     node: str
     value: Value
+
+    def __eq__(self, other):
+        if other.__class__ is not self.__class__:
+            return False
+        return self.node == other.node and self.value == other.value
+
+    def __ne__(self, other):
+        return not self.__eq__(other)
+
+    def __hash__(self):
+        return hash((self.node, self.value))
 
 
 @dataclass(frozen=True, slots=True)
