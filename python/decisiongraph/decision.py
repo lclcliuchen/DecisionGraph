@@ -39,6 +39,13 @@ class Step(NamedTuple):
         return hash((self.node, self.value))
 
 
+def _make_steps(names, values):
+    new = tuple.__new__
+    return tuple(
+        [new(Step, (name, value)) for name, value in zip(names, values, strict=True)]
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Evaluation:
     outputs: Mapping[str, Value]
@@ -399,5 +406,5 @@ class DecisionGraph:
                 alias: values[index]
                 for alias, index in self._output_indices
             }),
-            tuple(map(Step, self._node_names, values)),
+            _make_steps(self._node_names, values),
         )
