@@ -41,9 +41,7 @@ class Step(NamedTuple):
 
 def _make_steps(names, values):
     new = tuple.__new__
-    return tuple(
-        [new(Step, (name, value)) for name, value in zip(names, values, strict=True)]
-    )
+    return tuple([new(Step, pair) for pair in zip(names, values)])
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,7 +370,10 @@ class DecisionGraph:
     def evaluate(self, inputs: Mapping[str, object]) -> Evaluation:
         supplied = self._validated_inputs(inputs)
         values: list[Value] = []
+        append = values.append
         rules = _RULES
+        isfinite = math.isfinite
+        scalar_value = scalar
         for kind, name, first, second in self._program:
             if kind == 0:
                 result = supplied[first]
@@ -393,13 +394,13 @@ class DecisionGraph:
                         result = rules[first].apply(
                             *(values[index] for index in second)
                         )
-                    if type(result) is float and not math.isfinite(result):
-                        result = scalar(result, f"node {name!r} result")
+                    if type(result) is float and not isfinite(result):
+                        result = scalar_value(result, f"node {name!r} result")
                 except (ArithmeticError, FormatError) as error:
                     raise EvaluationError(
                         f"node {name!r} failed: {error}"
                     ) from error
-            values.append(result)
+            append(result)
 
         return Evaluation(
             MappingProxyType({
