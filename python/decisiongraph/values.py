@@ -82,6 +82,13 @@ def integer(value: object, where: str, minimum: int, maximum: int) -> int:
 
 
 def kind_of(value: Value) -> Kind:
+    kind = type(value)
+    if kind is float:
+        return Kind.NUMBER
+    if kind is bool:
+        return Kind.BOOLEAN
+    if kind is str:
+        return Kind.LABEL
     if isinstance(value, bool):
         return Kind.BOOLEAN
     if isinstance(value, str):

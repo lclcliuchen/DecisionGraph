@@ -261,7 +261,7 @@ def _compile_program(nodes, outputs):
                 )
             else:
                 program.append(
-                    (5, node.name, node.operation, dependencies)
+                    (5, node.name, node.operation, operator.itemgetter(*dependencies))
                 )
     output_indices = tuple(
         (alias, positions[target]) for alias, target in outputs.items()
@@ -342,7 +342,9 @@ class DecisionGraph:
             raise FormatError(f"{path}: {error}") from error
 
     def _validated_inputs(self, inputs: Mapping[str, object]) -> Mapping[str, Value]:
-        if isinstance(inputs, Mapping) and inputs.keys() == self._input_keys:
+        if (type(inputs) is dict or isinstance(inputs, Mapping)) and (
+            inputs.keys() == self._input_keys
+        ):
             supplied: dict[str, Value] = {}
             for key, value in inputs.items():
                 supplied[key] = scalar(value, f"inputs.{key}")
@@ -391,9 +393,7 @@ class DecisionGraph:
                             values[left], values[right]
                         )
                     else:
-                        result = rules[first].apply(
-                            *(values[index] for index in second)
-                        )
+                        result = rules[first].apply(*second(values))
                     if type(result) is float and not isfinite(result):
                         result = scalar_value(result, f"node {name!r} result")
                 except (ArithmeticError, FormatError) as error:
