@@ -93,21 +93,53 @@ def _pullback(
     injections: Iterable[tuple[str, float]],
 ) -> dict[str, float]:
     adjoints: dict[str, float] = defaultdict(float)
-
-    def add(name: str, contribution: float) -> None:
-        value = adjoints[name] + contribution
-        if not math.isfinite(value):
-            raise EvaluationError(f"non-finite gradient at node {name!r}")
-        adjoints[name] = value
-
     for target, weight in injections:
-        add(target, weight)
+        value = adjoints[target] + weight
+        if not math.isfinite(value):
+            raise EvaluationError(f"non-finite gradient at node {target!r}")
+        adjoints[target] = value
     for node in nodes:
         upstream = adjoints[node.name]
-        if upstream:
-            for index, target in _operands(node, values):
-                if target in active:
-                    add(target, _contribution(node, values, index, upstream))
+        if not upstream:
+            continue
+        rule = _RULES[node.operation]
+        dependencies = node.dependencies
+        selector = rule.selector
+        if selector is not None:
+            index = selector(values[dependencies[0]])
+            target = dependencies[index]
+            if target in active:
+                value = adjoints[target] + upstream
+                if not math.isfinite(value):
+                    raise EvaluationError(
+                        f"non-finite gradient at node {target!r}"
+                    )
+                adjoints[target] = value
+            continue
+        pullback = rule.pullback
+        node_values = None
+        result = values[node.name]
+        for index, target in enumerate(dependencies):
+            if target not in active:
+                continue
+            if pullback is None:
+                raise EvaluationError(
+                    f"operation {node.operation!r} cannot pass a numeric gradient"
+                )
+            if node_values is None:
+                node_values = tuple(values[name] for name in dependencies)
+            try:
+                contribution = pullback(
+                    node_values, result, index, upstream
+                )
+            except (ArithmeticError, FormatError) as error:
+                raise EvaluationError(
+                    f"gradient at node {node.name!r} failed: {error}"
+                ) from error
+            value = adjoints[target] + contribution
+            if not math.isfinite(value):
+                raise EvaluationError(f"non-finite gradient at node {target!r}")
+            adjoints[target] = value
     return adjoints
 
 
