@@ -255,14 +255,36 @@ def directional_derivatives(
     )
     values = {step.node: step.value for step in graph.evaluate(inputs).steps}
     for node in nodes:
-        tangent = sum(
-            (
-                _contribution(node, values, index, scale)
-                for index, source in _operands(node, values)
-                if (scale := directions.get(source, 0.0))
-            ),
-            0.0,
-        )
+        rule = _RULES[node.operation]
+        dependencies = node.dependencies
+        selector = rule.selector
+        if selector is not None:
+            source = dependencies[selector(values[dependencies[0]])]
+            tangent = directions.get(source, 0.0)
+        else:
+            pullback = rule.pullback
+            result = values[node.name]
+            node_values = None
+            tangent = 0.0
+            for index, source in enumerate(dependencies):
+                scale = directions.get(source, 0.0)
+                if not scale:
+                    continue
+                if pullback is None:
+                    raise EvaluationError(
+                        f"operation {node.operation!r} cannot pass a numeric gradient"
+                    )
+                if node_values is None:
+                    node_values = tuple(values[name] for name in dependencies)
+                try:
+                    contribution = pullback(
+                        node_values, result, index, scale
+                    )
+                except (ArithmeticError, FormatError) as error:
+                    raise EvaluationError(
+                        f"gradient at node {node.name!r} failed: {error}"
+                    ) from error
+                tangent += contribution
         if not math.isfinite(tangent):
             raise EvaluationError(f"non-finite direction at node {node.name!r}")
         directions[node.name] = tangent
